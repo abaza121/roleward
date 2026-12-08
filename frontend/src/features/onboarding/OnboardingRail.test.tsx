@@ -118,38 +118,57 @@ const NO_JOURNEY_YET = failureBody("NOT_FOUND", "No journey is visible for this 
 const STEP_WAIT = { timeout: 5000 } as const;
 
 /**
- * The viewport query the rail treats as narrow.
+ * The viewport query the shared rail treats as narrow.
  *
  * Written out here rather than imported, so the test states the contract it checks: it is the
- * one-column side of the stylesheet's `min-width: 48rem` row rule.
+ * one-column side of the shared rail's own `min-width: 48rem` row rule.
  */
 const NARROW_QUERY = "(max-width: 47.99rem)";
 
 /**
- * Installs a `matchMedia` that answers the rail's narrow query with one fixed value.
+ * The query the shared panel transition reads to skip motion entirely.
+ *
+ * It is the transition's own contract, quoted here so a test can install the reduced-motion path
+ * without importing the component's private constant.
+ */
+const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
+
+/**
+ * Installs a `matchMedia` that answers the rail's two queries with fixed values.
  *
  * Only the members the hook reads are implemented: `matches`, `addEventListener` and
- * `removeEventListener`. The answer never changes in these tests, so no listener is stored; absent
- * support is the wide shape, which is what a test that installs nothing gets. `afterEach` removes
- * the stub, so the rail is wide again for the next case.
- * @param matches Whether the narrow query matches when the rail first renders.
+ * `removeEventListener`. The answers never change in these tests, so no listener is stored; absent
+ * support is the wide shape with full motion, which is what a test that installs nothing gets.
+ * `afterEach` removes the stub, so the next case starts from that default again.
+ * @param matches Whether the narrow rail query matches when the component first renders.
+ * @param options Reduced-motion answer; the default is the full-motion path.
  */
-function installMatchMedia(matches: boolean): void {
-  const list = {
-    get matches() {
-      return matches;
-    },
-    media: NARROW_QUERY,
-    /** Records the hook's subscription; this query's answer never changes during a test. */
-    addEventListener: () => undefined,
-    /** Removes the hook's subscription on unmount; nothing was stored to remove. */
-    removeEventListener: () => undefined,
-  } as unknown as MediaQueryList;
+function installMatchMedia(
+  matches: boolean,
+  options: { readonly reducedMotion?: boolean } = {},
+): void {
+  const reducesMotion = options.reducedMotion ?? false;
+  /**
+   * Builds one query's list, so each query keeps its own fixed answer.
+   * @param query The media query being asked about.
+   * @returns A list whose `matches` is the value this query has in the test.
+   */
+  const listOf = (query: string): MediaQueryList =>
+    ({
+      get matches() {
+        if (query === NARROW_QUERY) {
+          return matches;
+        }
+        return query === REDUCED_MOTION_QUERY ? reducesMotion : false;
+      },
+      media: query,
+      /** Records the hook's subscription; this query's answer never changes during a test. */
+      addEventListener: () => undefined,
+      /** Removes the hook's subscription on unmount; nothing was stored to remove. */
+      removeEventListener: () => undefined,
+    }) as unknown as MediaQueryList;
 
-  vi.stubGlobal("matchMedia", (query: string) => {
-    expect(query).toBe(NARROW_QUERY);
-    return list;
-  });
+  vi.stubGlobal("matchMedia", (query: string) => listOf(query));
 }
 
 /** One answer in the local stub table. */
@@ -386,7 +405,9 @@ async function completeGoalStep(): Promise<void> {
   fireEvent.click(screen.getByRole("radio", { name: "A role I am preparing for" }));
   typeInto("Short title", GOAL_ANSWERS.title);
   typeInto("What reaching it looks like", GOAL_ANSWERS.outcome);
-  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  // Enter in a one-line answer is the commit itself: the rail has no Continue on this step, so the
+  // last answer the learner states is also the one that moves it on.
+  fireEvent.keyDown(input("Short title"), { key: "Enter" });
   await screen.findByRole("heading", { level: 2, name: "Skills and experience" }, STEP_WAIT);
 }
 
@@ -416,7 +437,10 @@ async function addSkill(label: string): Promise<void> {
 }
 
 /**
- * Adds one skill from the catalogue, answers its level and continues.
+ * Adds one skill from the catalogue, answers its level and ends the step with the explicit decision.
+ *
+ * The list is the one step whose answer is a collection, so it ends on the step's own `Done adding
+ * skills` action rather than on the commit of a last field.
  * @param label Reviewed label of the skill to add.
  * @param level Accessible name of the level radio to choose.
  */
@@ -426,19 +450,22 @@ async function completeSkillsStep(
 ): Promise<void> {
   await addSkill(label);
   fireEvent.click(screen.getByRole("radio", { name: level }));
-  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  fireEvent.click(screen.getByRole("button", { name: "Done adding skills" }));
   await screen.findByRole("heading", { level: 2, name: "Availability" }, STEP_WAIT);
 }
 
 /**
  * Answers the availability step and continues.
+ *
+ * An unmodified Enter in a number field is the commit the rail acts on, so the step moves on with no
+ * Continue control to press.
  * @param weeks Study weeks to answer.
  * @param hours Weekly study hours to answer.
  */
 async function completeAvailabilityStep(weeks = "6", hours = "4"): Promise<void> {
   typeInto("Study weeks", weeks);
   typeInto("Study hours each week", hours);
-  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  fireEvent.keyDown(input("Study hours each week"), { key: "Enter" });
   await screen.findByRole("heading", { level: 2, name: "Review" }, STEP_WAIT);
 }
 
@@ -549,20 +576,22 @@ describe("OnboardingRail", () => {
     const list = screen.getByRole("navigation", { name: "Onboarding steps" });
     const items = within(list).getAllByRole("listitem");
 
-    // Assert: the five steps in the documented order, and only the first is current.
+    // Assert: the five steps in the documented order, and only the first is current. The shared rail
+    // renders the position as a marker, the label, and the state in words; a step not reached yet
+    // carries no state words at all.
     expect(items.map((item) => item.textContent)).toEqual([
-      "1. AccountCurrent step",
-      "2. GoalNot reached yet",
-      "3. Skills and experienceNot reached yet",
-      "4. AvailabilityNot reached yet",
-      "5. ReviewNot reached yet",
+      "1AccountCurrent step",
+      "2Goal",
+      "3Skills and experience",
+      "4Availability",
+      "5Review",
     ]);
     expect(items[0]?.getAttribute("aria-current")).toBe("step");
     expect(items.filter((item) => item.getAttribute("aria-current") === "step")).toHaveLength(1);
     expect(calls(server, JOURNEYS_PATH, "POST")).toHaveLength(0);
   });
 
-  it("test_the_compact_rail_shows_the_step_count_and_current_task_before_the_form", async () => {
+  it("test_the_rail_lists_every_step_with_the_short_label_at_phone_width", async () => {
     // Arrange: the anonymous account step is the one that renders a form, at phone width.
     installMatchMedia(true);
     const server = railServer();
@@ -574,50 +603,55 @@ describe("OnboardingRail", () => {
     const nav = screen.getByRole("navigation", { name: "Onboarding steps" });
     const heading = screen.getByRole("heading", { level: 2, name: "Account" });
     const firstControl = screen.getByLabelText("Email address");
+    const items = within(nav).getAllByRole("listitem");
 
-    // Assert: the count and the current task come before the heading, and the heading before the
-    // form, which is the whole point of the compact shape.
-    expect(nav.textContent).toContain("Step 1 of 5");
-    expect(nav.textContent).toContain("Account");
+    // Assert: one representation, above the panel and before the form, so a phone shows every step
+    // without a second list behind a disclosure.
     expect(nav.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
     expect(heading.compareDocumentPosition(firstControl) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
+    expect(items).toHaveLength(5);
+    expect(within(nav).queryByText("Show all five steps")).toBeNull();
 
-    // Assert: no future step is in the document, and the one disclosure that holds them is closed.
-    for (const label of ["2. Goal", "3. Skills and experience", "4. Availability", "5. Review"]) {
-      expect(within(nav).queryByText(label), label).toBeNull();
-    }
-    const summary = within(nav).getByText("Show all five steps");
-    expect(summary.closest("details")?.open).toBe(false);
-    expect(within(nav).queryByRole("list")).toBeNull();
+    // Assert: the one label two words wide is short here, so a phone row stays readable.
+    expect(within(nav).getByText("Skills")).toBeDefined();
+    expect(within(nav).queryByText("Skills and experience")).toBeNull();
+    expect(items.filter((item) => item.getAttribute("aria-current") === "step")).toHaveLength(1);
   });
 
-  it("test_the_compact_rail_keeps_all_five_steps_reachable_behind_one_disclosure", async () => {
-    // Arrange
-    installMatchMedia(true);
+  it("test_a_completed_step_is_marked_in_words_and_returns_to_it", async () => {
+    // Arrange: a visitor who has answered the account step and is on the goal step.
     mountRail();
     await waitForAccountStep();
+    await signIn();
     const nav = screen.getByRole("navigation", { name: "Onboarding steps" });
-    const summary = within(nav).getByText("Show all five steps");
+    const [account, goal] = within(nav).getAllByRole("listitem");
 
-    // Act: open the one disclosure, which is the same list the wide rail renders.
-    fireEvent.click(summary);
+    // Assert: the step behind the reader says so in words, and offers the one control that returns
+    // to it; the step they are on is current and offers none.
+    expect(account?.textContent).toContain("Completed");
+    expect(goal?.textContent).toContain("Current step");
+    expect(within(goal as HTMLElement).queryByRole("button")).toBeNull();
 
-    // Assert: every step and its state is listed, and the current one is still marked in markup.
-    const list = await within(nav).findByRole("list", {}, STEP_WAIT);
-    const items = within(list).getAllByRole("listitem");
-    expect(items.map((item) => item.textContent)).toEqual([
-      "1. AccountCurrent step",
-      "2. GoalNot reached yet",
-      "3. Skills and experienceNot reached yet",
-      "4. AvailabilityNot reached yet",
-      "5. ReviewNot reached yet",
-    ]);
-    expect(items[0]?.getAttribute("aria-current")).toBe("step");
-    expect(items.filter((item) => item.getAttribute("aria-current") === "step")).toHaveLength(1);
+    // Act: return to the account step through the rail.
+    fireEvent.click(within(account as HTMLElement).getByRole("button", { name: "Edit Account" }));
+
+    // Assert: the rail went back, focused the destination heading once and stated the new step.
+    const accountHeading = await screen.findByRole(
+      "heading",
+      { level: 2, name: "Account" },
+      STEP_WAIT,
+    );
+    expect(document.activeElement).toBe(accountHeading);
+    expect(
+      screen.getByRole("navigation", { name: "Onboarding steps" }).textContent,
+    ).toContain("Current step");
+    // The step change is stated in the transition's own polite region, which is separate from the
+    // account panel's "signed in as" status beside it.
+    expect(screen.getByText("Step 1 of 5: Account.")).toBeDefined();
   });
 
   it("test_the_wide_rail_keeps_the_full_step_list", async () => {
@@ -633,67 +667,69 @@ describe("OnboardingRail", () => {
     expect(items).toHaveLength(5);
     expect(within(nav).queryByText("Show all five steps")).toBeNull();
 
-    // Assert: the list and the panel are siblings, which the stylesheet keeps beside each other as
-    // a row above 48rem, so the wide order is unchanged.
+    // Assert: the rail is the one navigation representation, above the panel it describes.
     const heading = screen.getByRole("heading", { level: 2, name: "Account" });
-    expect(nav.parentElement).toBe(heading.parentElement?.parentElement);
+    expect(nav.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
   });
 
-  it("test_the_compact_rail_keeps_focus_on_the_new_step_heading_and_the_invalid_summary", async () => {
+  it("test_the_rail_focuses_the_destination_heading_and_the_invalid_summary_once", async () => {
     // Arrange
     installMatchMedia(true);
     mountRail();
     await waitForAccountStep();
 
-    // Act: Continue to the next step.
+    // Act: the account step's own action moves the rail on.
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     const goalHeading = await screen.findByRole("heading", { level: 2, name: "Goal" }, STEP_WAIT);
 
-    // Assert: focus moved to the new step's heading, exactly as the wide rail does, and the status
-    // line names the step that is now current.
+    // Assert: focus moved to the destination heading once, the panel of the step left behind is gone
+    // from the document, and the status region names the step that is now current.
     expect(document.activeElement).toBe(goalHeading);
-    expect(screen.getByRole("navigation", { name: "Onboarding steps" }).textContent).toContain(
-      "Step 2 of 5",
-    );
+    expect(screen.queryByLabelText("Email address")).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe("Step 2 of 5: Goal.");
 
-    // Act: Continue on the unanswered step.
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    // Act: the explicit "this step is done" signal, on a step with no answers at all.
+    fireEvent.keyDown(input("What reaching it looks like"), { key: "Enter", metaKey: true });
 
     // Assert: the step's one summary is focused and announced, and the rail did not advance.
     expect(document.activeElement).toBe(screen.getByRole("alert"));
     expect(screen.getByRole("heading", { level: 2, name: "Goal" })).toBeDefined();
-    expect(screen.getByRole("navigation", { name: "Onboarding steps" }).textContent).toContain(
-      "Step 2 of 5",
-    );
+    expect(screen.getByRole("status").textContent).toBe("Step 2 of 5: Goal.");
   });
 
-  it("test_continue_advances_only_after_the_step_validates", async () => {
+  it("test_a_committed_answer_advances_only_after_the_step_validates", async () => {
     // Arrange
     mountRail();
     await waitForAccountStep();
     await signIn();
 
-    // Act: Continue on an empty goal step.
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-
-    // Assert: the step did not advance and its summary explains why.
-    expect(screen.getByRole("heading", { level: 2, name: "Goal" })).toBeDefined();
-    expect(screen.getByRole("alert").textContent).toContain(
-      "Choose the kind of goal you are preparing for.",
-    );
-
-    // Act: answer the step and continue.
-    fireEvent.click(screen.getByRole("radio", { name: "A project I want to build" }));
+    // Act: Enter in the title of an otherwise empty step.
     typeInto("Short title", GOAL_ANSWERS.title);
+    fireEvent.keyDown(input("Short title"), { key: "Enter" });
+
+    // Assert: the answer is committed and on the screen, the rail stayed because the step is not
+    // complete, and a learner still typing is not corrected with a summary.
+    expect(input("Short title").value).toBe(GOAL_ANSWERS.title);
+    expectStillOn("Goal");
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    // Act: answer the rest, then state the title again.
+    fireEvent.click(screen.getByRole("radio", { name: "A project I want to build" }));
     typeInto("What reaching it looks like", GOAL_ANSWERS.outcome);
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.keyDown(input("Short title"), { key: "Enter" });
 
     // Assert: now it advanced, and the earlier answers are still on the previous step.
     expect(
       await screen.findByRole("heading", { level: 2, name: "Skills and experience" }, STEP_WAIT),
     ).toBeDefined();
 
-    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    fireEvent.click(
+      within(screen.getByRole("navigation", { name: "Onboarding steps" })).getByRole("button", {
+        name: "Edit Goal",
+      }),
+    );
     expect(await screen.findByRole("heading", { level: 2, name: "Goal" }, STEP_WAIT)).toBeDefined();
 
     expect(input("Short title").value).toBe(GOAL_ANSWERS.title);
@@ -709,8 +745,9 @@ describe("OnboardingRail", () => {
       screen.getByRole("heading", { level: 2, name: "Goal" }),
     );
 
-    // Act
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    // Act: the explicit "this step is done" signal, which is the only gesture that asks to be
+    // corrected. A one-line Enter states an answer; this one states that the step is finished.
+    fireEvent.keyDown(input("What reaching it looks like"), { key: "Enter", ctrlKey: true });
 
     // Assert: focus is on the summary, every entry links to the control it is about, and each
     // offending control is marked invalid and described by its own message.
@@ -742,16 +779,17 @@ describe("OnboardingRail", () => {
     await waitForAccountStep();
     await signIn();
 
-    // Act
-    const live = document.querySelector("[aria-live='polite']");
-    const firstText = live?.textContent ?? "";
+    // Act: the announcement is the panel transition's own polite status region, rendered by the
+    // shared wrapper rather than by a second live region of the rail's own.
+    const live = screen.getByRole("status");
+    const firstText = live.textContent ?? "";
     // A re-render of the same step must not repeat or append an announcement.
     fireEvent.change(input("Short title"), { target: { value: "A title" } });
 
     // Assert
-    expect(live?.getAttribute("aria-live")).toBe("polite");
+    expect(screen.getAllByRole("status")).toHaveLength(1);
     expect(firstText).toBe("Step 2 of 5: Goal.");
-    expect(document.querySelector("[aria-live='polite']")?.textContent).toBe(firstText);
+    expect(screen.getByRole("status").textContent).toBe(firstText);
     expect(screen.getAllByText(/Step 2 of 5: Goal\./)).toHaveLength(1);
   });
 
@@ -881,9 +919,9 @@ describe("OnboardingRail", () => {
     // The level control under that title still has its own name, unchanged.
     expect(screen.getByRole("group", { name: "How have you used TypeScript?" })).toBeDefined();
 
-    // Act: answer the level and continue to the review step, the second state the finding named.
+    // Act: answer the level and finish the list, the second state the finding named.
     fireEvent.click(screen.getByRole("radio", { name: "Self-reported: used it in a project" }));
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.click(screen.getByRole("button", { name: "Done adding skills" }));
     await screen.findByRole("heading", { level: 2, name: "Availability" }, STEP_WAIT);
     await completeAvailabilityStep();
 
@@ -906,9 +944,9 @@ describe("OnboardingRail", () => {
     await addSkill("TypeScript");
     fireEvent.click(screen.getByRole("radio", { name: "Self-reported: never used it" }));
 
-    // Act: Continue is the commit; there is no Save control anywhere on the rail.
+    // Act: the list's own ending action is the commit; there is no Save control anywhere on the rail.
     expect(screen.queryByRole("button", { name: /^save/i })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.click(screen.getByRole("button", { name: "Done adding skills" }));
 
     // Assert: the profile was written at the version last read, with the chosen level.
     await screen.findByRole("heading", { level: 2, name: "Availability" }, STEP_WAIT);
@@ -938,10 +976,11 @@ describe("OnboardingRail", () => {
     await completeGoalStep();
     await completeSkillsStep();
 
-    // Act: zero weeks, zero hours and a cap above what the weeks can hold.
+    // Act: zero weeks, zero hours and a cap above what the weeks can hold. The explicit finish is
+    // what asks the step to check the answers; a one-line Enter states one answer and waits.
     typeInto("Study weeks", "6");
     typeInto("Study hours each week", "0");
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.keyDown(input("Study hours each week"), { key: "Enter", ctrlKey: true });
 
     // Assert: the limits are stated and the step did not advance.
     const summary = screen.getByRole("alert");
@@ -952,7 +991,7 @@ describe("OnboardingRail", () => {
     typeInto("Study weeks", "-2");
     typeInto("Study hours each week", "4");
     typeInto("Total study cap in hours (optional)", "1000");
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.keyDown(input("Study hours each week"), { key: "Enter", ctrlKey: true });
 
     // Assert
     expect(screen.getByRole("alert").textContent).toContain("Enter between 1 and 104 weeks.");
@@ -960,7 +999,7 @@ describe("OnboardingRail", () => {
     // Act: a plausible answer.
     typeInto("Study weeks", "6");
     typeInto("Total study cap in hours (optional)", "20");
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.keyDown(input("Study hours each week"), { key: "Enter" });
 
     // Assert: the step advanced, and the total it reported before that was the real capacity.
     expect(await screen.findByRole("heading", { level: 2, name: "Review" }, STEP_WAIT)).toBeDefined();
@@ -999,7 +1038,7 @@ describe("OnboardingRail", () => {
     fireEvent.click(screen.getByRole("radio", { name: "Self-reported: know the basics" }));
 
     // Act
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.click(screen.getByRole("button", { name: "Done adding skills" }));
 
     // Assert: the first save sends `expected_version: null`, which is the contract's first save.
     await screen.findByRole("heading", { level: 2, name: "Availability" }, STEP_WAIT);
@@ -1054,7 +1093,7 @@ describe("OnboardingRail", () => {
     fireEvent.click(screen.getByRole("radio", { name: "Self-reported: used it in a project" }));
 
     // Act
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.click(screen.getByRole("button", { name: "Done adding skills" }));
 
     // Assert: the step did not advance, the message is shown, the edits and the recovery remain.
     expect(await screen.findByText(/Your skill profile changed elsewhere/i)).toBeDefined();
@@ -1173,9 +1212,9 @@ describe("OnboardingRail", () => {
       (screen.getByRole("radio", { name: "A role I am preparing for" }) as HTMLInputElement).checked,
     ).toBe(true);
 
-    // Act: change the title and walk forwards again.
+    // Act: change the title and state it, which is the commit that moves the rail on again.
     typeInto("Short title", "Back-end developer");
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.keyDown(input("Short title"), { key: "Enter" });
     await screen.findByRole("heading", { level: 2, name: "Skills and experience" }, STEP_WAIT);
     // The skill answers survived the round trip through the earlier step.
     expect(
@@ -1486,8 +1525,8 @@ describe("OnboardingRail", () => {
     typeInto("What reaching it looks like", GOAL_ANSWERS.outcome);
     const outcome = input("What reaching it looks like");
 
-    // Act: focus moves from the field to the rail's own Continue, inside the same step.
-    screen.getByRole("button", { name: "Continue" }).focus();
+    // Act: focus moves from the field to another control of the same panel.
+    input("Short title").focus();
     fireEvent.blur(outcome);
 
     // Assert: the answer is kept and the rail stayed, so tabbing between fields cannot skip a step.
@@ -1545,14 +1584,17 @@ describe("OnboardingRail", () => {
     await addSkill("TypeScript");
     fireEvent.click(screen.getByRole("radio", { name: "Self-reported: used it in a project" }));
 
-    // Act: two commits in the same frame, the second while the first write is still open.
-    const continueButton = screen.getByRole("button", { name: "Continue" });
-    fireEvent.click(continueButton);
-    fireEvent.click(continueButton);
+    // Act: two endings in the same frame, the second while the first write is still open.
+    const done = screen.getByRole("button", { name: "Done adding skills" });
+    fireEvent.click(done);
+    fireEvent.click(done);
 
-    // Assert: the rail is still on the skills step and exactly one write was sent.
+    // Assert: the rail is still on the skills step, its ending action is disabled while the write is
+    // open, and exactly one write was sent.
     expectStillOn("Skills and experience");
     expect(calls(server, PROFILE_PATH, "PUT")).toHaveLength(1);
+    expect((done as HTMLButtonElement).disabled).toBe(true);
+    expect(done.closest("[aria-busy]")?.getAttribute("aria-busy")).toBe("true");
 
     // Act
     release();
@@ -1569,8 +1611,12 @@ describe("OnboardingRail", () => {
     mountRail();
     await walkToReview();
 
-    // Act: Back to the availability step.
-    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    // Act: the rail's own return-to-step action for the availability step.
+    fireEvent.click(
+      within(screen.getByRole("navigation", { name: "Onboarding steps" })).getByRole("button", {
+        name: "Edit Availability",
+      }),
+    );
     await screen.findByRole("heading", { level: 2, name: "Availability" }, STEP_WAIT);
 
     // Assert: both answers came back exactly as they were answered.
@@ -1582,6 +1628,77 @@ describe("OnboardingRail", () => {
 
     // Assert: the revisit is a new intent, so the rail moved on again rather than swallowing it.
     expect(await screen.findByRole("heading", { level: 2, name: "Review" }, STEP_WAIT)).toBeDefined();
+  });
+
+  it("test_done_adding_skills_refuses_an_empty_list_with_its_linked_summary", async () => {
+    // Arrange: the skills step reached with nothing chosen.
+    const { server } = mountRail();
+    await waitForAccountStep();
+    await signIn();
+    await completeGoalStep();
+
+    // Act: the list is ended with no skill on it at all.
+    fireEvent.click(screen.getByRole("button", { name: "Done adding skills" }));
+
+    // Assert: the step refused, its summary took focus, the entry links to a control that exists,
+    // and nothing durable was written by asking.
+    const summary = screen.getByRole("alert");
+    expect(document.activeElement).toBe(summary);
+    expect(summary.textContent).toContain("Choose at least one skill from the reviewed list.");
+    const [link] = within(summary).getAllByRole("link");
+    expect(document.getElementById((link?.getAttribute("href") ?? "").replace("#", ""))).not.toBeNull();
+    expectStillOn("Skills and experience");
+    expect(calls(server, PROFILE_PATH, "PUT")).toHaveLength(0);
+  });
+
+  it("test_skip_skills_continues_without_writing_a_profile_and_a_chosen_skill_is_not_skipped", async () => {
+    // Arrange
+    const { server } = mountRail();
+    await waitForAccountStep();
+    await signIn();
+    await completeGoalStep();
+    const skip = (): HTMLButtonElement =>
+      screen.getByRole("button", { name: "Skip skills" }) as HTMLButtonElement;
+
+    // Assert: with no skill chosen there is nothing to commit, so skipping is offered.
+    expect(skip().disabled).toBe(false);
+
+    // Act: choose a skill, which is an answer that leaving must not drop.
+    await addSkill("TypeScript");
+
+    // Assert: the skip is refused while an answer would be lost, and the commit is still available.
+    expect(skip().disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Done adding skills" }) as HTMLButtonElement).disabled)
+      .toBe(false);
+
+    // Act: remove it again, which is how a learner chooses to add none, then skip.
+    fireEvent.click(screen.getByRole("button", { name: "Remove TypeScript" }));
+    expect(skip().disabled).toBe(false);
+    fireEvent.click(skip());
+
+    // Assert: the rail moved on with no profile write and no invented skill.
+    expect(await screen.findByRole("heading", { level: 2, name: "Availability" }, STEP_WAIT))
+      .toBeDefined();
+    expect(calls(server, PROFILE_PATH, "PUT")).toHaveLength(0);
+    expect(readOnboardingDraft()?.skills).toEqual([]);
+  });
+
+  it("test_reduced_motion_changes_the_step_immediately", async () => {
+    // Arrange: a reader who asked for no motion.
+    installMatchMedia(false, { reducedMotion: true });
+    mountRail();
+    await waitForAccountStep();
+
+    // Act
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const goalHeading = await screen.findByRole("heading", { level: 2, name: "Goal" }, STEP_WAIT);
+
+    // Assert: the wrapper reports the still path, the destination is readable and focused on the
+    // frame it appears, and the panel left behind is no longer in the document.
+    expect(document.querySelector("[data-motion='none']")).not.toBeNull();
+    expect(document.activeElement).toBe(goalHeading);
+    expect(screen.queryByLabelText("Email address")).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe("Step 2 of 5: Goal.");
   });
 });
 

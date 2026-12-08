@@ -305,6 +305,10 @@ export function SkillsStep({
   );
   const listId = `${prefix}-skill-search-results`;
   const countId = `${prefix}-skill-search-count`;
+  // The search field is the control the `skills.selection` answer is edited in, so it carries that
+  // answer's own identifier: the empty-list message is about this field, and the summary entry that
+  // links to it has to reach a control the reader can type in.
+  const selectionFieldId = access.id("skills.selection");
   const searchValue = search.trim();
 
   /**
@@ -619,7 +623,7 @@ export function SkillsStep({
    */
   const pickerPanel = (): JSX.Element => (
     <div className={styles.field}>
-      <label className={styles.label} htmlFor={`${prefix}-skill-search`}>
+      <label className={styles.label} htmlFor={selectionFieldId}>
         Find a skill to add
       </label>
       <input
@@ -638,7 +642,7 @@ export function SkillsStep({
         aria-invalid={access.invalid("skills.selection")}
         autoComplete="off"
         className={styles.input}
-        id={`${prefix}-skill-search`}
+        id={selectionFieldId}
         name="skill-search"
         onChange={(event) => {
           // A new query is a new question: it reopens the list, drops the previous answer's
