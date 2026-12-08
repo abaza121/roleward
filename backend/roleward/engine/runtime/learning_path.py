@@ -21,10 +21,19 @@ added: whether a *failed* validation needs a `learn` step is the path-change ins
 adding one now would predict an outcome nobody has observed. A `validate` step therefore stands
 alone — it depends on no step of its own skill because there is none to depend on.
 
-**`missing` and `unknown` get `learn`, `practise` and `assess`.** Both states mean the goal needs
-the skill and nothing demonstrates it, so the learner studies it, applies it and then demonstrates
-it against a rubric. The three steps are chained in that order inside the skill, because applying a
-skill before studying it and demonstrating it before applying it are not the same request.
+**`missing` gets `learn`, `practise` and `assess`.** The state means the goal needs the skill and
+nothing demonstrates it, so the learner studies it, applies it and then demonstrates it against a
+rubric. The three steps are chained in that order inside the skill, because applying a skill before
+studying it and demonstrating it before applying it are not the same request.
+
+**`unknown` opens with a cheap `validate` and then studies.** An `unknown` skill is one the goal
+needs whose coverage nobody has established at all, so the honest first request is the same
+confirmation a self-report gets: a `validate` step, which is the only step kind that may be skipped
+and whose completion rule already demands an unassisted accepted pass (`path_progress.py`). Only
+then do `learn`, `practise` and `assess` follow, in that order. The derivation does **not**
+short-circuit on that validation: a passed validation re-derives the gap on the next derivation and
+the study steps disappear from the new path, while the path derived today still lists all four
+steps. Predicting that outcome inside one derivation would publish a path nobody has validated yet.
 
 Ordering, and why the closure is walked twice
 ---------------------------------------------
@@ -134,21 +143,31 @@ from roleward.engine.runtime.operation_registry import (
 #: ordering rule and the tie-break below, so a change to any of them is a new policy version and a
 #: path stored under the old one stays explainable. It is independent of the wire-contract version
 #: and of the evidence policy version the gap pinned (plan §5).
-PATH_POLICY_VERSION: Final[PolicyVersion] = "path-policy/v1"
+#:
+#: `path-policy/v2`: the `unknown` row gained a leading `validate` step, so an unknown skill is
+#: confirmed before it is studied. A path stored under `path-policy/v1` stays explainable as the
+#: table this constant held then, where `unknown` and `missing` selected identical steps.
+PATH_POLICY_VERSION: Final[PolicyVersion] = "path-policy/v2"
 
 #: The steps each uncovered gap state contributes, in the order the learner works them.
 #:
 #: The table is closed and total over `GoalGapState`, so a state is never handled by a fall-through:
 #: `evidenced` contributes nothing because the goal's need is met, `self_reported` contributes the
-#: single `validate` step ADR-014 §5 asks for instead of a silent skip, and both `missing` and
-#: `unknown` contribute the full study-apply-demonstrate chain because in both cases nothing
-#: demonstrates the skill today.
+#: single `validate` step ADR-014 §5 asks for instead of a silent skip, `missing` contributes the
+#: full study-apply-demonstrate chain because nothing demonstrates the skill today, and `unknown`
+#: contributes a leading `validate` before that chain because its coverage has not been established
+#: by anything, so the cheapest honest first request is to confirm the skill once.
 _STEPS_BY_STATE: Final[Mapping[GoalGapState, tuple[StepKind, ...]]] = MappingProxyType(
     {
         GoalGapState.EVIDENCED: (),
         GoalGapState.SELF_REPORTED: (StepKind.VALIDATE,),
         GoalGapState.MISSING: (StepKind.LEARN, StepKind.PRACTISE, StepKind.ASSESS),
-        GoalGapState.UNKNOWN: (StepKind.LEARN, StepKind.PRACTISE, StepKind.ASSESS),
+        GoalGapState.UNKNOWN: (
+            StepKind.VALIDATE,
+            StepKind.LEARN,
+            StepKind.PRACTISE,
+            StepKind.ASSESS,
+        ),
     }
 )
 
