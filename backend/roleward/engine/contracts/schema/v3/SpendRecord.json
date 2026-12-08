@@ -1,0 +1,103 @@
+{
+  "$defs": {
+    "SpendBasis": {
+      "description": "How one spend record's figures were obtained (plan §7.2 `spend_ledger`).\n\nPlan §7.2 fixes the three values for the ledger column, and Engine Spec §4.4 explains the third:\na timed-out call may have cost money nobody counted, so it is recorded as unknown rather than\nzero.\n\nAttributes:\n    REPORTED: The provider reported the cost (plan §7.2 `reported`; Engine Spec §4.4 \"Store\n        actual usage and cost when supplied\").\n    ESTIMATED: The runtime priced the provider's token counts at the published rate, because the\n        provider reported tokens but no cost (plan §7.2 `estimated`).\n    UNKNOWN: Neither the cost nor the token counts were reported (plan §7.2 `unknown`;\n        Engine Spec §4.4 \"record unknown usage\"; T30). Never recorded as zero.",
+      "enum": [
+        "reported",
+        "estimated",
+        "unknown"
+      ],
+      "title": "SpendBasis",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One ledger row for one live model call (plan §7.2 `spend_ledger`; LIVE.02).\n\nIt carries the run, model and token figures, the integer cost and the basis for that cost, and\nnothing else: no prompt text, no response text, no endpoint and no credential, so a ledger\nread, reported and exported without leaking content (IDD §9; D-06).\n\nAttributes:\n    run_id: `run:<uuid7>` operation run the call belongs to.\n    model: Provider model identifier recorded for provenance.\n    basis: How the figures were obtained (plan §7.2).\n    input_tokens: Prompt tokens, when a count exists. `None` when unknown, never zero.\n    output_tokens: Completion tokens, when a count exists. `None` when unknown, never zero.\n    cached_input_tokens: Cached prompt tokens, when the provider reports them (plan §7.2\n        `cached`).\n    cost_micro_usd: Integer micro-USD cost, or `None` when nothing was priced. Never a float.\n    recorded_at: When the record was written, supplied by the caller's clock.",
+  "properties": {
+    "basis": {
+      "$ref": "#/$defs/SpendBasis"
+    },
+    "cached_input_tokens": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Cached Input Tokens"
+    },
+    "cost_micro_usd": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Cost Micro Usd"
+    },
+    "input_tokens": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Input Tokens"
+    },
+    "model": {
+      "minLength": 1,
+      "title": "Model",
+      "type": "string"
+    },
+    "output_tokens": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Output Tokens"
+    },
+    "recorded_at": {
+      "format": "date-time",
+      "title": "Recorded At",
+      "type": "string"
+    },
+    "run_id": {
+      "pattern": "^run:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "run_id",
+    "model",
+    "basis",
+    "recorded_at"
+  ],
+  "title": "SpendRecord",
+  "type": "object"
+}

@@ -1,0 +1,210 @@
+/*
+ * Export page: the committed note, its parts and the download action.
+ *
+ * The page has two interactive elements of its own — the download control and the retry a failed
+ * render offers — plus one focusable region, the preview, which scrolls inside a bounded box so a
+ * long note is reachable by keyboard. Every colour and radius comes from the shell's tokens, every
+ * state is also a word in the text, and no state depends on colour alone.
+ */
+.page {
+  --roleward-danger: #a40e26;
+
+  max-width: 56rem;
+}
+
+.title {
+  margin-block: 0 0.75rem;
+}
+
+.lede {
+  max-width: 44rem;
+  line-height: 1.6;
+  color: var(--roleward-text-muted);
+}
+
+.body {
+  max-width: 44rem;
+  margin-block: 0 0.75rem;
+  line-height: 1.6;
+}
+
+/* An absent value is stated in muted text, but the sentence itself is always present. */
+.none {
+  max-width: 44rem;
+  margin-block: 0 0.75rem;
+  color: var(--roleward-text-muted);
+  line-height: 1.6;
+}
+
+/* One artefact region: the preview, the facts, the download, the sections, warnings or sources. */
+.panel {
+  margin-block-start: var(--roleward-space-block);
+}
+
+.panelTitle {
+  margin-block: 0 0.5rem;
+  font-size: 1.25rem;
+}
+
+/*
+ * The preview is the scroll container itself, so the region a reader focuses is the region that
+ * scrolls. A bounded block size keeps the page navigable; `overflow: auto` keeps the note intact
+ * inside it rather than cutting the document.
+ */
+.preview {
+  max-block-size: 32rem;
+  margin-block-start: var(--roleward-space-block);
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  overflow: auto;
+  background-color: var(--roleward-surface);
+}
+
+.preview:focus-visible {
+  outline: 2px solid var(--roleward-focus);
+  outline-offset: 2px;
+}
+
+.facts {
+  display: grid;
+  gap: 0.375rem;
+  max-width: 44rem;
+  margin-block: 0 0.75rem;
+}
+
+.fact {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.25rem 1rem;
+}
+
+.factTerm {
+  color: var(--roleward-text-muted);
+  font-size: 0.9375rem;
+}
+
+.factValue {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* One list shape for sections, warnings and sources: blocks rather than a card grid. */
+.plainList {
+  display: grid;
+  gap: 0.75rem;
+  max-width: 48rem;
+  margin-block: 0 0.75rem;
+  padding-inline-start: 0;
+  list-style: none;
+}
+
+.sectionRow {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.25rem 1rem;
+  padding-block: 0.375rem;
+  border-block-start: 1px solid var(--roleward-border);
+}
+
+.sectionName {
+  font-weight: 600;
+}
+
+/* Presence and absence are words first; the colour only reinforces the sentence. */
+.sectionPresent {
+  color: var(--roleward-text);
+}
+
+.sectionAbsent {
+  color: var(--roleward-text-muted);
+}
+
+.warningRow,
+.manifestEntry {
+  max-width: 48rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: 0.25rem;
+  background-color: var(--roleward-surface-muted);
+  overflow-wrap: anywhere;
+}
+
+.warningCode {
+  margin-block: 0 0.25rem;
+  color: var(--roleward-text-muted);
+}
+
+.warningMessage {
+  margin-block: 0;
+  line-height: 1.55;
+}
+
+.manifestTitle {
+  margin-block: 0 0.5rem;
+  font-size: 1rem;
+}
+
+/* The one action: native button, visible focus, no motion beyond a colour transition. */
+.action {
+  margin-block: 0.5rem 0.75rem;
+  padding: 0.5rem 0.875rem;
+  border: 1px solid var(--roleward-text);
+  border-radius: 0.25rem;
+  background-color: var(--roleward-surface);
+  color: var(--roleward-text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.action:hover:not(:disabled) {
+  background-color: var(--roleward-text);
+  color: var(--roleward-surface);
+}
+
+.action:focus-visible {
+  outline: 2px solid var(--roleward-focus);
+  outline-offset: 2px;
+}
+
+.action:disabled {
+  color: var(--roleward-text-muted);
+  cursor: default;
+  opacity: 0.7;
+}
+
+/* The outcome of one download is a sentence beside the control, never a silent change. */
+.downloadStatus {
+  max-width: 44rem;
+  margin-block: 0 0.75rem;
+  line-height: 1.6;
+}
+
+/* A refusal or a failure is an alert that takes focus; its border marks it as well as the role. */
+.alert {
+  margin-block-start: var(--roleward-space-block);
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--roleward-border);
+  border-inline-start: 4px solid var(--roleward-danger);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+}
+
+.alert:focus-visible {
+  outline: 2px solid var(--roleward-focus);
+  outline-offset: 2px;
+}
+
+.alertTitle {
+  margin-block: 0 0.5rem;
+  font-size: 1.125rem;
+}
+
+/* Motion is a colour change only; a reduced-motion preference removes that transition as well. */
+@media (prefers-reduced-motion: reduce) {
+  .action {
+    transition: none;
+  }
+}

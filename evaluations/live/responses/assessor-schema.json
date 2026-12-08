@@ -1,0 +1,26 @@
+{
+  "criterion_results": [
+    {
+      "criterion_id": "rubric:idempotency-durable-key",
+      "outcome": "met",
+      "response_excerpt": {
+        "start": 0,
+        "end": 44,
+        "excerpt": "The request key lives in the shared database"
+      },
+      "rationale": "The answer names a shared store that another instance can read after a restart."
+    },
+    {
+      "criterion_id": "rubric:idempotency-stored-outcome",
+      "outcome": "met",
+      "response_excerpt": {
+        "start": 221,
+        "end": 275,
+        "excerpt": "reads the stored status code and body and replays them"
+      },
+      "rationale": "The duplicate receives the stored status code and body and the handler does not run again."
+    }
+  ],
+  "observations": [],
+  "feedback": "The assisted answer names the shared key store and the replay of the stored outcome, which is what both criteria ask for; the assistance is recorded on the attempt."
+}

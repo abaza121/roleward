@@ -1,0 +1,184 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:roleward:evaluations:corpus-manifest:1",
+  "title": "Roleward corpus registry, version 1",
+  "description": "Shape of evaluations/manifests/corpus.<scenario>.v<n>.json. A corpus registry records the seed corpus a scenario directory holds: what LKRES §10 proposes, what this seed actually carries, the honest coverage statement, the corpus and passage-set digests, and the SHA-256 and byte count of every scenario file including manifest.json. The loader in backend/roleward/dev/fixtures.py validates this shape, then recomputes the counts and hashes; a registry never registers a scenario it cannot verify.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "actual",
+    "coverage_statement",
+    "corpus_hash",
+    "created_at",
+    "files",
+    "format",
+    "lkres_target",
+    "passage_set_hash",
+    "scenario",
+    "synthetic",
+    "version"
+  ],
+  "properties": {
+    "actual": {
+      "$ref": "#/$defs/actual"
+    },
+    "coverage_statement": {
+      "description": "Honest prose statement, identical to corpus.json, naming what the seed covers and the LKRES §10 size it does not reach. It may not imply a larger corpus than the counts record.",
+      "minLength": 1,
+      "type": "string"
+    },
+    "corpus_hash": {
+      "description": "SHA-256 over the canonical JSON bytes of the validated corpus payload. No timestamp, path or platform separator reaches the hash.",
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "created_at": {
+      "description": "When the seed corpus was frozen, as an RFC 3339 date-time with a timezone offset.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "files": {
+      "description": "Every file in the registered scenario directory, keyed by canonical scenario-relative POSIX path. manifest.json is included because the scenario manifest cannot hash itself. A file present but unlisted, or listed but absent, is drift.",
+      "additionalProperties": {
+        "$ref": "#/$defs/file"
+      },
+      "minProperties": 1,
+      "type": "object"
+    },
+    "format": {
+      "const": "roleward.objective-corpus-manifest",
+      "description": "Document type. A file written for another purpose cannot load as a corpus registry."
+    },
+    "lkres_target": {
+      "$ref": "#/$defs/lkresTarget"
+    },
+    "passage_set_hash": {
+      "description": "SHA-256 over the canonical JSON bytes of the passage records in sorted span-ID order, so a re-typed or re-offset passage changes the value.",
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "scenario": {
+      "description": "Scenario directory the registry describes, by plain directory name. The file name's scenario component must equal it.",
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "type": "string"
+    },
+    "synthetic": {
+      "const": true,
+      "description": "Every corpus fixture is synthetic: no real source text, CV, advert or personal data. The literal true is required so copied content cannot pass review unnoticed."
+    },
+    "version": {
+      "description": "Registry version; the file name carries the same number.",
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "$defs": {
+    "actual": {
+      "additionalProperties": false,
+      "description": "What the seed actually contains. check-fixtures recomputes every figure from the validated corpus and citation records and fails when one disagrees.",
+      "properties": {
+        "cases": {
+          "$ref": "#/$defs/caseCounts"
+        },
+        "domains": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "packs": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "passages": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "questions": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "cases",
+        "domains",
+        "packs",
+        "passages",
+        "questions"
+      ],
+      "type": "object"
+    },
+    "caseCounts": {
+      "additionalProperties": false,
+      "description": "Question totals per corpus case. All four keys are present even at zero, so an absent case cannot be mistaken for the document implying coverage.",
+      "properties": {
+        "adequate": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "conflicting": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "missing": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "version_sensitive": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "adequate",
+        "conflicting",
+        "missing",
+        "version_sensitive"
+      ],
+      "type": "object"
+    },
+    "file": {
+      "additionalProperties": false,
+      "description": "Frozen identity of one fixture file, computed over the bytes exactly as stored: no newline translation, no decoding, no normalisation.",
+      "properties": {
+        "bytes": {
+          "description": "Exact length of the file in bytes, never a character count.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sha256": {
+          "description": "Lowercase hex SHA-256 of the file bytes exactly as stored.",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "bytes",
+        "sha256"
+      ],
+      "type": "object"
+    },
+    "lkresTarget": {
+      "additionalProperties": false,
+      "description": "The corpus size LKRES §10 proposes, so the gap is recorded rather than inferred.",
+      "properties": {
+        "domains": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "packs": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "questions": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "domains",
+        "packs",
+        "questions"
+      ],
+      "type": "object"
+    }
+  }
+}

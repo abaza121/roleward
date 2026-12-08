@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One exact range of a submitted response, with the text it addresses.\n\nIt is the assessment counterpart of `SourceSpan`: offsets are zero-based Unicode code-point\nindices with an exclusive end, `start < end`, and the excerpt is exactly `response[start:end]`.\nConstruction proves the width, which catches a retyped passage immediately; `verify` proves the\ncontent against the stored response, which is the check IDD §5.3 assigns to the application.\n\nAttributes:\n    start: Code-point offset of the first excerpt character.\n    end: Exclusive code-point offset of the last excerpt character; strictly greater than\n        `start`.\n    excerpt: The exact response text; at construction it must be `end - start` code points\n        wide, and `verify` proves it is the slice at those offsets.",
+  "properties": {
+    "end": {
+      "minimum": 0,
+      "title": "End",
+      "type": "integer"
+    },
+    "excerpt": {
+      "minLength": 1,
+      "title": "Excerpt",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "start": {
+      "minimum": 0,
+      "title": "Start",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "start",
+    "end",
+    "excerpt"
+  ],
+  "title": "ResponseExcerpt",
+  "type": "object"
+}

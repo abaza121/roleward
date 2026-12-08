@@ -1,0 +1,272 @@
+/*
+ * The plan page: its regions, its figures and the panels that report a refusal.
+ *
+ * Every colour, space and radius comes from the shell's tokens in `App.module.css`, except
+ * `--roleward-danger`, which this module declares because the token set has no danger colour yet.
+ * It is #a40e26, which keeps 7:1 contrast on white, and no state relies on it alone: a refusal is a
+ * headed panel with the two versions written out, and the approve control states whether it is
+ * enabled in words as well as in colour.
+ *
+ * Visible focus is repeated here for the page's own controls. The shell styles every control in the
+ * layout, but this page is also rendered on its own by its component tests, where no layout rule
+ * applies — a control that only shows focus inside one parent is not a visible focus.
+ */
+.page {
+  --roleward-danger: #a40e26;
+
+  max-width: 54rem;
+}
+
+.title {
+  margin-block: 0 0.5rem;
+}
+
+.lede {
+  max-width: 46rem;
+  line-height: 1.6;
+  color: var(--roleward-text-muted);
+}
+
+.section {
+  margin-block-start: var(--roleward-space-block);
+  padding-block-start: 1rem;
+  border-block-start: 1px solid var(--roleward-border);
+}
+
+.sectionTitle {
+  margin-block: 0 0.5rem;
+  font-size: 1.25rem;
+}
+
+.note {
+  max-width: 46rem;
+  margin-block: 0.5rem;
+  line-height: 1.6;
+  color: var(--roleward-text-muted);
+}
+
+.hint {
+  max-width: 46rem;
+  margin-block: 0.25rem 0.75rem;
+  line-height: 1.6;
+  font-size: 0.9375rem;
+  color: var(--roleward-text-muted);
+}
+
+/* Figures are label-and-value pairs, so the value never floats free of what it measures. */
+.figures {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.25rem 1rem;
+  margin-block: 0.5rem 1rem;
+  line-height: 1.6;
+}
+
+.figures dt {
+  font-weight: 600;
+}
+
+.figures dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The uncovered objectives are the plan's own words, so they keep their order and their reasons. */
+.objectives {
+  margin-block: 0.5rem;
+  padding-inline-start: 1.25rem;
+  line-height: 1.6;
+}
+
+.objective {
+  margin-block: 0 0.75rem;
+}
+
+.objectiveId {
+  margin: 0;
+  font-family: var(--roleward-font-mono);
+  font-size: 0.875rem;
+}
+
+.objectiveReason {
+  margin: 0.125rem 0 0;
+}
+
+.group {
+  margin: 0 0 var(--roleward-space-block);
+  padding: 0;
+  border: 0;
+}
+
+.legend {
+  padding: 0;
+  font-weight: 700;
+}
+
+.option {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  margin-block-start: 0.5rem;
+}
+
+.optionLabel {
+  line-height: 1.5;
+}
+
+.check {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  margin-block: 0.5rem;
+}
+
+.checkLabel {
+  line-height: 1.5;
+}
+
+.button {
+  box-sizing: border-box;
+  /* The control is its own 44px target at a phone width, so no overlay is needed. */
+  min-block-size: var(--roleward-target-min);
+  padding: 0.5rem 0.875rem;
+  border: 1px solid var(--roleward-text);
+  border-radius: 0.25rem;
+  background-color: var(--roleward-surface);
+  color: var(--roleward-text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.button:hover:not(:disabled) {
+  background-color: var(--roleward-text);
+  color: var(--roleward-surface);
+}
+
+.button:disabled {
+  border-color: var(--roleward-border);
+  color: var(--roleward-text-muted);
+  cursor: not-allowed;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-block-start: 0.75rem;
+}
+
+/* A committed decision is a quiet status; a refusal is a bordered alert below the controls. */
+.status {
+  max-width: 46rem;
+  margin-block-start: 1rem;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--roleward-border);
+  border-inline-start: 4px solid var(--roleward-focus);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+  line-height: 1.6;
+}
+
+.statusTitle {
+  margin-block: 0 0.5rem;
+}
+
+.status p {
+  margin-block: 0 0.5rem;
+}
+
+.alert {
+  max-width: 46rem;
+  margin-block-start: 1rem;
+  padding: 1rem 1.25rem;
+  border: 2px solid var(--roleward-danger);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface);
+  line-height: 1.6;
+}
+
+.alertTitle {
+  margin-block: 0 0.5rem;
+  color: var(--roleward-danger);
+}
+
+.alert p {
+  margin-block: 0 0.5rem;
+}
+
+.contradiction {
+  max-width: 46rem;
+  margin-block: 0.75rem;
+  padding: 1rem 1.25rem;
+  border: 2px solid var(--roleward-danger);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface);
+  line-height: 1.6;
+}
+
+.contradictionTitle {
+  margin-block: 0 0.5rem;
+  color: var(--roleward-danger);
+}
+
+.contradiction p {
+  margin-block: 0 0.5rem;
+}
+
+.notice {
+  max-width: 46rem;
+  margin-block-start: 1rem;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--roleward-border);
+  border-inline-start: 4px solid var(--roleward-focus);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+  line-height: 1.6;
+}
+
+.notice p {
+  margin: 0;
+}
+
+.failure {
+  max-width: 46rem;
+  margin-block-start: var(--roleward-space-block);
+  padding: 1rem 1.25rem;
+  border: 2px solid var(--roleward-danger);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface);
+  line-height: 1.6;
+}
+
+.failureTitle {
+  margin-block: 0 0.5rem;
+  font-size: 1.125rem;
+  color: var(--roleward-danger);
+}
+
+.failure p {
+  margin-block: 0 0.5rem;
+}
+
+.versions {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.25rem 1rem;
+  margin-block: 0.5rem;
+}
+
+.versions dt {
+  font-weight: 600;
+}
+
+.versions dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.page :focus-visible {
+  outline: 2px solid var(--roleward-focus);
+  outline-offset: 2px;
+}

@@ -1,0 +1,44 @@
+{
+  "$defs": {
+    "PlanSection": {
+      "description": "The eight named sections of the curriculum document, in their frozen order.\n\nIDD §7.1 requires the eight sections \"in order\" and Engine Spec §12 repeats the same order for\nthe export. The member order below *is* that order, and the projection validators require\nexactly these eight, each once, in this sequence, so a document cannot silently drop, reorder\nor invent a section.\n\nAttributes:\n    PREPARATION_STRATEGY: (1) Preparation strategy (IDD §7.1; Engine Spec §12).\n    WEEKLY_ROADMAP: (2) Weekly roadmap (IDD §7.1; Engine Spec §12).\n    PORTFOLIO_PROJECT: (3) Main portfolio project (IDD §7.1; Engine Spec §12).\n    CERTIFICATION_STRATEGY: (4) Certification strategy (IDD §7.1; Engine Spec §12).\n    ESSENTIAL_RESOURCES: (5) Essential learning resources (IDD §7.1; Engine Spec §12).\n    INTERVIEW_PREPARATION: (6) Interview preparation (IDD §7.1; Engine Spec §12).\n    PROGRESS_TRACKING: (7) Progress tracking (IDD §7.1 \"progress tracking\").\n    PERSONALISED_PRIORITIES: (8) Personalised priorities (IDD §7.1; Engine Spec §12\n        \"personalised focus\").",
+      "enum": [
+        "preparation_strategy",
+        "weekly_roadmap",
+        "portfolio_project",
+        "certification_strategy",
+        "essential_resources",
+        "interview_preparation",
+        "progress_tracking",
+        "personalised_priorities"
+      ],
+      "title": "PlanSection",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The planner's plain-text commentary for one named section (I2.05; IDD §7.1).\n\nNarratives are the only model prose in the plan document: the tables, checklists and diagrams\nare derived from records (Engine Spec §12 \"Deterministic rendering from approved records\", \"No\nnew factual claims\"). A section without a narrative stays absent, and the projection marks that\nhonestly instead of inventing text.\n\nAttributes:\n    section: Which of the eight named sections this narrative belongs to.\n    text: The narrative itself, one paragraph (I2.02 \"narratives are plain text\").",
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "section": {
+      "$ref": "#/$defs/PlanSection"
+    },
+    "text": {
+      "minLength": 1,
+      "title": "Text",
+      "type": "string"
+    }
+  },
+  "required": [
+    "section",
+    "text"
+  ],
+  "title": "PlanNarrative",
+  "type": "object"
+}

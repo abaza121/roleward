@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One visible criterion a submitted response is judged against (Engine Spec §3.1, IDD §7.3).\n\nIDD §7.3 makes the rubric visible before an attempt and I4.02 judges each criterion on its own,\nso a criterion is a small record with a stable identifier rather than a sentence in a prompt.\nIDD §5.1 adds the evidence rule this model enforces: \"A criterion judgement must point to the\nactual response excerpt or artefact observation\", so a criterion that states no observable\nevidence could never be judged.\n\nAttributes:\n    id: Canonical `rubric:<slug>` criterion identifier, unique inside its rubric.\n    statement: What the learner must show, in one paragraph, as the learner reads it.\n    observable_evidence: The observable evidence that satisfies the criterion — what the\n        assessor must be able to point at in the submitted work, not a restatement of intent.\n    required: Whether the criterion must be met for a full pass (IDD §7.3 \"A required criterion\n        that is not met prevents a full pass\").\n    critical: Whether failing the criterion fails the whole assessment regardless of the rest.\n        Engine Spec §3.1 lists \"critical criteria\" separately, and a critical criterion that is\n        not required would state a failure rule that can never apply.",
+  "properties": {
+    "critical": {
+      "title": "Critical",
+      "type": "boolean"
+    },
+    "id": {
+      "maxLength": 64,
+      "pattern": "^rubric:[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "title": "Id",
+      "type": "string"
+    },
+    "observable_evidence": {
+      "minLength": 1,
+      "title": "Observable Evidence",
+      "type": "string"
+    },
+    "required": {
+      "title": "Required",
+      "type": "boolean"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "statement": {
+      "minLength": 1,
+      "title": "Statement",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "statement",
+    "observable_evidence",
+    "required",
+    "critical"
+  ],
+  "title": "RubricCriterion",
+  "type": "object"
+}

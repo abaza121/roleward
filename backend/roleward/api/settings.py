@@ -27,10 +27,34 @@ sign-in budget: they are implementation defaults chosen to be conservative (five
 fifteen minutes, refused for fifteen minutes), not a policy decision, and they are settings rather
 than constants so an operator can change them without a code edit. They carry no secret, and S4-04
 owns global rate limiting, which this per-address counter is not.
+
+Card X.05 adds the I2–I4 runtime values. Three groups stay deliberately separate:
+
+* **Runtime limits.** The operation-run lease and attempt cap (X.09), the per-turn retrieval
+  ceiling and four per-owner operation ceilings (X.11). They are implementation defaults, bounded
+  so a typo cannot turn a retry policy into a loop or a ceiling into a denial of the product. The
+  four operation ceilings share the documented `OWNER_OPERATION_WINDOW_SECONDS` window and count
+  admitted operations, never USD; `live_budget_usd` stays the only money setting.
+* **The live model.** `ROLEWARD_LLM_MODE`, the Deploy endpoint and model, the `SecretStr` key and
+  `ROLEWARD_LIVE_BUDGET_USD`. The owner authorised **$30** for this milestone, so 30 is both the
+  default and the hard ceiling: a configuration asking for more is refused at startup rather than
+  silently trusting a number nobody approved. `MAX_LIVE_BUDGET_USD` is that ledger cap and
+  `live_ledger_cap_micro_usd` is its exact integer-micro-USD form for LIVE.02, which never does
+  float arithmetic on money.
+* **Search.** A closed mode (`fixture` by default, `live` explicit), a provider (`free` by default,
+  `brave` optional), an optional `SecretStr` key, and D-24's request budget: nine queries per run,
+  ten results per query, five fetched sources per topic, 2 MiB per source, a 30-second fetch and
+  one transient retry. Search never needs a key on the free path.
+
+The Deploy endpoint and model are documented constants rather than non-empty defaults: live mode
+still refuses to start without an explicitly configured base URL and model, which is the rule
+`ROLEWARD_LLM_MODE=live` already proved and which keeps a fixture deployment from pointing at a
+provider by accident.
 """
 
 from __future__ import annotations
 
+from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Final, Self
@@ -45,6 +69,11 @@ from pydantic import (
     model_validator,
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from roleward.engine.runtime.runner import (
+    DEFAULT_OWNER_OPERATION_WINDOW_SECONDS,
+    OwnerOperationCeilings,
+)
 
 #: Prefix every environment variable carries (plan section 7).
 ENV_PREFIX: Final[str] = "ROLEWARD_"
@@ -96,6 +125,113 @@ MAX_AUTH_DURATION_SECONDS: Final[int] = 24 * 60 * 60
 #: directory. It is gitignored; `.env.example` documents the variables with placeholders only.
 DEFAULT_ENV_FILE: Final[Path] = Path(".env")
 
+#: Default operation-run lease, in whole seconds (X.09).
+#:
+#: A borrowed run is recoverable after this long without a heartbeat. Five minutes is longer than
+#: one bounded model call plus its one repair at the default provider timeout, and short enough that
+#: a killed process is recovered before a learner retries from scratch. An implementation default,
+#: not a policy decision.
+DEFAULT_OPERATION_LEASE_SECONDS: Final[int] = 300
+
+#: Upper bound on the lease, so a typo cannot keep a dead run fenced for a day.
+MAX_OPERATION_LEASE_SECONDS: Final[int] = 3_600
+
+#: Default attempts one operation run may make before it is reported failed (X.09).
+#:
+#: Includes the first attempt. Three leaves room for a transient provider failure without turning a
+#: bounded run into a retry loop.
+DEFAULT_OPERATION_MAX_ATTEMPTS: Final[int] = 3
+
+#: Upper bound on attempts, so a misconfiguration cannot multiply model spend.
+MAX_OPERATION_MAX_ATTEMPTS: Final[int] = 10
+
+#: Default passage ceiling for one retrieval manifest (LKRES §4; D-15).
+#:
+#: The seed corpus holds fifteen passages and one turn's context budget is 800 passage tokens, so
+#: twelve is a ceiling that fits a turn without pretending to be a measured optimum. It is applied
+#: before ranking, and the manifest records every passage it omits.
+DEFAULT_RETRIEVAL_CEILING: Final[int] = 12
+
+#: Upper bound on the retrieval ceiling, so a typo cannot ask for an unbounded context.
+MAX_RETRIEVAL_CEILING: Final[int] = 50
+
+#: Default per-owner ceiling on plan generations (X.11).
+#:
+#: X.11 turns these into counters; X.05 only states the ceilings so one card owns every numeric
+#: bound. Each is generous for one learner and bounded against a scripted loop; they are
+#: implementation defaults, not a policy decision.
+DEFAULT_OWNER_PLAN_GENERATION_LIMIT: Final[int] = 10
+
+#: Default per-owner ceiling on bounded research runs (X.11).
+DEFAULT_OWNER_RESEARCH_RUN_LIMIT: Final[int] = 20
+
+#: Default per-owner ceiling on tutor turns (X.11).
+DEFAULT_OWNER_TUTOR_TURN_LIMIT: Final[int] = 200
+
+#: Default per-owner ceiling on journey exports (X.11).
+DEFAULT_OWNER_EXPORT_LIMIT: Final[int] = 20
+
+#: Upper bound on any per-owner operation ceiling, so a typo cannot deny the product.
+MAX_OWNER_OPERATION_LIMIT: Final[int] = 1_000
+
+#: Rolling window the four per-owner operation ceilings count over.
+#:
+#: It is one documented server-side constant rather than a fifth environment variable: the plan
+#: section 7 setting surface is frozen at X.05 and `.env.example` must stay in step with
+#: `SETTING_NAMES`, so adding a variable would be a settings-surface change this card does not own.
+#: A learner can reason about "per day" from this value; the ceilings remain the configurable part.
+OWNER_OPERATION_WINDOW_SECONDS: Final[int] = DEFAULT_OWNER_OPERATION_WINDOW_SECONDS
+
+#: Integer micro-USD in one US dollar; LIVE.02 keeps all money in this unit.
+MICRO_USD_PER_USD: Final[int] = 1_000_000
+
+#: Default live-model budget for this milestone, in whole US dollars (owner decision O-3).
+DEFAULT_LIVE_BUDGET_USD: Final[Decimal] = Decimal("30")
+
+#: Hard ledger cap the owner authorised for this milestone, in whole US dollars (D-20; O-3).
+#:
+#: It is also the field's upper bound: the setting exists so an operator can spend less than the
+#: cap, never more, and LIVE.02 refuses a call the remaining balance cannot cover.
+MAX_LIVE_BUDGET_USD: Final[Decimal] = Decimal("30")
+
+#: The Deploy OpenAI-compatible endpoint the live adapter targets (D-19; LIVE.01).
+#:
+#: Documented rather than defaulted: live mode requires an explicit `ROLEWARD_LLM_BASE_URL`, so a
+#: fixture deployment can never contact a provider because a default pointed at one.
+DEPLOY_BASE_URL: Final[str] = "https://api-cdn.deploy.com/api/v1"
+
+#: The Deploy model the owner authorised (D-19): the cheapest published GLM 5.3 Flash alias.
+DEPLOY_MODEL: Final[str] = "zai-org/glm-5.3-flash"
+
+#: Default per-fetch search timeout, in whole seconds (D-24 "30 s/fetch").
+DEFAULT_SEARCH_TIMEOUT_SECONDS: Final[int] = 30
+
+#: Upper bound on the fetch timeout, so one slow host cannot pin a research run for minutes.
+MAX_SEARCH_TIMEOUT_SECONDS: Final[int] = 60
+
+#: Default queries one research run may issue (D-24 "at most 9 queries/run").
+DEFAULT_SEARCH_MAX_QUERIES_PER_RUN: Final[int] = 9
+
+#: Default results requested per query (D-24 "10 results/query").
+DEFAULT_SEARCH_MAX_RESULTS_PER_QUERY: Final[int] = 10
+
+#: Default sources fetched per topic (D-24 "5 fetched sources/topic").
+DEFAULT_SEARCH_MAX_SOURCES_PER_TOPIC: Final[int] = 5
+
+#: Default byte ceiling of one fetched source (D-24 "2 MiB/source").
+DEFAULT_SEARCH_MAX_SOURCE_BYTES: Final[int] = 2 * 1024 * 1024
+
+#: Default transient retries of one fetch (D-24 "one transient retry").
+DEFAULT_SEARCH_MAX_RETRIES: Final[int] = 1
+
+#: Upper bounds on the search budget, so a typo cannot turn a free tier into a scraping run.
+MAX_SEARCH_MAX_QUERIES_PER_RUN: Final[int] = 50
+MAX_SEARCH_MAX_RESULTS_PER_QUERY: Final[int] = 50
+MAX_SEARCH_MAX_SOURCES_PER_TOPIC: Final[int] = 20
+MAX_SEARCH_MAX_SOURCE_BYTES: Final[int] = 8 * 1024 * 1024
+MAX_SEARCH_MAX_RETRIES: Final[int] = 3
+MAX_SEARCH_API_KEY_LENGTH: Final[int] = 512
+
 #: Setting variables in the order plan section 7 lists them, with H5's telemetry mode last, used
 #: in failure messages and documentation. The secret's value is never part of any message built
 #: from this tuple.
@@ -113,6 +249,23 @@ SETTING_NAMES: Final[tuple[str, ...]] = (
     "ROLEWARD_AUTH_MAX_FAILURES",
     "ROLEWARD_AUTH_FAILURE_WINDOW_SECONDS",
     "ROLEWARD_AUTH_LOCKOUT_SECONDS",
+    "ROLEWARD_OPERATION_LEASE_SECONDS",
+    "ROLEWARD_OPERATION_MAX_ATTEMPTS",
+    "ROLEWARD_RETRIEVAL_CEILING",
+    "ROLEWARD_OWNER_PLAN_GENERATION_LIMIT",
+    "ROLEWARD_OWNER_RESEARCH_RUN_LIMIT",
+    "ROLEWARD_OWNER_TUTOR_TURN_LIMIT",
+    "ROLEWARD_OWNER_EXPORT_LIMIT",
+    "ROLEWARD_LIVE_BUDGET_USD",
+    "ROLEWARD_SEARCH_MODE",
+    "ROLEWARD_SEARCH_PROVIDER",
+    "ROLEWARD_SEARCH_API_KEY",
+    "ROLEWARD_SEARCH_TIMEOUT_SECONDS",
+    "ROLEWARD_SEARCH_MAX_QUERIES_PER_RUN",
+    "ROLEWARD_SEARCH_MAX_RESULTS_PER_QUERY",
+    "ROLEWARD_SEARCH_MAX_SOURCES_PER_TOPIC",
+    "ROLEWARD_SEARCH_MAX_SOURCE_BYTES",
+    "ROLEWARD_SEARCH_MAX_RETRIES",
 )
 
 #: Text setting that is trimmed before use, so a trailing space in a `.env` file is not a value.
@@ -154,6 +307,49 @@ class TelemetryMode(StrEnum):
     LOCAL = "local"  # One canonical JSON line per event under `storage_path/telemetry`.
 
 
+class SearchMode(StrEnum):
+    """How the engine reaches public sources (D-23; D-24; card X.05).
+
+    Closed on purpose: the offline suite and CI must never contact a search host, so `fixture` is
+    the default and `live` is an explicit deployment choice rather than an inference from a key.
+    """
+
+    FIXTURE = "fixture"  # Committed fixture corpus only; no network and no key.
+    LIVE = "live"  # The configured provider; bounded by D-24's request budget.
+
+
+class SearchProvider(StrEnum):
+    """Which search provider family a live search mode uses (D-23; plan §7.6).
+
+    `free` is the default composite of the allowlisted public providers and needs no key;
+    `brave` is the optional broad-web provider and does need one.
+    """
+
+    FREE = "free"  # Microsoft Learn, MDN, Wikipedia and Stack Exchange; no key.
+    BRAVE = "brave"  # Brave Web Search; needs `ROLEWARD_SEARCH_API_KEY` in live mode.
+
+
+def _micro_usd(amount: Decimal) -> int:
+    """Convert a whole-dollar amount to exact integer micro-USD.
+
+    Args:
+        amount: Non-negative US-dollar amount whose scale is at most six decimal places.
+
+    Returns:
+        The amount in micro-USD, exactly. LIVE.02 keeps money in integers, so a float conversion
+        here would be the one place a rounding error could enter the ledger.
+
+    Raises:
+        ValueError: If the amount has more than six decimal places. A sub-micro-USD amount cannot
+            be represented in the ledger's unit, so it is refused rather than rounded.
+    """
+    scaled = amount * MICRO_USD_PER_USD
+    integral = scaled.to_integral_value()
+    if scaled != integral:
+        raise ValueError("a USD amount needs at most six decimal places to be exact in micro-USD")
+    return int(integral)
+
+
 class Settings(BaseSettings):
     """The one typed configuration of a Roleward server process.
 
@@ -185,6 +381,27 @@ class Settings(BaseSettings):
         auth_failure_window_seconds: Longest span those failures may be apart and still add up,
             measured from the first counted failure.
         auth_lockout_seconds: Cooling-off a refused address serves before it may try again.
+        operation_lease_seconds: How long a claimed operation run is fenced without a heartbeat
+            before X.09 may recover it. An implementation default.
+        operation_max_attempts: Attempts one operation run may make, including the first, before it
+            is reported failed.
+        retrieval_ceiling: Most passages one retrieval manifest may keep, applied before ranking.
+        owner_plan_generation_limit: Per-owner ceiling on plan generations (X.11 enforces it).
+        owner_research_run_limit: Per-owner ceiling on bounded research runs.
+        owner_tutor_turn_limit: Per-owner ceiling on tutor turns.
+        owner_export_limit: Per-owner ceiling on journey exports.
+        live_budget_usd: Total live-model budget in whole US dollars, shared by smoke, prompt
+            optimisation and any live regression. Its hard ceiling is the $30 ledger cap.
+        search_mode: Closed search mode; `fixture` never opens a socket.
+        search_provider: Free composite or the optional Brave provider.
+        search_api_key: Optional search credential held as `SecretStr`, masked by every rendering.
+            A local free-tier search needs no key, so the empty default is a real configuration.
+        search_timeout_seconds: Per-fetch timeout in whole seconds (D-24).
+        search_max_queries_per_run: Queries one research run may issue (D-24).
+        search_max_results_per_query: Results requested per query (D-24).
+        search_max_sources_per_topic: Sources fetched per topic (D-24).
+        search_max_source_bytes: Byte ceiling of one fetched source (D-24).
+        search_max_retries: Transient retries of one fetch (D-24).
     """
 
     model_config = SettingsConfigDict(
@@ -215,6 +432,55 @@ class Settings(BaseSettings):
     )
     auth_lockout_seconds: int = Field(
         default=DEFAULT_AUTH_LOCKOUT_SECONDS, ge=1, le=MAX_AUTH_DURATION_SECONDS
+    )
+    operation_lease_seconds: int = Field(
+        default=DEFAULT_OPERATION_LEASE_SECONDS, ge=1, le=MAX_OPERATION_LEASE_SECONDS
+    )
+    operation_max_attempts: int = Field(
+        default=DEFAULT_OPERATION_MAX_ATTEMPTS, ge=1, le=MAX_OPERATION_MAX_ATTEMPTS
+    )
+    retrieval_ceiling: int = Field(
+        default=DEFAULT_RETRIEVAL_CEILING, ge=1, le=MAX_RETRIEVAL_CEILING
+    )
+    owner_plan_generation_limit: int = Field(
+        default=DEFAULT_OWNER_PLAN_GENERATION_LIMIT, ge=1, le=MAX_OWNER_OPERATION_LIMIT
+    )
+    owner_research_run_limit: int = Field(
+        default=DEFAULT_OWNER_RESEARCH_RUN_LIMIT, ge=1, le=MAX_OWNER_OPERATION_LIMIT
+    )
+    owner_tutor_turn_limit: int = Field(
+        default=DEFAULT_OWNER_TUTOR_TURN_LIMIT, ge=1, le=MAX_OWNER_OPERATION_LIMIT
+    )
+    owner_export_limit: int = Field(
+        default=DEFAULT_OWNER_EXPORT_LIMIT, ge=1, le=MAX_OWNER_OPERATION_LIMIT
+    )
+    live_budget_usd: Decimal = Field(
+        default=DEFAULT_LIVE_BUDGET_USD,
+        gt=Decimal(0),
+        le=MAX_LIVE_BUDGET_USD,
+        decimal_places=6,
+        max_digits=8,
+    )
+    search_mode: SearchMode = SearchMode.FIXTURE
+    search_provider: SearchProvider = SearchProvider.FREE
+    search_api_key: SecretStr = SecretStr("")
+    search_timeout_seconds: int = Field(
+        default=DEFAULT_SEARCH_TIMEOUT_SECONDS, ge=1, le=MAX_SEARCH_TIMEOUT_SECONDS
+    )
+    search_max_queries_per_run: int = Field(
+        default=DEFAULT_SEARCH_MAX_QUERIES_PER_RUN, ge=1, le=MAX_SEARCH_MAX_QUERIES_PER_RUN
+    )
+    search_max_results_per_query: int = Field(
+        default=DEFAULT_SEARCH_MAX_RESULTS_PER_QUERY, ge=1, le=MAX_SEARCH_MAX_RESULTS_PER_QUERY
+    )
+    search_max_sources_per_topic: int = Field(
+        default=DEFAULT_SEARCH_MAX_SOURCES_PER_TOPIC, ge=1, le=MAX_SEARCH_MAX_SOURCES_PER_TOPIC
+    )
+    search_max_source_bytes: int = Field(
+        default=DEFAULT_SEARCH_MAX_SOURCE_BYTES, ge=1, le=MAX_SEARCH_MAX_SOURCE_BYTES
+    )
+    search_max_retries: int = Field(
+        default=DEFAULT_SEARCH_MAX_RETRIES, ge=0, le=MAX_SEARCH_MAX_RETRIES
     )
 
     @field_validator("llm_base_url")
@@ -275,6 +541,73 @@ class Settings(BaseSettings):
                 f"set them or use {ENV_PREFIX}LLM_MODE=fixture"
             )
         return self
+
+    @model_validator(mode="after")
+    def _require_a_brave_key_for_a_live_brave_search(self) -> Self:
+        """Refuse a live Brave search that has no credential.
+
+        The free provider is the default and needs no key, and fixture mode contacts nothing at
+        all, so both stay valid with an empty key. Only the one combination that cannot work — live
+        mode with the optional Brave provider and no credential — is refused, and the message names
+        the missing setting without restating the provider's name or any configured value.
+
+        Returns:
+            This validated model when the search configuration can work.
+
+        Raises:
+            SettingsError: When the mode is live, the provider is Brave and
+                `ROLEWARD_SEARCH_API_KEY` is blank.
+        """
+        if (
+            self.search_mode is SearchMode.LIVE
+            and self.search_provider is SearchProvider.BRAVE
+            and not self.search_api_key.get_secret_value()
+        ):
+            raise SettingsError(
+                f"{ENV_PREFIX}SEARCH_PROVIDER=brave needs {ENV_PREFIX}SEARCH_API_KEY in live "
+                f"mode; set it or use {ENV_PREFIX}SEARCH_PROVIDER=free"
+            )
+        return self
+
+    @property
+    def live_budget_micro_usd(self) -> int:
+        """Return the configured live-model budget as exact integer micro-USD.
+
+        Returns:
+            `ROLEWARD_LIVE_BUDGET_USD` in micro-USD. The field's six-decimal bound makes the
+            conversion exact, so LIVE.02 can compare a charge without a float or a round.
+        """
+        return _micro_usd(self.live_budget_usd)
+
+    @property
+    def owner_operation_ceilings(self) -> OwnerOperationCeilings:
+        """Return the four per-owner operation ceilings as the ledger's typed value.
+
+        The ceilings are the validated `ROLEWARD_OWNER_*_LIMIT` fields, read once from the process
+        configuration. A client cannot raise one: nothing in this model is writable after
+        validation, no request field feeds a ceiling, and the value is constructed only on the
+        server. The shared window is the documented server-side constant above.
+
+        Returns:
+            The plan-generation, research-run, tutor-turn and export ceilings with their window.
+        """
+        return OwnerOperationCeilings(
+            plan_generation_limit=self.owner_plan_generation_limit,
+            research_run_limit=self.owner_research_run_limit,
+            tutor_turn_limit=self.owner_tutor_turn_limit,
+            export_limit=self.owner_export_limit,
+            window_seconds=OWNER_OPERATION_WINDOW_SECONDS,
+        )
+
+    @property
+    def live_ledger_cap_micro_usd(self) -> int:
+        """Return the milestone's hard ledger cap as exact integer micro-USD.
+
+        Returns:
+            The owner-authorized $30 cap in micro-USD, independent of the configured budget. It is
+            the ceiling a deployment may not exceed, not a second editable setting.
+        """
+        return _micro_usd(MAX_LIVE_BUDGET_USD)
 
     @property
     def is_dev(self) -> bool:

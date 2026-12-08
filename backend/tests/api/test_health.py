@@ -139,8 +139,17 @@ def test_meta_reports_contract_prompt_policy_build_mode_and_flags(tmp_path: Path
         "schema_version": 1,
         "dev_fixtures": False,
         "live_provider": False,
-        "streaming_chat": False,
+        "streaming_chat": True,
     }
+    # The flag is published with the stream that honours it, not as a reserved slot: the document
+    # names the SSE operation, its validated terminal frame and the polling fallback.
+    flags = client.get("/openapi.json").json()["components"]["schemas"]["FeatureFlags"]
+    description = flags["description"]
+    assert "GET /api/v1/operations/{run_id}/events" in description
+    assert "validated `completed` frame" in description
+    assert "polling fallback" in description
+    assert "no streaming route exists" not in description
+    assert "Reserved for S4-02" not in description
     # The route opened no database: the configured file must still be absent.
     assert not (tmp_path / "absent").exists()
 
@@ -165,7 +174,7 @@ def test_meta_reports_live_mode_when_a_provider_endpoint_is_configured() -> None
 
     assert document["mode"] == "live"
     assert document["feature_flags"]["live_provider"] is True
-    assert document["feature_flags"]["streaming_chat"] is False
+    assert document["feature_flags"]["streaming_chat"] is True
 
 
 def test_meta_and_health_never_expose_the_provider_key(tmp_path: Path) -> None:

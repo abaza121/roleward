@@ -25,20 +25,38 @@ The validator separates three outcomes that are easy to conflate:
 Minutes are strict integers in every field, capacities and caps are positive, and all arithmetic is
 exact summation: Engine Spec §5.2 requires storing minutes as integers "avoiding floating-point
 accumulation", and no code path here divides minutes into weeks.
+
+The second half of the module is the I2 boundary plan §7.1 froze: the planner's proposal
+(`PlanProposal`, `ProposedObjective`, `ProposedActivity`), the rubric record and its criteria, the
+derived eight-section `PlanDocument` and the typed `PlanGenerationResult`. A proposal carries
+call-scoped keys and never a canonical identifier, while `Rubric` is keyed by the `activity_id` the
+runtime bound, so `Attempt` can require the rubric version that was frozen before it (IDD §7.2).
+Every model here is additive: no existing v1 document changed shape when they were added.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from enum import StrEnum
 from typing import Annotated, Final, Self
 
 from pydantic import Field, StringConstraints, model_validator
 
-from .base import StrictModel
+from .base import ContentHash, DerivedMarkdown, PlainProse, StrictModel, content_hash_of
 from .enums import ErrorCode
-from .envelope import RecordVersion
-from .ids import ActivityId, ConceptId, ObjectiveId, PlanId, ResourceId, SkillId
+from .envelope import RecordVersion, Warning
+from .evidence import RubricVersion
+from .ids import (
+    CANONICAL_ID_MAX_LENGTH,
+    CANONICAL_SLUG_PATTERN,
+    ActivityId,
+    ConceptId,
+    ObjectiveId,
+    PlanId,
+    ResourceId,
+    RubricId,
+    SkillId,
+)
 from .journey import TotalCapMinutes, WeeklyCapacityMinutes
 from .knowledge import ContractValidationError
 
@@ -319,6 +337,267 @@ class PlanVersion(StrictModel):
             raise ValueError(
                 "a plan declares each uncovered objective once with one reason, so the learner is "
                 "shown a single deferral decision (Engine Spec §5.2)."
+            )
+        return self
+
+
+class ActivityChangeKind(StrEnum):
+    """The one way one activity differs between a plan version and its revision (IDD §7.2).
+
+    IDD §7.2 requires "stable objective IDs across plan revisions" and PRD US-09 makes a revision a
+    new version rather than an edit, so a learner reviewing a revision needs to see what moved. Each
+    member is one kind of change and nothing here judges whether the change is good: an `ADDED`
+    activity is described, not recommended.
+
+    Attributes:
+        ADDED: The revised version schedules an activity the base did not.
+        REMOVED: The base scheduled an activity the revised version does not; its title is the one
+            the base carried, because the activity no longer appears anywhere in the revision.
+        MOVED: The same activity is scheduled in a different week, at the same minutes.
+        RESIZED: The same activity keeps its week and changes its estimated minutes.
+    """
+
+    ADDED = "added"  # IDD §7.2; Engine Spec §5.2 step 9.
+    REMOVED = "removed"  # IDD §7.2.
+    MOVED = "moved"  # IDD §7.2.
+    RESIZED = "resized"  # Engine Spec §5.2 "positive estimated minutes".
+
+
+class PlanActivityChange(StrictModel):
+    """One difference in one activity between a base plan version and its revision.
+
+    A change is deliberately one record per change rather than one record per activity: an activity
+    that both moves and is resized produces two records, so a reader never has to interpret a
+    pair of optional fields to learn what happened. Every field that does not apply to the
+    record's `kind` is `None` rather than a sentinel value, which is why the validator states the
+    exact shape each kind allows.
+
+    Attributes:
+        kind: Which kind of change this record describes.
+        activity_id: `activity:<uuid7>` identifier of the activity that changed; it is the same
+            identifier on both sides, because IDD §7.2 keeps identifiers stable across revisions.
+        title: Title of the activity — the revised one for `ADDED`, `MOVED` and `RESIZED`, and the
+            base one for `REMOVED`, where no revised title exists.
+        from_week: Week the activity was scheduled in the base version, or `None` when it was absent
+            from it.
+        to_week: Week the activity is scheduled in the revised version, or `None` when the revision
+            drops it.
+        from_minutes: Exact minutes the activity carried in the base version, or `None` when it was
+            absent from it.
+        to_minutes: Exact minutes the activity carries in the revised version, or `None` when the
+            revision drops it.
+        reason: Why the learner moved, resized, added or dropped this activity. It is the learner's
+            stated reason, recorded with the change so the revision stays reviewable later.
+    """
+
+    kind: ActivityChangeKind
+    activity_id: ActivityId
+    title: ActivityTitle
+    from_week: WeekNumber | None = None
+    to_week: WeekNumber | None = None
+    from_minutes: ActivityMinutes | None = None
+    to_minutes: ActivityMinutes | None = None
+    reason: Annotated[str, StringConstraints(min_length=1, strip_whitespace=True)]
+
+    @model_validator(mode="after")
+    def _fields_match_the_change_kind(self) -> Self:
+        """Require exactly the fields the record's kind describes, and no others.
+
+        Returns:
+            The validated change unchanged.
+
+        Raises:
+            ValueError: If a field the kind does not describe is set, if a field it does describe is
+                missing, or if a `MOVED` change names one week twice or a `RESIZED` change one
+                minute value twice. Each case would leave the record claiming a difference that
+                is not there, and a revision diff the learner cannot check is not a review.
+        """
+        if self.kind is ActivityChangeKind.ADDED:
+            if self.from_week is not None or self.from_minutes is not None:
+                raise ValueError(
+                    f"activity {self.activity_id} is an added activity, so it has no base week or "
+                    "base minutes; an added activity is absent from the plan it was added to "
+                    "(IDD §7.2)."
+                )
+            _require_both_set(self.activity_id, self.kind, self.to_week, self.to_minutes)
+        elif self.kind is ActivityChangeKind.REMOVED:
+            if self.to_week is not None or self.to_minutes is not None:
+                raise ValueError(
+                    f"activity {self.activity_id} is a removed activity, so it has no revised week "
+                    "or revised minutes; a removed activity no longer appears in the revised plan "
+                    "(IDD §7.2)."
+                )
+            _require_both_set(self.activity_id, self.kind, self.from_week, self.from_minutes)
+        elif self.kind is ActivityChangeKind.MOVED:
+            _require_both_set(self.activity_id, self.kind, self.from_week, self.to_week)
+            _require_both_set(self.activity_id, self.kind, self.from_minutes, self.to_minutes)
+            if self.from_week == self.to_week:
+                raise ValueError(
+                    f"activity {self.activity_id} is recorded as moved between week "
+                    f"{self.from_week} and week {self.to_week}; a move names two different weeks, "
+                    "and an activity that stayed in its week has not moved (IDD §7.2)."
+                )
+            if self.from_minutes != self.to_minutes:
+                raise ValueError(
+                    f"activity {self.activity_id} is recorded as moved and also carries "
+                    f"{self.from_minutes} then {self.to_minutes} minutes; a move keeps the "
+                    "estimate, and a changed estimate is a separate resized record (IDD §7.2)."
+                )
+        else:
+            _require_both_set(self.activity_id, self.kind, self.from_week, self.to_week)
+            _require_both_set(self.activity_id, self.kind, self.from_minutes, self.to_minutes)
+            if self.from_minutes == self.to_minutes:
+                raise ValueError(
+                    f"activity {self.activity_id} is recorded as resized from {self.from_minutes} "
+                    "minutes to the same estimate; a resize changes the minutes, and an "
+                    "unchanged estimate has not been resized (Engine Spec §5.2)."
+                )
+        return self
+
+
+def _require_both_set(
+    activity_id: str,
+    kind: ActivityChangeKind,
+    first: int | None,
+    second: int | None,
+) -> None:
+    """Require both values of one kind's field pair, so a change is never half stated.
+
+    Args:
+        activity_id: Activity the change describes, for the error message.
+        kind: Kind of change being checked, for the error message.
+        first: First value of the pair, for example the base week.
+        second: Second value of the pair, for example the revised week.
+
+    Raises:
+        ValueError: If either value is `None`. A `MOVED` record with one week and no other would
+            describe a change the reader cannot check, and the same holds for every other pair.
+    """
+    if first is None or second is None:
+        raise ValueError(
+            f"activity {activity_id} is a {kind.value} change but states only one side of it; a "
+            "change records both the base and the revised value, so a revision diff is checkable "
+            "(IDD §7.2)."
+        )
+
+
+class PostponedObjective(StrictModel):
+    """One objective whose first scheduled week moved later, or which the revision drops.
+
+    IDD §7.2 keeps objective identifiers stable across revisions, so an objective is comparable by
+    identifier alone. Comparing the *first* week that carries an activity for the objective is what
+    makes a postponement visible: moving an activity later inside the same objective's work is not a
+    postponement, while a later first week means the learner reaches the objective later.
+
+    Attributes:
+        objective_id: `objective:<slug>` identifier both versions target.
+        from_week: First week that carried the objective in the base version, or `None` when
+            the base scheduled nothing for it.
+        to_week: First week that carries the objective in the revision, or `None` when the revision
+            covers it nowhere.
+        reason: Why the objective moved later or was dropped. Required when `to_week` is `None`,
+            because a dropped objective is an omission the learner is shown (Engine Spec §5.2), and
+            absent when it merely moved, because the revision does not omit it.
+    """
+
+    objective_id: ObjectiveId
+    from_week: WeekNumber | None = None
+    to_week: WeekNumber | None = None
+    reason: Annotated[str, StringConstraints(min_length=1, strip_whitespace=True)] | None = None
+
+    @model_validator(mode="after")
+    def _a_dropped_objective_states_why(self) -> Self:
+        """Require a dropped objective to carry its reason, and a moved one to carry none.
+
+        Returns:
+            The validated postponement unchanged.
+
+        Raises:
+            ValueError: If the objective is covered nowhere and states no reason, or if it is still
+                covered and states one. A dropped objective without a reason is a silent omission,
+                which Engine Spec §5.2 step 9 forbids.
+        """
+        if self.to_week is None and self.reason is None:
+            raise ValueError(
+                f"objective {self.objective_id} is covered nowhere in the revision and carries no "
+                "reason; Engine Spec §5.2 requires a reason for every objective a plan leaves "
+                "uncovered."
+            )
+        if self.to_week is not None and self.reason is not None:
+            raise ValueError(
+                f"objective {self.objective_id} is still covered in week {self.to_week} and states "
+                "a reason for being dropped; a postponement states a reason only when the revision "
+                "covers the objective nowhere."
+            )
+        return self
+
+
+class PlanRevisionDiff(StrictModel):
+    """The recorded difference between one approved plan version and its revision.
+
+    A revision is the learner's, not the engine's (IDD §7.2; PRD US-09), so the diff is stored
+    beside the version the commit writes: it names every activity that changed, every objective
+    that moved later or disappeared, and the exact per-week minute totals before and after. The
+    two totals are
+    what makes the diff self-checking — the net change in scheduled minutes must equal the sum
+    of the per-activity changes — so a diff that does not add up is refused rather than shown.
+
+    Attributes:
+        base_version: Version the revision was made from, which must be the approved one the learner
+            reviewed.
+        revised_version: Version the revision writes: always `base_version + 1`, because a revision
+            never overwrites the version it revises.
+        changes: Every activity change, one record per kind and activity.
+        before_minutes: Exact scheduled minutes of each week of the base version, in week order from
+            1, so the numbers are comparable position by position with `after_minutes`.
+        after_minutes: Exact scheduled minutes of each week of the revised version, in week order
+            from 1, one entry per week of `before_minutes`.
+        postponed_objectives: Every objective whose first scheduled week moved later, or which the
+            revision covers nowhere.
+    """
+
+    base_version: RecordVersion
+    revised_version: RecordVersion
+    changes: tuple[PlanActivityChange, ...] = ()
+    before_minutes: tuple[int, ...] = Field(min_length=1)
+    after_minutes: tuple[int, ...] = Field(min_length=1)
+    postponed_objectives: tuple[PostponedObjective, ...] = ()
+
+    @model_validator(mode="after")
+    def _the_diff_adds_up(self) -> Self:
+        """Require the arithmetic and the version chain the diff claims to hold.
+
+        Returns:
+            The validated diff unchanged.
+
+        Raises:
+            ValueError: If the revised version is not the base's successor, if the two minute lists
+                describe a different number of weeks, or if the net change in scheduled minutes does
+                not equal the sum of the per-activity changes. A revision diff is the record a
+                learner reviews, so a diff whose numbers disagree with its own change list would
+                show a revision nobody could check.
+        """
+        if self.revised_version != self.base_version + 1:
+            raise ValueError(
+                f"a revision diff names version {self.revised_version} as the successor of version "
+                f"{self.base_version}; a revision writes exactly the next version of the plan it "
+                "revises, never a later one (PRD US-09)."
+            )
+        if len(self.after_minutes) != len(self.before_minutes):
+            raise ValueError(
+                f"a revision diff carries {len(self.before_minutes)} base weeks and "
+                f"{len(self.after_minutes)} revised weeks; the two lists are compared week by "
+                "week, so they carry one entry per week on each side."
+            )
+        net = sum(self.after_minutes) - sum(self.before_minutes)
+        stated = sum(
+            (change.to_minutes or 0) - (change.from_minutes or 0) for change in self.changes
+        )
+        if net != stated:
+            raise ValueError(
+                f"a revision diff changes the scheduled total by {net} minutes while its "
+                f"activities state {stated} minutes of change; the per-week totals and the change "
+                "list describe the same revision, so they must agree."
             )
         return self
 
@@ -693,3 +972,614 @@ def validate_schedule(
         uncovered_objective_ids=uncovered,
         problems=problems,
     )
+
+
+# -------------------------------------------------------------------------------------------------
+# Planner proposal, rubric and plan document (plan §7.1; Engine Spec §5.2, §3.1; IDD §7.1–§7.2).
+#
+# The planner is a model helper, so everything it returns is a *proposal*: Engine Spec §3.1 says
+# "Source IDs and offsets are server-generated; model-proposed temporary IDs never become canonical
+# directly", and IDD §7.2 freezes each rubric before a learner submits work. The models below split
+# that boundary in three:
+#
+# * `PlanProposal`, `ProposedObjective` and `ProposedActivity` carry call-scoped `ProposalKey`s and
+#   canonical target identifiers only. No `plan:` or `activity:` identifier appears in a proposal,
+#   because the runtime mints those (D-04).
+# * `Rubric` is the frozen record, keyed by the `activity_id` the runtime bound, so a `Rubric` in
+#   this module always knows the activity it judges and an `Attempt` can name its version.
+#   `ProposedRubric` is the pre-binding form; `bind` is the one place a rubric gains an activity.
+# * `PlanDocument` is the derived eight-section projection of one plan version, including the
+#   narratives a proposal supplied. Both the web view and the export read it (I2.05), so a
+#   projection is identified by the plan version it rendered and a hash over its Markdown.
+# -------------------------------------------------------------------------------------------------
+
+#: A planner's call-scoped key for an objective or activity, before the runtime mints identifiers.
+#:
+#: The grammar admits a short lowercase token with no prefix and no UUID, so a model cannot propose
+#: something that already looks like a persisted D-04 identifier (Engine Spec §3.1; plan §17.2).
+ProposalKey = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]{0,31}$")]
+
+#: Canonical identifier of one rubric criterion, for example `rubric:idempotency-durable-key`.
+#:
+#: The reviewed seed rubric (`evaluations/annotations/backend-01/rubric.json`) names its criteria
+#: this way, and the grammar is D-04's canonical one, so a criterion is referable across an
+#: evaluation, a review and an export without a second identifier space.
+RubricCriterionId = Annotated[
+    str,
+    StringConstraints(
+        pattern=rf"^rubric:{CANONICAL_SLUG_PATTERN}$", max_length=CANONICAL_ID_MAX_LENGTH
+    ),
+]
+
+
+class PlanSection(StrEnum):
+    """The eight named sections of the curriculum document, in their frozen order.
+
+    IDD §7.1 requires the eight sections "in order" and Engine Spec §12 repeats the same order for
+    the export. The member order below *is* that order, and the projection validators require
+    exactly these eight, each once, in this sequence, so a document cannot silently drop, reorder
+    or invent a section.
+
+    Attributes:
+        PREPARATION_STRATEGY: (1) Preparation strategy (IDD §7.1; Engine Spec §12).
+        WEEKLY_ROADMAP: (2) Weekly roadmap (IDD §7.1; Engine Spec §12).
+        PORTFOLIO_PROJECT: (3) Main portfolio project (IDD §7.1; Engine Spec §12).
+        CERTIFICATION_STRATEGY: (4) Certification strategy (IDD §7.1; Engine Spec §12).
+        ESSENTIAL_RESOURCES: (5) Essential learning resources (IDD §7.1; Engine Spec §12).
+        INTERVIEW_PREPARATION: (6) Interview preparation (IDD §7.1; Engine Spec §12).
+        PROGRESS_TRACKING: (7) Progress tracking (IDD §7.1 "progress tracking").
+        PERSONALISED_PRIORITIES: (8) Personalised priorities (IDD §7.1; Engine Spec §12
+            "personalised focus").
+    """
+
+    PREPARATION_STRATEGY = "preparation_strategy"  # IDD §7.1 section 1; Engine Spec §12.
+    WEEKLY_ROADMAP = "weekly_roadmap"  # IDD §7.1 section 2; Engine Spec §12.
+    PORTFOLIO_PROJECT = "portfolio_project"  # IDD §7.1 section 3; Engine Spec §12.
+    CERTIFICATION_STRATEGY = "certification_strategy"  # IDD §7.1 section 4; Engine Spec §12.
+    ESSENTIAL_RESOURCES = "essential_resources"  # IDD §7.1 section 5; Engine Spec §12.
+    INTERVIEW_PREPARATION = "interview_preparation"  # IDD §7.1 section 6; Engine Spec §12.
+    PROGRESS_TRACKING = "progress_tracking"  # IDD §7.1 section 7.
+    PERSONALISED_PRIORITIES = "personalised_priorities"  # IDD §7.1 section 8; Engine Spec §12.
+
+
+class PlanAppendix(StrEnum):
+    """The three appendices every plan document and export carries (IDD §7.1; Engine Spec §12).
+
+    IDD §7.1 names them: "Appendix A is the book companion, B the self-contained AI tutor master
+    prompt, C sources and assumptions". Engine Spec §12 repeats the same three for the export, so
+    both projections share this vocabulary and neither can ship a document with an unnamed
+    appendix.
+
+    Attributes:
+        BOOK_COMPANION: Appendix A, the book companion with verification state (IDD §7.1).
+        MASTER_PROMPT: Appendix B, the copy-ready anonymised tutor prompt (IDD §7.1; Engine Spec
+            §12).
+        SOURCES_AND_ASSUMPTIONS: Appendix C, evidence, assumptions and provenance (IDD §7.1;
+            Engine Spec §12).
+    """
+
+    BOOK_COMPANION = "book_companion"  # IDD §7.1 Appendix A.
+    MASTER_PROMPT = "master_prompt"  # IDD §7.1 Appendix B; Engine Spec §12.
+    SOURCES_AND_ASSUMPTIONS = "sources_and_assumptions"  # IDD §7.1 Appendix C; Engine Spec §12.
+
+
+class ProposedObjective(StrictModel):
+    """One objective a planner proposes, before the runtime mints its canonical identifier.
+
+    The shape mirrors `LearningObjective` field for field except the identifier: a proposal names
+    its objective by a `ProposalKey`, and the runtime binds an `objective:<slug>` value only after
+    the target and the criteria pass review (Engine Spec §3.1; plan §17.2).
+
+    Attributes:
+        key: Call-scoped key this proposal uses, referenced by `ProposedActivity.objective_keys`.
+        target_id: Canonical skill or concept the outcome is about (IDD §3.3 `TARGETS`). A proposal
+            may name a target only from the reviewed catalogue; resolving that is I2.02's check.
+        observable_action: What the learner demonstrably does, not what they read (IDD §3.2).
+        depth: Approved depth of the outcome when the proposal states one (Engine Spec §3.1).
+        essential: Whether the objective must be covered for the plan to be complete. An essential
+            objective the scheduler cannot place is reported as uncovered with a reason (T12).
+        criteria: Criteria that decide whether the objective was met, at least one (IDD §3.3
+            `TARGETS` "Explicit criteria").
+    """
+
+    key: ProposalKey
+    target_id: SkillId | ConceptId
+    observable_action: ObservableAction
+    depth: ObjectiveDepth | None = None
+    essential: bool
+    criteria: tuple[EvidenceCriterion, ...] = Field(min_length=1)
+
+
+class RubricCriterion(StrictModel):
+    """One visible criterion a submitted response is judged against (Engine Spec §3.1, IDD §7.3).
+
+    IDD §7.3 makes the rubric visible before an attempt and I4.02 judges each criterion on its own,
+    so a criterion is a small record with a stable identifier rather than a sentence in a prompt.
+    IDD §5.1 adds the evidence rule this model enforces: "A criterion judgement must point to the
+    actual response excerpt or artefact observation", so a criterion that states no observable
+    evidence could never be judged.
+
+    Attributes:
+        id: Canonical `rubric:<slug>` criterion identifier, unique inside its rubric.
+        statement: What the learner must show, in one paragraph, as the learner reads it.
+        observable_evidence: The observable evidence that satisfies the criterion — what the
+            assessor must be able to point at in the submitted work, not a restatement of intent.
+        required: Whether the criterion must be met for a full pass (IDD §7.3 "A required criterion
+            that is not met prevents a full pass").
+        critical: Whether failing the criterion fails the whole assessment regardless of the rest.
+            Engine Spec §3.1 lists "critical criteria" separately, and a critical criterion that is
+            not required would state a failure rule that can never apply.
+    """
+
+    id: RubricCriterionId
+    statement: PlainProse
+    observable_evidence: PlainProse
+    required: bool
+    critical: bool
+
+    @model_validator(mode="after")
+    def _critical_criteria_are_required(self) -> Self:
+        """Require every critical criterion to be a required one.
+
+        Returns:
+            The validated criterion unchanged.
+
+        Raises:
+            ValueError: If `critical` is true while `required` is false. A critical criterion is
+                the subset I4.02 fails an assessment for, so it can only be a criterion the rubric
+                already requires; otherwise the rubric states a failure rule about an optional
+                criterion.
+        """
+        if self.critical and not self.required:
+            raise ValueError(
+                f"criterion {self.id} is critical but not required; Engine Spec §3.1 separates "
+                "critical criteria from optional ones, and I4.02 fails an assessment only on a "
+                "required criterion."
+            )
+        return self
+
+
+def _require_unique_criterion_ids(criteria: Sequence[RubricCriterion]) -> None:
+    """Refuse a rubric that judges two criteria under one identifier.
+
+    Args:
+        criteria: Criteria of one rubric, in display order.
+
+    Raises:
+        ValueError: If two criteria share an identifier. An evaluation returns exactly one result
+            per criterion id (I4.02), so a repeated id would make "one result per criterion"
+            ambiguous before the assessor ran.
+    """
+    identifiers = [criterion.id for criterion in criteria]
+    if len(set(identifiers)) != len(identifiers):
+        raise ValueError(
+            "a rubric states each criterion once; I4.02 validates exactly one result per criterion "
+            "id, so a repeated id would leave the verdict for that criterion undefined."
+        )
+
+
+class Rubric(StrictModel):
+    """The frozen rubric of one activity, keyed by the activity the runtime bound.
+
+    Plan §7.1 makes the rubric a separate record keyed by `activity_id` rather than a field of
+    `Activity`, because the rubric is frozen before the learner submits work and a later activity
+    edit must not rewrite a collected judgement (IDD §7.2 "freeze each rubric before a learner
+    submits work"; PRD §5 rule 1). A version travels beside the identifier (D-04), and an `Attempt`
+    and an `Evaluation` both name the exact version they were judged against.
+
+    Attributes:
+        id: Canonical `rubric:<slug>` identifier of the rubric itself.
+        activity_id: `activity:<uuid7>` activity this rubric judges. One rubric per activity is the
+            invariant; `PlanGenerationResult` enforces it.
+        version: Independent rubric version string. PRD §5 rule 1 makes it part of an attempt's
+            immutable provenance, so a rubric change is a new version rather than an edit.
+        criteria: Visible criteria, at least one, each with a unique identifier.
+    """
+
+    id: RubricId
+    activity_id: ActivityId
+    version: RubricVersion
+    criteria: tuple[RubricCriterion, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _criteria_are_unique(self) -> Self:
+        """Refuse a rubric that repeats a criterion identifier.
+
+        Returns:
+            The validated rubric unchanged.
+
+        Raises:
+            ValueError: If two criteria share an identifier.
+        """
+        _require_unique_criterion_ids(self.criteria)
+        return self
+
+
+class ProposedRubric(StrictModel):
+    """The criteria a proposal attaches to one activity, before identifiers are bound.
+
+    A proposal cannot name an `activity:<uuid7>` value, because the runtime mints it
+    (Engine Spec §3.1), so the proposed rubric carries the rubric's own identity and its criteria.
+    `bind` is the single step that turns it into the frozen `Rubric` record.
+
+    Attributes:
+        id: Canonical `rubric:<slug>` identifier the rubric will be stored under.
+        version: Independent rubric version string the attempt and evaluation will name.
+        criteria: Visible criteria, at least one, each with a unique identifier.
+    """
+
+    id: RubricId
+    version: RubricVersion
+    criteria: tuple[RubricCriterion, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _criteria_are_unique(self) -> Self:
+        """Refuse a proposed rubric that repeats a criterion identifier.
+
+        Returns:
+            The validated rubric unchanged.
+
+        Raises:
+            ValueError: If two criteria share an identifier.
+        """
+        _require_unique_criterion_ids(self.criteria)
+        return self
+
+    def bind(self, activity_id: ActivityId) -> Rubric:
+        """Return the frozen rubric for one bound activity.
+
+        Args:
+            activity_id: `activity:<uuid7>` identifier the runtime minted for the activity.
+
+        Returns:
+            The `Rubric` record carrying this proposal's identity, version and criteria.
+        """
+        return Rubric(
+            id=self.id,
+            activity_id=activity_id,
+            version=self.version,
+            criteria=self.criteria,
+        )
+
+
+class ProposedActivity(StrictModel):
+    """One activity a planner proposes, with the rubric it will be judged against.
+
+    Durations are positive integer minutes for the reason the schedule validator states: Engine Spec
+    §5.2 requires minutes stored as integers "avoiding floating-point accumulation". The proposal
+    refers to its objectives and prerequisites by `ProposalKey`, so nothing here has to guess a
+    canonical identifier.
+
+    Attributes:
+        key: Call-scoped key this proposal uses; the runtime maps it to an `activity:<uuid7>` value.
+        title: Human-readable title for the weekly roadmap.
+        activity_type: Kind of work, an unenumerated documented string owned by I2-01.
+        objective_keys: Objectives this activity advances, at least one, each declared by the
+            proposal (Engine Spec §3.1).
+        minutes: Estimated effort in exact integer minutes.
+        deliverable: What the learner produces, so the activity is checkable.
+        rationale: Why this activity is scheduled, including its priority reason.
+        depends_on_keys: Activities that must finish before this one starts. Empty when the activity
+            has no prerequisite.
+        rubric: The criteria the activity's submission is judged against, or `None` for an activity
+            that is not assessed. An `Attempt` requires a rubric version, so an unassessed activity
+            simply never has one.
+    """
+
+    key: ProposalKey
+    title: ActivityTitle
+    activity_type: ActivityType
+    objective_keys: tuple[ProposalKey, ...] = Field(min_length=1)
+    minutes: ActivityMinutes
+    deliverable: ActivityDeliverable
+    rationale: ActivityRationale
+    depends_on_keys: tuple[ProposalKey, ...] = ()
+    rubric: ProposedRubric | None = None
+
+    @model_validator(mode="after")
+    def _keys_are_distinct_and_resolve(self) -> Self:
+        """Refuse a proposal that repeats a key or depends on itself.
+
+        Returns:
+            The validated activity unchanged.
+
+        Raises:
+            ValueError: If `key` appears in `depends_on_keys`, or if an objective or prerequisite
+                key is listed twice. A self-dependency cannot be scheduled and a repeated key
+                would double-count one objective or one prerequisite.
+        """
+        if self.key in self.depends_on_keys:
+            raise ValueError(
+                f"activity {self.key} lists itself in depends_on_keys; IDD §7.2 requires a "
+                "prerequisite to be scheduled earlier, and no schedule can place an activity "
+                "before itself."
+            )
+        for label, keys in (
+            ("objective_keys", self.objective_keys),
+            ("depends_on_keys", self.depends_on_keys),
+        ):
+            if len(set(keys)) != len(keys):
+                raise ValueError(
+                    f"activity {self.key} lists a {label} entry twice; each objective and "
+                    "prerequisite is named once, so a repeated key would count it twice."
+                )
+        return self
+
+
+class PlanNarrative(StrictModel):
+    """The planner's plain-text commentary for one named section (I2.05; IDD §7.1).
+
+    Narratives are the only model prose in the plan document: the tables, checklists and diagrams
+    are derived from records (Engine Spec §12 "Deterministic rendering from approved records", "No
+    new factual claims"). A section without a narrative stays absent, and the projection marks that
+    honestly instead of inventing text.
+
+    Attributes:
+        section: Which of the eight named sections this narrative belongs to.
+        text: The narrative itself, one paragraph (I2.02 "narratives are plain text").
+    """
+
+    section: PlanSection
+    text: PlainProse
+
+
+class PlanProposal(StrictModel):
+    """Everything one planner call proposes for a journey, before scheduling and review.
+
+    Engine Spec §4.2 describes the planner's result as "proposed plan with schedule and uncovered
+    objectives; validated", and I2.02 adds the checks that make it a proposal a learner may safely
+    see: canonical targets, observable criteria, a deliverable, positive minutes, unique keys and
+    resolvable prerequisites. The proposal itself is not a schedule — `validate_schedule` and the
+    deterministic placement of I2.01 own that from a `PlanVersion`.
+
+    Attributes:
+        objectives: Objectives the proposal targets, at least one, each with a unique key.
+        activities: Activities the proposal proposes, at least one, each with a unique key.
+        narratives: Section commentary, at most one per section.
+        assumptions: Stated assumptions the plan relies on, for example a synthetic capacity
+            assumption the learner should see. Empty when the proposal assumes nothing unstated.
+    """
+
+    objectives: tuple[ProposedObjective, ...] = Field(min_length=1)
+    activities: tuple[ProposedActivity, ...] = Field(min_length=1)
+    narratives: tuple[PlanNarrative, ...] = ()
+    assumptions: tuple[PlainProse, ...] = ()
+
+    @model_validator(mode="after")
+    def _keys_resolve_and_are_unique(self) -> Self:
+        """Require a self-consistent key space, so every reference resolves.
+
+        Returns:
+            The validated proposal unchanged.
+
+        Raises:
+            ValueError: If an objective or activity key is repeated, if an activity targets an
+                objective the proposal does not declare, or if a prerequisite names an activity the
+                proposal does not declare. I2.02 rejects exactly these cases, and a proposal whose
+                own references do not resolve cannot be scheduled or reviewed.
+        """
+        objective_keys = [objective.key for objective in self.objectives]
+        if len(set(objective_keys)) != len(objective_keys):
+            raise ValueError(
+                "a proposal declares each objective key once; objective:<slug> identifiers are "
+                "minted from these keys, so a repeated key would name one objective twice."
+            )
+        activity_keys = [activity.key for activity in self.activities]
+        if len(set(activity_keys)) != len(activity_keys):
+            raise ValueError(
+                "a proposal declares each activity key once; activity:<uuid7> identifiers are "
+                "minted from these keys, so a repeated key would name one activity twice."
+            )
+        known_objectives = set(objective_keys)
+        known_activities = set(activity_keys)
+        for activity in self.activities:
+            unknown_objectives = set(activity.objective_keys) - known_objectives
+            if unknown_objectives:
+                raise ValueError(
+                    f"activity {activity.key} targets objectives the proposal does not declare: "
+                    f"{', '.join(sorted(unknown_objectives))}; I2.02 rejects an unresolved key "
+                    "because nothing would mint its identifier."
+                )
+            unknown_prerequisites = set(activity.depends_on_keys) - known_activities
+            if unknown_prerequisites:
+                raise ValueError(
+                    f"activity {activity.key} depends on activities the proposal does not "
+                    f"declare: {', '.join(sorted(unknown_prerequisites))}; I2.02 rejects an "
+                    "unresolved prerequisite because no schedule could satisfy it."
+                )
+        sections = [narrative.section for narrative in self.narratives]
+        if len(set(sections)) != len(sections):
+            raise ValueError(
+                "a proposal states at most one narrative per section; two narratives for one "
+                "section would make the rendered document ambiguous (I2.05)."
+            )
+        return self
+
+
+class PlanSectionContent(StrictModel):
+    """One rendered section of the plan document, with the planner's optional narrative.
+
+    Attributes:
+        section: Which of the eight named sections this content belongs to.
+        markdown: The section body derived from records: tables, checklists, lists and Mermaid
+            sources (IDD §7.1; Engine Spec §12).
+        narrative: The validated plain-text narrative for this section, or `None` when the planner
+            supplied none. I2.05 requires an absent narrative to be marked honestly rather than
+            filled with invented text.
+    """
+
+    section: PlanSection
+    markdown: DerivedMarkdown
+    narrative: PlainProse | None = None
+
+
+class PlanAppendixContent(StrictModel):
+    """One rendered appendix of the plan document.
+
+    Attributes:
+        appendix: Which of the three named appendices this content is (IDD §7.1).
+        markdown: The appendix body derived from records.
+    """
+
+    appendix: PlanAppendix
+    markdown: DerivedMarkdown
+
+
+def require_canonical_sections(sections: Sequence[PlanSectionContent]) -> None:
+    """Require exactly the eight named sections, each once, in their frozen order.
+
+    Args:
+        sections: Rendered sections of one plan document or export.
+
+    Raises:
+        ValueError: If a section is missing, repeated or out of order. IDD §7.1 and Engine Spec §12
+            both fix the eight sections and their order, so a document that reorders or drops one
+            is not the curriculum the learner approved.
+    """
+    rendered = tuple(entry.section for entry in sections)
+    if rendered != tuple(PlanSection):
+        raise ValueError(
+            "a plan document carries exactly the eight named sections in order; IDD §7.1 fixes "
+            f"them and Engine Spec §12 repeats the order, but the document carried "
+            f"{', '.join(section.value for section in rendered) or 'none'}."
+        )
+
+
+def require_canonical_appendices(appendices: Sequence[PlanAppendixContent]) -> None:
+    """Require exactly the three named appendices, each once, in their frozen order.
+
+    Args:
+        appendices: Rendered appendices of one plan document or export.
+
+    Raises:
+        ValueError: If an appendix is missing, repeated or out of order. IDD §7.1 fixes Appendix A
+            as the book companion, B as the tutor master prompt and C as sources and assumptions.
+    """
+    rendered = tuple(entry.appendix for entry in appendices)
+    if rendered != tuple(PlanAppendix):
+        raise ValueError(
+            "a plan document carries exactly the three named appendices in order (A book "
+            "companion, B master prompt, C sources and assumptions); IDD §7.1 names all three, "
+            f"but the document carried "
+            f"{', '.join(appendix.value for appendix in rendered) or 'none'}."
+        )
+
+
+def require_content_hash(markdown: str, published_hash: str) -> None:
+    """Require a published content hash to be the digest of the Markdown it describes.
+
+    Args:
+        markdown: The document Markdown the hash was taken over.
+        published_hash: The hash the document carries.
+
+    Raises:
+        ValueError: If the digest differs. A derived document identifies its own content by this
+            value, so a hash taken over other bytes would let two different documents compare
+            equal.
+    """
+    if content_hash_of(markdown) != published_hash:
+        raise ValueError(
+            "a plan document's content_hash is the SHA-256 of its Markdown; the published hash "
+            "does not describe the document it is attached to, so the projection would not be "
+            "reproducible (Engine Spec §12 'Deterministic rendering')."
+        )
+
+
+class PlanDocument(StrictModel):
+    """The validated eight-section projection of one plan version (I2.05; plan §7.2).
+
+    plan §7.2 stores this beside the frozen `PlanVersion` rather than extending it: "It is separate
+    from `PlanVersion` so the frozen plan record is not extended". The web view and the export both
+    read it, so both render the same text for the same version.
+
+    Attributes:
+        plan_id: `plan:<uuid7>` plan the document projects.
+        plan_version: Exact plan version the document rendered, so a regenerated draft cannot be
+            shown under a version the learner approved.
+        markdown: The complete rendered document, including all eight sections and appendices.
+        sections: The eight named sections, in order (IDD §7.1; Engine Spec §12).
+        appendices: The three named appendices, in order (IDD §7.1).
+        content_hash: SHA-256 of `markdown`, so a reader or cache can detect a changed document.
+    """
+
+    plan_id: PlanId
+    plan_version: RecordVersion
+    markdown: DerivedMarkdown
+    sections: tuple[PlanSectionContent, ...] = Field(min_length=1)
+    appendices: tuple[PlanAppendixContent, ...] = Field(min_length=1)
+    content_hash: ContentHash
+
+    @model_validator(mode="after")
+    def _document_is_canonical(self) -> Self:
+        """Require the eight sections, the three appendices and a truthful content hash.
+
+        Returns:
+            The validated document unchanged.
+
+        Raises:
+            ValueError: If a section or appendix is missing, repeated or out of order, or if
+                `content_hash` is not the digest of `markdown`.
+        """
+        require_canonical_sections(self.sections)
+        require_canonical_appendices(self.appendices)
+        require_content_hash(self.markdown, self.content_hash)
+        return self
+
+
+class PlanGenerationResult(StrictModel):
+    """The typed result of one plan generation run (Engine Spec §4.2; plan §7.1).
+
+    It ties together the four artefacts a generation produces or freezes: the scheduled plan
+    version, the proposal it came from, the rubrics that will judge its activities, and the
+    document a learner reviews. The schedule verdict travels beside them, because T12 makes honest
+    infeasibility a legitimate outcome rather than an error (Engine Spec §5.2).
+
+    Attributes:
+        plan: The draft plan version the deterministic scheduler produced.
+        proposal: The validated proposal the plan was scheduled from, retained so a reviewer can
+            see what the model asserted.
+        rubrics: The frozen rubric per assessed activity, at most one per activity.
+        document: The eight-section projection of `plan` at `plan.version`.
+        schedule: The capacity, dependency and coverage verdict for `plan`.
+        warnings: Non-fatal warnings in emission order, for example an uncovered facet of the plan.
+    """
+
+    plan: PlanVersion
+    proposal: PlanProposal
+    rubrics: tuple[Rubric, ...] = ()
+    document: PlanDocument
+    schedule: ScheduleValidation
+    warnings: tuple[Warning, ...] = ()
+
+    @model_validator(mode="after")
+    def _artefacts_describe_the_same_plan(self) -> Self:
+        """Require the document, rubrics and schedule to describe this plan version only.
+
+        Returns:
+            The validated result unchanged.
+
+        Raises:
+            ValueError: If the document projects another plan or version, if a rubric judges an
+                activity the plan does not schedule, or if two rubrics judge the same activity.
+        """
+        if self.document.plan_id != self.plan.id or self.document.plan_version != self.plan.version:
+            raise ValueError(
+                "a generation result's document must project the plan version it returned; "
+                f"the document describes {self.document.plan_id} version "
+                f"{self.document.plan_version} but the result carries version "
+                f"{self.plan.version} (Engine Spec §5.2 step 9)."
+            )
+        scheduled = {activity.id for week in self.plan.weeks for activity in week.activities}
+        booked = [rubric.activity_id for rubric in self.rubrics]
+        if len(set(booked)) != len(booked):
+            raise ValueError(
+                "a generation result freezes one rubric per activity; plan §7.1 keys a rubric by "
+                "its activity, so two rubrics for one activity would leave its judgement ambiguous."
+            )
+        unknown = set(booked) - scheduled
+        if unknown:
+            raise ValueError(
+                "a generation result's rubrics must judge activities the plan schedules; "
+                f"{', '.join(sorted(unknown))} is not in the plan."
+            )
+        return self

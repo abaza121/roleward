@@ -146,6 +146,10 @@ All authoritative records have an application-assigned ID, schema version, times
 | StudySession / AssessmentAttempt | owner/journey, plan/activity/lesson versions, user messages or response, assistance history, submitted timestamp; attempts immutable |
 | Evaluation / Observation | rubric outcomes, response spans, reasons, candidate-specific observation and status, overrides/supersession |
 | ProgressProjection / ReadinessReport | event watermark, policy version, relevant record versions, coverage and supporting evidence IDs |
+| Goal / GoalTarget (M5) | journey scope, closed goal type (role/project/new stack), title, target outcome, optional job snapshot and reviewed template; target skills with basis, priority, depth and learner add/remove revision |
+| SkillProfileVersion (M5) | owner scope, version, canonical skills with a closed self-reported level, optional experience refs, corrections; never evidence, never a projected state, and separate from the source-backed CandidateProfileVersion |
+| SkillPathVersion / PathStep (M5) | derived; goal, graph, profile and policy versions; deterministic prerequisite order; step kind, prerequisite refs, objective/activity refs, state and content hash |
+| ProgressCheck (M5) | watermark, per-step state, next step and reason; step completion is a separate projection from skill state |
 | OperationRun | workflow and step IDs, input versions, status, prompt/model versions, limits, trace/commit refs, provider usage and error codes |
 
 Preserve IDD ontology direction: `A HAS_PREREQUISITE B` means B precedes A. `TRANSFERABLE_TO` is advisory, not proof. `RELATED_TO` is not a prerequisite. Other core relations: `REQUIRES`, `MAPS_TO_SKILL`, `IS_SPECIALISATION_OF`, `USES_TECHNOLOGY`, `HAS_EXPERIENCE`, `CLAIMS_COMPETENCY`, `ABOUT_SKILL`, `SUPPORTS`, `CONTRADICTS`, `TARGETS`, `TEACHES`, `ASSESSES`, `EVALUATES`, `REVEALS`, `ADDRESSES`. Relations not recognised by the versioned ontology are rejected, not silently added.
@@ -246,11 +250,21 @@ Errors are structured: `SOURCE_UNAVAILABLE`, `INVALID_DOCUMENT`, `INVALID_MODEL_
 | `resolve_entity` / Resolver | proposed definition and shortlist | reuse/new/ambiguous/split with rationale; stable IDs |
 | `validate_graph_changes` / Validator | changes, current version | accept/reject/review reasons; no invalid commit |
 | `analyse_gaps` / Gap Analyst | requirements, profile, accepted evidence | documented/transferable/unknown/confirmed gap classifications with refs and proposed objective |
+| `save_skill_profile` (M5) | owner, canonical skills, closed self-reported levels, experience refs, expected version | new immutable profile version, labelled self-reported; no evidence and no projection change |
+| `set_goal` (M5) | journey, goal type/title/outcome, optional job snapshot or reviewed template | versioned goal and derived targets, each with its basis; no invented target |
+| `derive_goal_gap` (M5) | goal version, graph version, profile version, accepted evidence | evidenced, missing, unknown and self-reported-unvalidated targets; evidence counts only at the target depth and scope; no inference from silence |
+| `edit_goal_targets` (M5) | add a canonical skill or remove a target, expected version | auditable target revision; a removed employer target stays an uncovered requirement |
+| `derive_learning_path` (M5) | goal/gap, graph, profile and policy versions | deterministic ordered steps, or an explicit `not_covered`/cycle refusal; no model output |
+| `get_progress` (M5) | approved plan/path and watermark | per-step state and next step with reasons; step completion does not upgrade a skill |
+| `preview_path_change` (M5) | changed goal/profile/availability and expected versions | added/removed/reordered steps, time delta and affected evidence; read-only |
+| `apply_path_change` (M5) | the preview and explicit approval | new path/plan version; prior path, plan and evidence remain addressable |
 | `review_analysis` / policy | user corrections and selected version | new reviewed snapshot; prior version retained |
 | `generate_plan` / Planner | reviewed versions, time limits, objectives | proposed plan with schedule and uncovered objectives; validated |
 | `approve_plan` / policy | draft ID and expected input versions | approved active version; stale approvals denied |
 | `prepare_source_pack` / Lesson Researcher | active objective, selected sources, version and budget | coverage, immutable pack or limited/blocked state (LKRES §5) |
 | `select_notebook_sources` / policy | scoped selection and expected version | new pack/selection revision; exclusions enforced |
+| `save_note` (M5) | journey, note text, optional lesson ref, expected version | one private `note:<uuid7>` record, bounded and versioned; never evidence |
+| `list_notes` (M5) | journey | the journey's private notes with versions; never evidence |
 | `retrieve_passages` / library | selected snapshots, query, scope and token budget | permitted ranked passages and manifest |
 | `validate_citations` / policy + support check | draft claims and passage manifest | validated citations, repair or qualified response |
 | `materialise_lesson` / Tutor prep | active activity, scoped context, source pack | versioned lesson, exercise, visible rubric, references; no target expansion |
@@ -289,21 +303,26 @@ sequenceDiagram
     participant M as Model helpers
     participant K as Knowledge service
     participant S as Records
-    U->>W: Job, CV, capacity
-    W->>S: Save sources and constraints
-    W->>M: Extract job and candidate claims
-    M-->>W: Typed proposals and spans
-    W->>K: Resolve known skills and missing topics
+    U->>W: Goal, skill profile, optional job/CV, capacity
+    W->>S: Save the owner-scoped profile and any sources
+    alt Role goal with an advert
+        W->>M: Extract job and candidate claims
+        M-->>W: Typed proposals and spans
+        W->>K: Resolve known skills and missing topics
+    else Project or new-stack goal
+        W->>K: Resolve the reviewed goal template
+    end
     K-->>W: Canonical IDs and unresolved mappings
-    W->>M: Compare requirements and candidate evidence
+    W->>M: Compare goal targets and candidate evidence
     M-->>W: Gap proposals
-    W->>S: Validate and save analysis draft
-    W-->>U: Review or correct
-    U->>W: Confirm reviewed version
-    W->>S: Save approved inputs
+    W->>S: Validate and save the goal gap
+    W-->>U: Review, add or remove targets
+    U->>W: Confirm the target revision
+    W->>S: Derive and save the versioned path
+    W-->>U: Show the path and the next step
 ```
 
-Unknown skills trigger demand-driven research only after canonical lookup. Use official documentation or verified public references. A new fact can enter the shared graph only through source-linked proposals and review policy; a CV can never seed a public domain fact. Unavailable URL/CV returns `needs_input` or a labelled partial result; do not replace the target with a similar role. User correction creates a new reviewed version. Missing profile input is allowed for a generic plan labelled as such. Resume text extraction preview is required before treating ambiguous PDF extraction as reliable.
+Unknown skills trigger demand-driven research only after canonical lookup. Use official documentation or verified public references. A new fact can enter the shared graph only through source-linked proposals and review policy; a CV can never seed a public domain fact. A goal target outside the reviewed catalogue answers `not_covered`; it is never invented, and a self-reported level never satisfies a prerequisite. Unavailable URL/CV returns `needs_input` or a labelled partial result; do not replace the target with a similar role. User correction creates a new reviewed version. Missing profile input is allowed for a generic plan labelled as such. Resume text extraction preview is required before treating ambiguous PDF extraction as reliable.
 
 Acceptance: every displayed explicit requirement resolves to the actual source span; all mapping and evidence classifications are reviewable; candidate transfer is never used as proof of a target skill; an inaccessible URL cannot be misreported as read.
 
@@ -617,6 +636,12 @@ First require E0 safety and correctness gates. B may be recommended if it improv
 | T28 | Compare A/B/C under frozen fixture configuration | Same contracts and safety rules; quality/cost results reproducible from manifests |
 | T29 | Concurrent write/retry or stale graph version | One valid commit; stale update rejected; no duplicate IDs |
 | T30 | Provider usage missing or timeout after request | Unknown usage recorded; no fake cost or guaranteed exactly-once billing |
+| T31 | Project or new-stack goal with no job advert | Targets resolve only from a reviewed goal template or the learner's catalogue additions; an out-of-catalogue stack is `not_covered`, never invented |
+| T32 | Learner self-reports expert level for a prerequisite | The skill still receives a `validate` step; no projection changes and no prerequisite is satisfied by the self-report |
+| T33 | Learner adds a canonical skill and removes an employer-derived target | Both are versioned and auditable; the requirement stays uncovered, the evidence stays intact and the shared catalogue is unchanged |
+| T34 | Two-step prerequisite chain and a proposed cycle | The path orders prerequisite before dependent; a cycle is refused; rebuilding at the same goal/graph/profile/policy versions is identical |
+| T35 | Goal or availability change while a plan is active | A read-only preview lists added, removed and reordered steps and the time delta; declining leaves the active path, plan and evidence unchanged; applying needs the expected versions |
+| T36 | Assisted attempt completes an `assess` step | The step shows `done`, the skill stays `practising`, and the progress check reports both without promoting mastery |
 
 **Additional acceptance catalogue:** LKRES §10 contains LK-01–LK-14, mandatory for E0/P0 unless explicitly optional. Run these alongside T01–T30; the golden backend scenario must include a frozen source pack, a supported answer with valid citation, a source-limited question and a separately submitted assessment. The research/indexing metrics are reported independently of A/B/C graph evaluation.
 
@@ -682,6 +707,11 @@ Six engineering milestones are proposed. They are ordered by dependency, not est
 | I5-03 | E2 | Trial semantic/temporal memory adapter and optional helper frameworks | C vs B comparison; deletion and scope tests | IDD §10–11 |
 | I5-04 | E2 | Targeted diagnostics and optional revision diff | T25; reviewed approval | US-07,10 (P1) |
 | I5-05 | E0/E1 | Consolidate decision records and release-readiness report | Reproducible benchmark, gate status and known limitations | S6 / beta review |
+| I6-01 | M5/P0 | Goal record, owner-scoped skill profile (closed self-reported levels) and their operations | No self-report becomes evidence; profile survives a journey and is deleted with the account | US-24 |
+| I6-02 | M5/P0 | Goal gap from the reviewed graph, with learner add/remove revisions | T31, T33; no requirement invented or deleted | US-26 |
+| I6-03 | M5/P0 | Deterministic learning path and path-change preview/approval | T32, T34, T35; rebuild identical at pinned versions | US-27, US-28 |
+| I6-04 | M5/P0 | Path progress projection and next-step read | T36; step state and skill state stay separate | US-28 |
+| L6-01 | M5/P0 | Reviewed prerequisite edges and role/project/stack goal templates over the seeded domains | Reviewed manifest; every target resolves to a canonical skill; cycle probe refuses | US-26, US-27 |
 
 **Research sub-backlog:** LKRES §11 L0-01 through L5-01 are E0 dependencies of I0–I5, not separate sprints. I1 includes L1 search/extraction and index, I2 L2 pack lifecycle, I3 L3 notebook and citation handling, I4 L4 frozen references/export/deletion, I5 L5 grounding benchmark and live adapter smoke test. L5-02 optional E2. Preserve T01–T30; additionally run LK-01–LK-14. US-19/20 are P0. The graph experiment must not block the notebook baseline.
 
@@ -696,7 +726,7 @@ Milestone exits:
 
 ## 12. Export and integration deliverables
 
-The engine exports one complete `obsidian.md` from approved structured records. Preserve the original skill's section order: preparation strategy; weekly roadmap; main portfolio project; certification strategy; essential learning resources; interview preparation; track progress; personalised focus. Append A: books with verification status and mapped reading effort; B: a copy-ready self-contained anonymised tutor master prompt including the actual syllabus; C: evidence, assumptions, research and provenance. Generate YAML properties, progress checkboxes, internal section links and at least three meaningful Mermaid diagrams (dependencies, time allocation, capstone architecture). Where an objective or resource is unavailable, show that honestly rather than invent it. Append the LKRES source manifest with objective links, snapshot versions, access/verification states and uncovered facets; embed source-selection and grounding instructions in the master prompt. Include only authorised excerpts. The exported plan must include evidence versus activity distinction and avoid raw CV contact details, secrets and unnecessary personal data. The external tutor prompt does not include the exact employer identity or URL by default, following the skill's privacy convention.
+The engine exports one complete `obsidian.md` from approved structured records. Preserve the original skill's section order: preparation strategy; weekly roadmap; main portfolio project; certification strategy; essential learning resources; interview preparation; track progress; personalised focus. Append A: books with verification status and mapped reading effort; B: a copy-ready self-contained anonymised tutor master prompt including the actual syllabus; C: evidence, assumptions, research and provenance. Generate YAML properties, progress checkboxes, internal section links and at least three meaningful Mermaid diagrams (dependencies, time allocation, capstone architecture). The progress-tracking section carries the goal, the gap summary and the ordered path steps with their state, and labels every self-reported level as self-reported. Where an objective or resource is unavailable, show that honestly rather than invent it. Append the LKRES source manifest with objective links, snapshot versions, access/verification states and uncovered facets; embed source-selection and grounding instructions in the master prompt. Include only authorised excerpts. The exported plan must include evidence versus activity distinction and avoid raw CV contact details, secrets and unnecessary personal data. The external tutor prompt does not include the exact employer identity or URL by default, following the skill's privacy convention.
 
 Deliverables for implementation handoff:
 
@@ -716,7 +746,7 @@ The prototype does not need account UI, web deployment, subscriptions or product
 
 E0 is complete when the golden scenario can run from clean state through a cited notebook lesson, export and deletion; LKRES required operations and critical tests pass, grounding metrics and bounded live acquisition smoke test are reported; record/projection invariants, scope and failure recovery pass; and live-model quality is measured honestly. E1 is complete when A/B evaluation results and a justified architecture decision exist, whether or not B wins. Product beta is still subject to all PRD launch gates. A quality failure is a finding, not a licence to ship. E2 is not a release blocker.
 
-Open decisions before implementation: select the OpenAI-compatible endpoint/model and a per-run monetary ceiling after reviewing privacy and available budget; decide who reviews technical gold labels; settle the final held-out corpus size and available research licences; calibrate evidence thresholds beyond the initial conservative all-required rule; review graph edge granularity and hard-versus-advisory pedagogy. Production hosting and database migration remain open; demo web stack is selected.
+Open decisions before implementation: select the OpenAI-compatible endpoint/model and a per-run monetary ceiling after reviewing privacy and available budget; decide who reviews technical gold labels; settle the final held-out corpus size and available research licences; calibrate evidence thresholds beyond the initial conservative all-required rule; review graph edge granularity and hard-versus-advisory pedagogy. M5 adds two owner decisions: which goal templates and prerequisite edges ship in the reviewed seed, and whether the skill profile is reusable across archived goals (ADR-014, ADR-015). Production hosting and database migration remain open; demo web stack is selected.
 
 > [!important] Implementation starting instruction
 > Implement I0 and one synthetic backend vertical slice before adding frameworks or live research breadth. Keep authoritative evidence and graph proposals distinct. Do not implement semantic memory, autonomous agent loops or a dedicated graph database until the baseline and evaluation harness work. Each milestone must leave the repository runnable and include its acceptance tests.

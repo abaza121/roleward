@@ -1,18 +1,26 @@
 """Authoritative list of committed JSON Schema artefacts and their deterministic rendering.
 
 `SCHEMA_SETS` is the only source of truth for what `roleward.dev export-schemas` writes and what the
-drift test compares, so a model or enum cannot be silently left out of the committed set. Every wire
-contract version has its own directory and manifest: `schema/v1/` holds the frozen v1 contracts and
-`schema/v2/` holds the additive contracts the F-03 claim event published beside them. The rendering
-is byte-deterministic: sorted keys, two-space indent, UTF-8 and exactly one trailing newline.
-`schema_drift` reports missing, stale and unexpected files without writing anything, while
-`write_schema_set` is the only function that touches a generated directory.
+drift test compares, so a model or enum cannot be silently left out of the committed set. Every set
+has its own directory and manifest: `schema/v1/` holds the frozen v1 contracts, `schema/v2/` holds
+the additive contracts the F-03 claim event published beside them, and `schema/v3/` holds the
+additive I2–I4 contracts plan §7.1 froze. The rendering is byte-deterministic: sorted keys,
+two-space indent, UTF-8 and exactly one trailing newline. `schema_drift` reports missing, stale and
+unexpected files without writing anything, while `write_schema_set` is the only function that
+touches a generated directory.
 
-v1 is frozen rather than regenerated. Publishing v2 added a directory and a manifest entry and never
-rewrote a committed v1 byte, so an existing v1 document keeps decoding exactly as before; a v2
-record is reached only by a consumer that opts in by name, because no v2 grammar is substituted
-into a v1 schema. `CONTRACT_SCHEMA_VERSION` stays 1 because the claim event added history beside the
-v1 set rather than moving the shared version.
+v1 is frozen rather than regenerated. Publishing v2 or v3 added a directory and a manifest entry and
+never rewrote a committed v1 byte, so an existing v1 document keeps decoding exactly as before; a
+v2 or v3 record is reached only by a consumer that opts in by name, because no later grammar is
+substituted into a v1 schema. `CONTRACT_SCHEMA_VERSION` stays 1 because the I2–I4 records are new
+documents at the shared version, not a re-spelling of a published one.
+
+The third set is a *publication set*, not a new wire version. Plan §7.1 froze the I2–I4 planning,
+notebook, assessment, export, live-spend and deletion models as new documents "under new schema
+names", and the addendum allowed no change to a committed `schema/v2/` document either. They
+therefore publish in their own `schema/v3/` directory while every model still declares the unchanged
+`CONTRACT_SCHEMA_VERSION` of 1; `I2_I4_SET_VERSION` is that directory's ordinal, and a v1 or v2
+reader never sees these files unless it asks for one.
 
 The error vocabulary is the one contract published under two spellings. `schema/v1/ErrorCode.json`
 is rendered from `V1_ERROR_CODES`, the frozen fourteen-value grammar the v1 set published, not from
@@ -31,10 +39,26 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
-from typing import Final
+from typing import Final, Literal
 
+from .assessment import (
+    AssessorProposal,
+    Attempt,
+    CriterionResult,
+    Evaluation,
+    EvaluationReview,
+    EvaluatorProvenance,
+    NextAction,
+    Observation,
+    ObservationProposal,
+    ReadinessItem,
+    ReadinessReport,
+    ResponseExcerpt,
+    SkillProjection,
+)
 from .base import CONTRACT_SCHEMA_VERSION, StrictModel
 from .claim import CLAIM_SCHEMA_VERSION, CompetencyClaim
+from .deletion import DeletionCount, DeletionReceipt, DeletionRequest
 from .enums import (
     V1_ERROR_CODES,
     CoverageState,
@@ -47,27 +71,62 @@ from .enums import (
 )
 from .envelope import CommitReceipt, OperationRefs, OperationResult, Usage, Warning
 from .evidence import Evidence
+from .export import JourneyExport, MasterPrompt, SourceManifestEntry
 from .gap_analysis import GapAnalysis
 from .journey import Journey, JourneyConstraints
 from .knowledge import Concept, Relation, RelationV2, SharedEntity, Skill, Technology
+from .live import (
+    BudgetState,
+    LiveSmokeResult,
+    PromptOptimizationReport,
+    PromptVariant,
+    PromptVariantResult,
+    SpendRecord,
+)
 from .notebook import (
     Citation,
+    ClaimCitation,
+    ContextBudget,
     CoverageFacet,
     CoverageReport,
     LearningNotebook,
+    Lesson,
     LessonSourcePack,
+    ManifestPassage,
     NotebookNote,
+    NotebookSelectionRevision,
     ResearchBudget,
     ResearchRun,
+    RetrievalManifest,
+    RetrievalOmission,
+    SessionDraft,
+    SessionTurnRef,
     SourceEvaluation,
     SourcePackRef,
+    StudySession,
+    TutorProposal,
+    TutorTurn,
 )
 from .planning import (
     Activity,
     LearningObjective,
+    PlanActivityChange,
+    PlanAppendixContent,
+    PlanDocument,
+    PlanGenerationResult,
     PlanInputVersion,
+    PlanNarrative,
+    PlanProposal,
+    PlanRevisionDiff,
+    PlanSectionContent,
     PlanVersion,
     PlanWeek,
+    PostponedObjective,
+    ProposedActivity,
+    ProposedObjective,
+    ProposedRubric,
+    Rubric,
+    RubricCriterion,
     ScheduleProblem,
     ScheduleValidation,
     UncoveredObjective,
@@ -75,6 +134,7 @@ from .planning import (
 )
 from .profile import CandidateProfileVersion, Experience, ProfileCorrection
 from .requirements import GapRecord, JobSnapshot, Requirement
+from .research import ProposedResearchQuery, ResearchQueryProposal
 from .scope import Scope
 from .sources import SourceSnapshot, SourceSpan
 
@@ -89,6 +149,18 @@ SCHEMA_V1_DIRECTORY: Final[Path] = SCHEMA_ROOT / "v1"
 
 #: Committed schema directory for wire contract version 2, added by the F-03 claim event.
 SCHEMA_V2_DIRECTORY: Final[Path] = SCHEMA_ROOT / "v2"
+
+#: Committed schema directory for the third publication set, added by the I2–I4 contract freeze.
+SCHEMA_V3_DIRECTORY: Final[Path] = SCHEMA_ROOT / "v3"
+
+#: Ordinal of the I2–I4 publication set, which is also its `v3` directory label.
+#:
+#: Not a wire contract version: every model in the set declares the unchanged
+#: `CONTRACT_SCHEMA_VERSION` of 1, because plan §7.1 froze new documents rather than a new version
+#: of an existing one. The value exists because a schema directory and its manifest entry need a
+#: distinct ordinal: `manifest_entries` and the drift report qualify a file by it, and two sets must
+#: never share one, or a committed file could be compared against another set's directory.
+I2_I4_SET_VERSION: Final[Literal[3]] = 3
 
 #: A contract that is exported as one JSON Schema file.
 type SchemaTarget = type[StrictModel] | type[StrEnum] | FrozenEnumContract
@@ -237,15 +309,91 @@ SCHEMA_V2_EXPORTS: Final[tuple[SchemaTarget, ...]] = (
     ErrorCode,
 )
 
+#: Every contract exported to `schema/v3/` — the additive I2–I4 contracts plan §7.1 froze.
+#:
+#: These are new documents, not new versions of a published one, so no v1 or v2 file moves and no
+#: model here declares a wire version above 1. The set is grouped by the module that owns each
+#: contract: the planning proposal, rubric and plan document (I2), the lesson, session, turn and
+#: retrieval manifest (I3), the attempt, evaluation, observation, projection and readiness records
+#: (I4), the portable export, the live spend ledger and the deletion receipt. The closed
+#: vocabularies they use (`RubricOutcome`, `ProjectionState`, `ReadinessCoverage` and the rest) are
+#: mirrored through these models rather than published as standalone files, exactly as the v1 set
+#: does for the knowledge and notebook vocabularies.
+SCHEMA_I2_I4_EXPORTS: Final[tuple[SchemaTarget, ...]] = (
+    # Planning: the proposal a model returns, the rubric it freezes and the document it renders.
+    ProposedObjective,
+    RubricCriterion,
+    Rubric,
+    ProposedRubric,
+    ProposedActivity,
+    PlanNarrative,
+    PlanProposal,
+    PlanSectionContent,
+    PlanAppendixContent,
+    PlanDocument,
+    PlanGenerationResult,
+    # The plan revision a learner proposes and approves (P1): one change, its postponement impact
+    # and the diff that binds both to the two versions it compares.
+    PlanActivityChange,
+    PostponedObjective,
+    PlanRevisionDiff,
+    # Notebook: what a turn was grounded on and what a lesson and session pin.
+    ContextBudget,
+    ManifestPassage,
+    RetrievalOmission,
+    RetrievalManifest,
+    Lesson,
+    SessionTurnRef,
+    SessionDraft,
+    StudySession,
+    ClaimCitation,
+    TutorProposal,
+    TutorTurn,
+    NotebookSelectionRevision,
+    # Assessment: the immutable attempt, its judgement and what the learner is shown.
+    ResponseExcerpt,
+    CriterionResult,
+    EvaluatorProvenance,
+    Attempt,
+    ObservationProposal,
+    Observation,
+    EvaluationReview,
+    Evaluation,
+    AssessorProposal,
+    SkillProjection,
+    ReadinessItem,
+    NextAction,
+    ReadinessReport,
+    # Export: the portable journey artefact and its metadata-only source manifest.
+    SourceManifestEntry,
+    MasterPrompt,
+    JourneyExport,
+    # Live: the integer micro-USD spend ledger and the bounded live evaluation report.
+    SpendRecord,
+    BudgetState,
+    PromptVariant,
+    PromptVariantResult,
+    PromptOptimizationReport,
+    LiveSmokeResult,
+    # Deletion: the confirmed request and the hashed receipt.
+    DeletionCount,
+    DeletionReceipt,
+    DeletionRequest,
+    # Research planning: the public queries a model proposes for the runtime to approve.
+    ProposedResearchQuery,
+    ResearchQueryProposal,
+)
+
 
 @dataclass(frozen=True, slots=True)
 class SchemaSet:
     """One committed contract-version directory and the contracts exported into it.
 
     Attributes:
-        version: Wire contract version every contract in the set declares. v1 keeps
-            `CONTRACT_SCHEMA_VERSION`, because a version event adds history beside it rather than
-            moving the shared value.
+        version: Ordinal this set publishes under, which is also its directory label. v1 keeps
+            `CONTRACT_SCHEMA_VERSION` and v2 is the claim event's version 2, so each of those two
+            equals the wire version every contract in the set declares; v3 is a publication ordinal
+            for new documents that declare the shared version 1.
         directory: Committed directory holding this version's `*.json` files.
         exports: Contracts the version publishes, in manifest order.
     """
@@ -276,8 +424,15 @@ SCHEMA_V2_SET: Final[SchemaSet] = SchemaSet(
     exports=SCHEMA_V2_EXPORTS,
 )
 
-#: Every committed version, in the order `export-schemas` writes them.
-SCHEMA_SETS: Final[tuple[SchemaSet, ...]] = (SCHEMA_V1_SET, SCHEMA_V2_SET)
+#: The additive I2–I4 publication set: new documents plan §7.1 froze, published beside v1 and v2.
+SCHEMA_I2_I4_SET: Final[SchemaSet] = SchemaSet(
+    version=I2_I4_SET_VERSION,
+    directory=SCHEMA_V3_DIRECTORY,
+    exports=SCHEMA_I2_I4_EXPORTS,
+)
+
+#: Every committed set, in the order `export-schemas` writes them.
+SCHEMA_SETS: Final[tuple[SchemaSet, ...]] = (SCHEMA_V1_SET, SCHEMA_V2_SET, SCHEMA_I2_I4_SET)
 
 
 @dataclass(frozen=True, slots=True)
@@ -300,8 +455,8 @@ class SchemaEntry:
     """One exported contract as the manifest records it: its version, file name and hash.
 
     Attributes:
-        version: Wire contract version the contract declares.
-        name: Committed file name inside the version's directory.
+        version: Ordinal of the set the contract publishes in, which qualifies its file name.
+        name: Committed file name inside the set's directory.
         sha256: Lowercase SHA-256 of the contract's canonical UTF-8 bytes.
     """
 

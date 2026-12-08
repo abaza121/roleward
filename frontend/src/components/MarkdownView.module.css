@@ -69,6 +69,20 @@
   border-collapse: collapse;
 }
 
+/*
+ * A published table can be wider than a phone, so it scrolls inside its own box instead of widening
+ * the document. `max-inline-size: 100%` is the bound; the wrapper is a tab stop because it scrolls.
+ */
+.tableScroll {
+  max-inline-size: 100%;
+  overflow-x: auto;
+}
+
+.tableScroll:focus-visible {
+  outline: 2px solid var(--roleward-focus);
+  outline-offset: 2px;
+}
+
 .view :where(th, td) {
   padding: 0.375rem 0.625rem;
   border: 1px solid var(--roleward-border);

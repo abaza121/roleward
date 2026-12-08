@@ -9,7 +9,16 @@ requires-python = ">=3.14"
 dependencies = [
   "alembic==1.20.1",
   "argon2-cffi==25.1.0",
+  # Runtime HTML extraction for the bounded live-search path (D-23, D-24; SEARCH.02). The adapter
+  # parses untrusted markup with the pure-Python `html.parser` and never executes scripts; a
+  # replacement is a recorded decision, not an incidental bump.
+  "beautifulsoup4==4.15.0",
   "fastapi==0.165.1",
+  # Runtime transport for the Deploy live gateway (LIVE.01/D-19). It is pinned below Starlette's
+  # requirement (httpx<0.29) so the FastAPI TestClient uses the tested client version; the global
+  # 0.29 install must not leak in here. Moving it back to the dev group would be a recorded
+  # decision, because live mode would then fail to import at runtime.
+  "httpx==0.28.1",
   "pydantic==2.14.4",
   "pydantic-settings==2.16.4",
   # Local PDF text extraction for the I1.09 preview adapter, approved with the PDF option at CP7;
@@ -19,11 +28,10 @@ dependencies = [
   "uvicorn[standard]==0.55.0",
 ]
 
-# Development-only tools. `httpx` is pinned below Starlette's requirement (httpx<0.29) so the
-# FastAPI TestClient uses the tested client version; the global 0.29 install must not leak in here.
+# Development-only tools. The live provider's `httpx` transport is a runtime dependency above, not
+# a dev one, because `ROLEWARD_LLM_MODE=live` must import it in a production install.
 [dependency-groups]
 dev = [
-  "httpx==0.28.1",
   "mypy==2.4.1",
   "pytest==9.2.0",
   "ruff==0.17.6",

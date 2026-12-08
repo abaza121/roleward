@@ -1,0 +1,332 @@
+{
+  "$defs": {
+    "PlanNarrative": {
+      "additionalProperties": false,
+      "description": "The planner's plain-text commentary for one named section (I2.05; IDD §7.1).\n\nNarratives are the only model prose in the plan document: the tables, checklists and diagrams\nare derived from records (Engine Spec §12 \"Deterministic rendering from approved records\", \"No\nnew factual claims\"). A section without a narrative stays absent, and the projection marks that\nhonestly instead of inventing text.\n\nAttributes:\n    section: Which of the eight named sections this narrative belongs to.\n    text: The narrative itself, one paragraph (I2.02 \"narratives are plain text\").",
+      "properties": {
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "section": {
+          "$ref": "#/$defs/PlanSection"
+        },
+        "text": {
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "section",
+        "text"
+      ],
+      "title": "PlanNarrative",
+      "type": "object"
+    },
+    "PlanSection": {
+      "description": "The eight named sections of the curriculum document, in their frozen order.\n\nIDD §7.1 requires the eight sections \"in order\" and Engine Spec §12 repeats the same order for\nthe export. The member order below *is* that order, and the projection validators require\nexactly these eight, each once, in this sequence, so a document cannot silently drop, reorder\nor invent a section.\n\nAttributes:\n    PREPARATION_STRATEGY: (1) Preparation strategy (IDD §7.1; Engine Spec §12).\n    WEEKLY_ROADMAP: (2) Weekly roadmap (IDD §7.1; Engine Spec §12).\n    PORTFOLIO_PROJECT: (3) Main portfolio project (IDD §7.1; Engine Spec §12).\n    CERTIFICATION_STRATEGY: (4) Certification strategy (IDD §7.1; Engine Spec §12).\n    ESSENTIAL_RESOURCES: (5) Essential learning resources (IDD §7.1; Engine Spec §12).\n    INTERVIEW_PREPARATION: (6) Interview preparation (IDD §7.1; Engine Spec §12).\n    PROGRESS_TRACKING: (7) Progress tracking (IDD §7.1 \"progress tracking\").\n    PERSONALISED_PRIORITIES: (8) Personalised priorities (IDD §7.1; Engine Spec §12\n        \"personalised focus\").",
+      "enum": [
+        "preparation_strategy",
+        "weekly_roadmap",
+        "portfolio_project",
+        "certification_strategy",
+        "essential_resources",
+        "interview_preparation",
+        "progress_tracking",
+        "personalised_priorities"
+      ],
+      "title": "PlanSection",
+      "type": "string"
+    },
+    "ProposedActivity": {
+      "additionalProperties": false,
+      "description": "One activity a planner proposes, with the rubric it will be judged against.\n\nDurations are positive integer minutes for the reason the schedule validator states: Engine Spec\n§5.2 requires minutes stored as integers \"avoiding floating-point accumulation\". The proposal\nrefers to its objectives and prerequisites by `ProposalKey`, so nothing here has to guess a\ncanonical identifier.\n\nAttributes:\n    key: Call-scoped key this proposal uses; the runtime maps it to an `activity:<uuid7>` value.\n    title: Human-readable title for the weekly roadmap.\n    activity_type: Kind of work, an unenumerated documented string owned by I2-01.\n    objective_keys: Objectives this activity advances, at least one, each declared by the\n        proposal (Engine Spec §3.1).\n    minutes: Estimated effort in exact integer minutes.\n    deliverable: What the learner produces, so the activity is checkable.\n    rationale: Why this activity is scheduled, including its priority reason.\n    depends_on_keys: Activities that must finish before this one starts. Empty when the activity\n        has no prerequisite.\n    rubric: The criteria the activity's submission is judged against, or `None` for an activity\n        that is not assessed. An `Attempt` requires a rubric version, so an unassessed activity\n        simply never has one.",
+      "properties": {
+        "activity_type": {
+          "minLength": 1,
+          "title": "Activity Type",
+          "type": "string"
+        },
+        "deliverable": {
+          "minLength": 1,
+          "title": "Deliverable",
+          "type": "string"
+        },
+        "depends_on_keys": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z][a-z0-9_-]{0,31}$",
+            "type": "string"
+          },
+          "title": "Depends On Keys",
+          "type": "array"
+        },
+        "key": {
+          "pattern": "^[a-z][a-z0-9_-]{0,31}$",
+          "title": "Key",
+          "type": "string"
+        },
+        "minutes": {
+          "minimum": 1,
+          "title": "Minutes",
+          "type": "integer"
+        },
+        "objective_keys": {
+          "items": {
+            "pattern": "^[a-z][a-z0-9_-]{0,31}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Objective Keys",
+          "type": "array"
+        },
+        "rationale": {
+          "minLength": 1,
+          "title": "Rationale",
+          "type": "string"
+        },
+        "rubric": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProposedRubric"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "title": {
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "title",
+        "activity_type",
+        "objective_keys",
+        "minutes",
+        "deliverable",
+        "rationale"
+      ],
+      "title": "ProposedActivity",
+      "type": "object"
+    },
+    "ProposedObjective": {
+      "additionalProperties": false,
+      "description": "One objective a planner proposes, before the runtime mints its canonical identifier.\n\nThe shape mirrors `LearningObjective` field for field except the identifier: a proposal names\nits objective by a `ProposalKey`, and the runtime binds an `objective:<slug>` value only after\nthe target and the criteria pass review (Engine Spec §3.1; plan §17.2).\n\nAttributes:\n    key: Call-scoped key this proposal uses, referenced by `ProposedActivity.objective_keys`.\n    target_id: Canonical skill or concept the outcome is about (IDD §3.3 `TARGETS`). A proposal\n        may name a target only from the reviewed catalogue; resolving that is I2.02's check.\n    observable_action: What the learner demonstrably does, not what they read (IDD §3.2).\n    depth: Approved depth of the outcome when the proposal states one (Engine Spec §3.1).\n    essential: Whether the objective must be covered for the plan to be complete. An essential\n        objective the scheduler cannot place is reported as uncovered with a reason (T12).\n    criteria: Criteria that decide whether the objective was met, at least one (IDD §3.3\n        `TARGETS` \"Explicit criteria\").",
+      "properties": {
+        "criteria": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Criteria",
+          "type": "array"
+        },
+        "depth": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Depth"
+        },
+        "essential": {
+          "title": "Essential",
+          "type": "boolean"
+        },
+        "key": {
+          "pattern": "^[a-z][a-z0-9_-]{0,31}$",
+          "title": "Key",
+          "type": "string"
+        },
+        "observable_action": {
+          "minLength": 1,
+          "title": "Observable Action",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "target_id": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "pattern": "^skill:[a-z0-9]+(?:-[a-z0-9]+)*$",
+              "type": "string"
+            },
+            {
+              "maxLength": 64,
+              "pattern": "^concept:[a-z0-9]+(?:-[a-z0-9]+)*$",
+              "type": "string"
+            }
+          ],
+          "title": "Target Id"
+        }
+      },
+      "required": [
+        "key",
+        "target_id",
+        "observable_action",
+        "essential",
+        "criteria"
+      ],
+      "title": "ProposedObjective",
+      "type": "object"
+    },
+    "ProposedRubric": {
+      "additionalProperties": false,
+      "description": "The criteria a proposal attaches to one activity, before identifiers are bound.\n\nA proposal cannot name an `activity:<uuid7>` value, because the runtime mints it\n(Engine Spec §3.1), so the proposed rubric carries the rubric's own identity and its criteria.\n`bind` is the single step that turns it into the frozen `Rubric` record.\n\nAttributes:\n    id: Canonical `rubric:<slug>` identifier the rubric will be stored under.\n    version: Independent rubric version string the attempt and evaluation will name.\n    criteria: Visible criteria, at least one, each with a unique identifier.",
+      "properties": {
+        "criteria": {
+          "items": {
+            "$ref": "#/$defs/RubricCriterion"
+          },
+          "minItems": 1,
+          "title": "Criteria",
+          "type": "array"
+        },
+        "id": {
+          "maxLength": 64,
+          "pattern": "^rubric:[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "title": "Id",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "version": {
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "criteria"
+      ],
+      "title": "ProposedRubric",
+      "type": "object"
+    },
+    "RubricCriterion": {
+      "additionalProperties": false,
+      "description": "One visible criterion a submitted response is judged against (Engine Spec §3.1, IDD §7.3).\n\nIDD §7.3 makes the rubric visible before an attempt and I4.02 judges each criterion on its own,\nso a criterion is a small record with a stable identifier rather than a sentence in a prompt.\nIDD §5.1 adds the evidence rule this model enforces: \"A criterion judgement must point to the\nactual response excerpt or artefact observation\", so a criterion that states no observable\nevidence could never be judged.\n\nAttributes:\n    id: Canonical `rubric:<slug>` criterion identifier, unique inside its rubric.\n    statement: What the learner must show, in one paragraph, as the learner reads it.\n    observable_evidence: The observable evidence that satisfies the criterion — what the\n        assessor must be able to point at in the submitted work, not a restatement of intent.\n    required: Whether the criterion must be met for a full pass (IDD §7.3 \"A required criterion\n        that is not met prevents a full pass\").\n    critical: Whether failing the criterion fails the whole assessment regardless of the rest.\n        Engine Spec §3.1 lists \"critical criteria\" separately, and a critical criterion that is\n        not required would state a failure rule that can never apply.",
+      "properties": {
+        "critical": {
+          "title": "Critical",
+          "type": "boolean"
+        },
+        "id": {
+          "maxLength": 64,
+          "pattern": "^rubric:[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "title": "Id",
+          "type": "string"
+        },
+        "observable_evidence": {
+          "minLength": 1,
+          "title": "Observable Evidence",
+          "type": "string"
+        },
+        "required": {
+          "title": "Required",
+          "type": "boolean"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "statement": {
+          "minLength": 1,
+          "title": "Statement",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "statement",
+        "observable_evidence",
+        "required",
+        "critical"
+      ],
+      "title": "RubricCriterion",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Everything one planner call proposes for a journey, before scheduling and review.\n\nEngine Spec §4.2 describes the planner's result as \"proposed plan with schedule and uncovered\nobjectives; validated\", and I2.02 adds the checks that make it a proposal a learner may safely\nsee: canonical targets, observable criteria, a deliverable, positive minutes, unique keys and\nresolvable prerequisites. The proposal itself is not a schedule — `validate_schedule` and the\ndeterministic placement of I2.01 own that from a `PlanVersion`.\n\nAttributes:\n    objectives: Objectives the proposal targets, at least one, each with a unique key.\n    activities: Activities the proposal proposes, at least one, each with a unique key.\n    narratives: Section commentary, at most one per section.\n    assumptions: Stated assumptions the plan relies on, for example a synthetic capacity\n        assumption the learner should see. Empty when the proposal assumes nothing unstated.",
+  "properties": {
+    "activities": {
+      "items": {
+        "$ref": "#/$defs/ProposedActivity"
+      },
+      "minItems": 1,
+      "title": "Activities",
+      "type": "array"
+    },
+    "assumptions": {
+      "default": [],
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Assumptions",
+      "type": "array"
+    },
+    "narratives": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/PlanNarrative"
+      },
+      "title": "Narratives",
+      "type": "array"
+    },
+    "objectives": {
+      "items": {
+        "$ref": "#/$defs/ProposedObjective"
+      },
+      "minItems": 1,
+      "title": "Objectives",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "objectives",
+    "activities"
+  ],
+  "title": "PlanProposal",
+  "type": "object"
+}

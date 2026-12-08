@@ -48,6 +48,13 @@ and deduplication records of a `ResearchRun` land with the search and extraction
 §4 step 4, L2/L5-01); storage, and the one-notebook-per-journey uniqueness constraint, are L1-02.
 Timestamps are store metadata (plan §6.2 `records.created_at`), not payload fields, exactly as in
 the B2 and B3 records.
+
+The second half of the module is the I3 boundary plan §7.1 froze: the frozen `Lesson` with its pack,
+objective and rubric pins, the resumable `StudySession` with its last-turn pointer and saved draft,
+the append-only `TutorTurn` and the `TutorProposal` a model returns, the `RetrievalManifest` that
+records exactly what a turn was grounded on, and the versioned `NotebookSelectionRevision`. A turn
+keeps its messages in the journal rather than in a conversation table (plan §7.2), so no
+`lesson:` or `turn:` identifier is invented and no existing v1 document changed shape.
 """
 
 from __future__ import annotations
@@ -58,17 +65,20 @@ from typing import Annotated, Final, Self
 
 from pydantic import Field, StringConstraints, model_validator
 
-from .base import StrictModel
+from .base import DerivedMarkdown, PolicyVersion, StrictModel
 from .enums import CoverageState, ErrorCode
 from .envelope import RecordVersion, Usage
+from .evidence import AssistanceLevel, RubricVersion
 from .ids import (
     ActivityId,
+    EventId,
     JourneyId,
     NoteId,
     ObjectiveId,
     PackId,
     PlanId,
     RunId,
+    SessionId,
     SourceId,
     SpanId,
     TechnologyId,
@@ -900,5 +910,656 @@ class LearningNotebook(StrictModel):
             raise ValueError(
                 "a notebook references each private note once; LKRES §3 lists the notebook's "
                 "notes, and a repeated note ID would count one note twice."
+            )
+        return self
+
+
+# -------------------------------------------------------------------------------------------------
+# Lesson, study session, tutor turn and retrieval manifest (plan §7.1; LKRES §3, §4, §8).
+#
+# LKRES §3 makes the lifecycle exact: "Lesson references a frozen pack version; StudySession
+# references the lesson and current allowed pack version; each tutor turn records its exact
+# retrieval manifest. Assessments pin rubric, lesson and applicable technical reference versions."
+# The models below carry exactly those pins. None of them mints an identifier: a lesson is versioned
+# beside its activity, a turn is an append-only `event` payload and the session holds the last-turn
+# pointer and the saved draft (plan §7.2), so no `lesson:` or `turn:` prefix is invented.
+# -------------------------------------------------------------------------------------------------
+
+#: One learner or tutor message in a session, stored as the learner wrote it.
+TurnText = Annotated[str, StringConstraints(min_length=1, pattern=r"\S")]
+
+#: One paragraph of learner-facing prose the notebook records, for example an omission reason.
+NotebookProse = Annotated[str, StringConstraints(min_length=1, strip_whitespace=True)]
+
+#: The query a retrieval manifest was built for (Engine Spec §4.2 `retrieve_passages` "query").
+RetrievalQuery = Annotated[str, StringConstraints(min_length=1, pattern=r"\S")]
+
+#: Why one passage was retrieved, or why one passage was left out (LKRES §4, §9).
+RankingReason = Annotated[str, StringConstraints(min_length=1, strip_whitespace=True)]
+
+#: Prompt and assessment conditions of the exercise a lesson asks the learner to complete.
+ExercisePrompt = Annotated[str, StringConstraints(min_length=1, pattern=r"\S")]
+
+#: One-based position of a turn inside its session.
+TurnIndex = Annotated[int, Field(ge=1, strict=True)]
+
+#: One-based rank of a retrieved passage inside the manifest.
+PassageRank = Annotated[int, Field(ge=1, strict=True)]
+
+
+class TurnRole(StrEnum):
+    """Who produced one session turn (Engine Spec §4.2 `tutor_turn`; PRD US-11).
+
+    Engine Spec §4.2 names the two sides of a turn: the user's "turn" is an input and the Tutor's
+    is the cited answer. No third role is invented, because the system prompt is assembled per turn
+    rather than stored as dialogue (IDD §7.3 "The dynamic master prompt is assembled per turn").
+
+    Attributes:
+        LEARNER: The learner's message; it can never carry a citation or a retrieval manifest.
+        TUTOR: The tutor's validated answer, which records the manifest it was grounded on.
+    """
+
+    LEARNER = "learner"  # Engine Spec §4.2 `tutor_turn` "user turn".
+    TUTOR = "tutor"  # Engine Spec §4.2 `tutor_turn` "Tutor"; LKRES §4.
+
+
+class StudySessionStatus(StrEnum):
+    """Whether a study session still accepts turns and attempts (I3.06; S4-01).
+
+    S4-01 requires the notebook to "resume after reload", so a session is either open or finished
+    and never deleted; I3.06 resumes "the latest session for the same activity" and creates a new
+    one only when none is resumable. Two members are all those rules need, and neither states an
+    outcome about the learner.
+
+    Attributes:
+        ACTIVE: Open for further turns and attempts; the session a reload resumes (S4-01; I3.06).
+        COMPLETE: The activity's work in this session is finished, so a reload starts afresh.
+    """
+
+    ACTIVE = "active"  # I3.06 "resume the latest session for the same activity"; S4-01.
+    COMPLETE = "complete"  # I3.06 creates a new session only when none is resumable.
+
+
+class PassageOrigin(StrEnum):
+    """Where one retrieved passage came from (LKRES §4 "Retrieval order").
+
+    LKRES §4 fixes the order and the vocabulary in one sentence: "selected lesson pack -> eligible
+    shared/private library ... -> live research". A manifest names the origin so a reader can see
+    whether an answer rest on the lesson's pack or on material added later.
+
+    Attributes:
+        PACK: The selected lesson pack (LKRES §4 retrieval order step 1).
+        LIBRARY: The eligible shared or private library the learner's selection policy allows
+            (LKRES §4 retrieval order step 2).
+        RESEARCH: Material acquired by live research for this objective (LKRES §4 retrieval order
+            step 3).
+    """
+
+    PACK = "pack"  # LKRES §4 "selected lesson pack".
+    LIBRARY = "library"  # LKRES §4 "eligible shared/private library".
+    RESEARCH = "research"  # LKRES §4 "live research if coverage or freshness requires it".
+
+
+class OmissionKind(StrEnum):
+    """Why one candidate passage is absent from a retrieval manifest (LKRES §4, §9; T24).
+
+    LKRES §4 requires "per-turn context manifests with source IDs/versions, ranking, omissions and
+    budget" and T24 forbids silently omitting a mandatory record, so an omission always names one
+    of these reasons instead of disappearing. The members are the four causes the specification
+    states: the budget, an exclusion, an inapplicable version and a duplicate.
+
+    Attributes:
+        TOKEN_BUDGET: The passage did not fit the turn's passage allotment (LKRES §4 "enforce ...
+            budget"; Engine Spec §4.4).
+        SCOPE_EXCLUDED: The learner deselected the source, and "explicitly deselected sources stay
+            excluded" (LKRES §6).
+        VERSION_INAPPLICABLE: The source does not apply to the target version (LKRES §4
+            "enforce version applicability"; §4.1).
+        DUPLICATE: The same passage or an equivalent one was already ranked (LKRES §4 "dedup").
+    """
+
+    TOKEN_BUDGET = "token_budget"  # LKRES §4 budget enforcement; Engine Spec §4.4.
+    SCOPE_EXCLUDED = "scope_excluded"  # LKRES §6 "Explicitly deselected sources stay excluded".
+    VERSION_INAPPLICABLE = "version_inapplicable"  # LKRES §4 "enforce version applicability".
+    DUPLICATE = "duplicate"  # LKRES §4 "dedup".
+
+
+class ContextBudget(StrictModel):
+    """The per-turn context allotment one retrieval manifest was built against (LKRES §4).
+
+    The defaults transcribe the illustrative split IDD §7.3 and Engine Spec §4.4 publish for one
+    turn: instructions 700, candidate summary 500, job goal 400, knowledge 400 graph/concept and 800
+    passages, evidence 800, lesson and rubric 1,000 and 1,500 recent conversation, 6,100 in total.
+    Only the parts retrieval can spend are modelled, and the total covers them because LKRES §4
+    allocates the knowledge share "expandable by dropping optional history". Output allowance is
+    separate, exactly as Engine Spec §4.4 says.
+
+    Attributes:
+        input_tokens: Total prompt-token target for one turn (Engine Spec §4.4 "tutor input 6,100
+            tokens target"; LKRES §4 "Context size target remains 6,100 input tokens").
+        passage_tokens: Share reserved for retrieved source passages (IDD §7.3 "source passages
+            800"; LKRES §4 "800 passage tokens").
+        graph_concept_tokens: Share reserved for graph and concept context (IDD §7.3 "knowledge
+            context 400"; LKRES §4 "400 graph/concept").
+        rubric_tokens: Share reserved for the lesson rubric, which is never truncated (IDD §7.3
+            "lesson/rubric 1,000"; LKRES §4 "mandatory rubric/evidence").
+        evidence_tokens: Share reserved for relevant learner evidence (IDD §7.3 "evidence 800").
+        output_tokens: Separate completion allowance (Engine Spec §4.4 "1,500 output tokens").
+    """
+
+    input_tokens: BudgetAmount = 6_100
+    passage_tokens: BudgetAmount = 800
+    graph_concept_tokens: BudgetAmount = 400
+    rubric_tokens: BudgetAmount = 1_000
+    evidence_tokens: BudgetAmount = 800
+    output_tokens: BudgetAmount = 1_500
+
+    @model_validator(mode="after")
+    def _allotments_fit_the_prompt(self) -> Self:
+        """Require the reserved shares to fit inside the prompt target.
+
+        Returns:
+            The validated budget unchanged.
+
+        Raises:
+            ValueError: If the passage, graph, rubric and evidence shares together exceed
+                `input_tokens`. A budget whose shares do not fit would make every manifest look
+                over-budget, and LKRES §4 requires the allotment to be a real bound.
+        """
+        reserved = (
+            self.passage_tokens
+            + self.graph_concept_tokens
+            + self.rubric_tokens
+            + self.evidence_tokens
+        )
+        if reserved > self.input_tokens:
+            raise ValueError(
+                f"the reserved context shares total {reserved} tokens but the prompt target is "
+                f"{self.input_tokens}; LKRES §4 fixes the per-turn allotment, so a budget whose "
+                "shares do not fit bounds nothing."
+            )
+        return self
+
+
+class ManifestPassage(StrictModel):
+    """One passage a turn retrieved, with the version and rank it was retrieved at.
+
+    Attributes:
+        span_id: `span:<uuid7>` passage the turn may cite (LKRES §3 "source span ID").
+        snapshot_id: `source:<uuid7>` snapshot the passage belongs to.
+        snapshot_version: Exact snapshot version the passage was read from, so a later refresh
+            cannot change what an answer rested on (LKRES §3, §4.1).
+        pack_id: `pack:<uuid7>` pack the passage was selected under.
+        pack_version: Exact pack version, because "refresh or selection changes create a new pack
+            revision" and a turn names the version it used (LKRES §3).
+        origin: Where the passage came from in the LKRES §4 retrieval order.
+        rank: One-based position in the ranking; a manifest ranks every passage it kept.
+        tokens: Exact token share the passage consumed, in whole tokens.
+        reason: Why the passage was retrieved, in rank terms (LKRES §4 "ranking reasons"; I3.04).
+    """
+
+    span_id: SpanId
+    snapshot_id: SourceId
+    snapshot_version: RecordVersion
+    pack_id: PackId
+    pack_version: RecordVersion
+    origin: PassageOrigin
+    rank: PassageRank
+    tokens: BudgetAmount
+    reason: RankingReason
+
+
+class RetrievalOmission(StrictModel):
+    """One candidate passage a turn left out, with the reason it was left out (LKRES §4; T24).
+
+    Attributes:
+        kind: Which of the four stated causes applies.
+        span_id: Passage that was left out, or `None` when the omission is about a whole source
+            snapshot rather than one of its passages.
+        snapshot_id: Snapshot that was left out, or `None` when the omission names a passage.
+        reason: One paragraph a reviewer can read, so the omission is inspectable (LKRES §4
+            "omissions"; T24 "no silent omission").
+    """
+
+    kind: OmissionKind
+    span_id: SpanId | None = None
+    snapshot_id: SourceId | None = None
+    reason: NotebookProse
+
+
+class RetrievalManifest(StrictModel):
+    """The exact retrieval one tutor turn was grounded on (LKRES §3, §4; plan §7.1).
+
+    LKRES §3 requires "each tutor turn records its exact retrieval manifest", and I3.04 adds what it
+    must name: "IDs, versions, ranking reasons and omissions". The manifest is stored with the turn
+    event rather than in a table of its own (plan §7.2), so it is the record a citation is validated
+    against (I3.07).
+
+    Attributes:
+        query: The retrieval query the manifest answers (Engine Spec §4.2 `retrieve_passages`).
+        budget: The allotment the ranking had to fit (LKRES §4; Engine Spec §4.4).
+        passages: Passages that were kept, in rank order.
+        omissions: Candidates that were left out, each with a stated reason.
+        retrieval_policy_version: Independent version of the ranking and selection policy, so a
+            rebuilt manifest can be compared with the one a turn used (LKRES §9 "cache keys include
+            scope, pack/version and retrieval policy").
+    """
+
+    query: RetrievalQuery
+    budget: ContextBudget = Field(default_factory=ContextBudget)
+    passages: tuple[ManifestPassage, ...] = ()
+    omissions: tuple[RetrievalOmission, ...] = ()
+    retrieval_policy_version: PolicyVersion
+
+    @model_validator(mode="after")
+    def _ranking_is_total_and_inside_budget(self) -> Self:
+        """Require a gapless ranking, one entry per passage, and a manifest that fits its budget.
+
+        Returns:
+            The validated manifest unchanged.
+
+        Raises:
+            ValueError: If ranks are not exactly 1..n in order, if one passage is ranked twice, if
+                one passage is both kept and omitted, or if the kept passages exceed the passage
+                allotment. LKRES §4 requires the ranking to be explicit and the budget to be
+                enforced, and T24 forbids overshooting the budget silently.
+        """
+        ranks = tuple(passage.rank for passage in self.passages)
+        if ranks != tuple(range(1, len(self.passages) + 1)):
+            raise ValueError(
+                "a retrieval manifest ranks its passages 1..n in order; LKRES §4 requires the "
+                f"ranking to be explicit, but the manifest carried {list(ranks)}."
+            )
+        span_ids = [passage.span_id for passage in self.passages]
+        if len(set(span_ids)) != len(span_ids):
+            raise ValueError(
+                "a retrieval manifest lists each passage once; LKRES §4 requires deduplication, so "
+                "a repeated span would count one passage twice."
+            )
+        kept = set(span_ids)
+        omitted = {omission.span_id for omission in self.omissions if omission.span_id is not None}
+        both = kept & omitted
+        if both:
+            raise ValueError(
+                "a passage cannot be both kept and omitted in one manifest; LKRES §4 reports the "
+                f"ranking and the omissions as one decision, but {', '.join(sorted(both))} is in "
+                "both lists."
+            )
+        spent = sum(passage.tokens for passage in self.passages)
+        if spent > self.budget.passage_tokens:
+            raise ValueError(
+                f"the manifest kept {spent} passage tokens but the budget allows "
+                f"{self.budget.passage_tokens}; LKRES §4 and Engine Spec §4.4 require the turn to "
+                "fit its context budget rather than overshoot it, and T24 forbids a silent "
+                "truncation."
+            )
+        return self
+
+
+class Lesson(StrictModel):
+    """One frozen, materialised lesson for one activity (LKRES §3; Engine Spec §4.2).
+
+    I3.05 materialises it from a `ready` or explicitly accepted `limited` pack and freezes the
+    activity's rubric and objective versions with it. LKRES §3 makes the pins mandatory: "Refresh or
+    selection changes create a new pack revision; historical turns and assessments retain original
+    references", so a lesson names one exact pack version, one objective version and one rubric
+    version, and a later revision is a new lesson version rather than an edit.
+
+    Attributes:
+        activity_id: `activity:<uuid7>` activity the lesson teaches.
+        version: Monotonic lesson version; a new pack, objective or rubric version creates a new
+            one rather than rewriting this lesson (LKRES §3).
+        pack: The frozen pack identity and version the lesson reads (LKRES §3 "Lesson references a
+            frozen pack version").
+        objective_id: Objective the lesson teaches (LKRES §3 "activity/objective IDs and versions").
+        objective_version: Exact objective version the lesson was materialised against.
+        rubric_version: Exact rubric version the lesson displays, which is also the version an
+            attempt must name (Engine Spec §3.1 "Rubric / Lesson"; PRD §5 rule 1).
+        body: The lesson body the learner reads, rendered from records.
+        exercise: The prompt and assessment conditions the learner answers.
+        citations: Claim-to-passage citations of the body, each pinned to this lesson's pack version
+            (LKRES §3, §7).
+    """
+
+    activity_id: ActivityId
+    version: RecordVersion
+    pack: SourcePackRef
+    objective_id: ObjectiveId
+    objective_version: RecordVersion
+    rubric_version: RubricVersion
+    body: DerivedMarkdown
+    exercise: ExercisePrompt
+    citations: tuple[Citation, ...] = ()
+
+    @model_validator(mode="after")
+    def _citations_belong_to_the_frozen_pack(self) -> Self:
+        """Require every lesson citation to name the pack version the lesson pins.
+
+        Returns:
+            The validated lesson unchanged.
+
+        Raises:
+            ValueError: If a citation names another pack or another pack version. LKRES §3 and §7
+                allow a citation only to a snapshot the pack version retrieved and authorised, and
+                `validate_pack_citations` enforces the same rule once the pack itself is loaded.
+        """
+        for citation in self.citations:
+            if citation.pack_id != self.pack.pack_id or citation.pack_version != self.pack.version:
+                raise ValueError(
+                    f"lesson citation names pack {citation.pack_id} version "
+                    f"{citation.pack_version} but the lesson pins pack {self.pack.pack_id} version "
+                    f"{self.pack.version}; LKRES §3 forbids substituting new contents under an old "
+                    "citation."
+                )
+        return self
+
+
+class SessionTurnRef(StrictModel):
+    """Pointer from a session to its last completed turn (plan §7.2; LKRES §3).
+
+    Plan §7.2 keeps tutor turns in the append-only `events` journal and stores only the pointer on
+    the session, so a session never duplicates a conversation table. The pointer names the event and
+    its index, which is what a reload needs to re-render the last turn.
+
+    Attributes:
+        event_id: `event:<uuid7>` identifier of the committed turn event.
+        index: One-based position of that turn in the session.
+    """
+
+    event_id: EventId
+    index: TurnIndex
+
+
+class SessionDraft(StrictModel):
+    """An unfinished draft a session keeps across a reload or a dropped stream (S4-01; LKRES §8).
+
+    LKRES §8 requires a source addition to "preserve a saved draft", and Engine Spec §4.4 says
+    incomplete streamed tutor text must "save it as interrupted if retained" rather than be
+    committed. The draft therefore records who wrote it and whether a stream was cut short, so a
+    provisional tutor answer is never mistaken for a validated one.
+
+    Attributes:
+        role: Whether the draft is the learner's unsent message or provisional tutor text.
+        text: The draft exactly as it was saved.
+        interrupted: True when a tutor stream ended before its answer was validated (Engine Spec
+            §4.4). A learner draft is never interrupted, because nothing was streaming.
+    """
+
+    role: TurnRole
+    text: TurnText
+    interrupted: bool = False
+
+    @model_validator(mode="after")
+    def _only_tutor_text_can_be_interrupted(self) -> Self:
+        """Require an interrupted draft to be provisional tutor text.
+
+        Returns:
+            The validated draft unchanged.
+
+        Raises:
+            ValueError: If a learner draft is marked interrupted. Engine Spec §4.4 describes the
+                interrupted case for streamed tutor text only, and a learner draft was never
+                streamed by the engine.
+        """
+        if self.interrupted and self.role is not TurnRole.TUTOR:
+            raise ValueError(
+                "only provisional tutor text can be marked interrupted; Engine Spec §4.4 saves an "
+                "incomplete streamed tutor answer as interrupted, and a learner draft is not a "
+                "stream."
+            )
+        return self
+
+
+class StudySession(StrictModel):
+    """One resumable study session for one activity (PRD `StudySession`; I3.06; plan §7.2).
+
+    PRD lists "id, activityId, messages and compact context summary, time/usage metadata" and
+    Engine Spec §3.1 adds the versions a session pins. The messages live in the append-only journal,
+    so this record carries the lesson and pack versions, the last-turn pointer and the saved draft,
+    which is exactly the set plan §7.2 keeps on the session record.
+
+    Attributes:
+        id: `session:<uuid7>` identifier (D-04).
+        activity_id: Activity the learner is working on (PRD `StudySession.activityId`).
+        lesson_version: Exact lesson version the session works through, so a stale lesson is
+            reported rather than silently replaced (I3.06; LKRES §3).
+        pack: The pack version the session is allowed to retrieve from (LKRES §3 "StudySession
+            references the lesson and current allowed pack version").
+        status: Whether the session still accepts turns and attempts.
+        last_turn: Pointer to the last completed turn, or `None` before the first turn.
+        draft: The saved draft, or `None` when nothing is pending.
+    """
+
+    id: SessionId
+    activity_id: ActivityId
+    lesson_version: RecordVersion
+    pack: SourcePackRef
+    status: StudySessionStatus
+    last_turn: SessionTurnRef | None = None
+    draft: SessionDraft | None = None
+
+
+class TutorTurn(StrictModel):
+    """One committed session turn with the retrieval it was grounded on (LKRES §3, §4; §7).
+
+    A turn is an append-only event payload (plan §7.2), so it is immutable and complete: a learner
+    turn carries no citation and no manifest, and a tutor turn carries the exact manifest its answer
+    was validated against. LKRES §7 keeps the two apart deliberately — "Citation checks happen
+    before committing final grounded response" — so an unvalidated provisional answer is never a
+    turn.
+
+    Attributes:
+        session_id: `session:<uuid7>` session the turn belongs to.
+        index: One-based position of the turn in the session.
+        role: Whether the learner or the tutor produced it.
+        text: The message exactly as it was committed.
+        assistance: Assistance metadata of the turn (Engine Spec §5.3; IDD §5.3 "a skip or revealed
+            answer updates activity state and assistance metadata, not mastery"). On a tutor turn it
+            records how much the answer gives away.
+        citations: Claim-to-passage citations of a tutor answer (LKRES §3, §7). A learner turn
+            carries none.
+        manifest: The retrieval manifest the tutor answer was grounded on (LKRES §3). A learner turn
+            carries none, and a tutor turn always carries one, even when it retrieved nothing.
+    """
+
+    session_id: SessionId
+    index: TurnIndex
+    role: TurnRole
+    text: TurnText
+    assistance: AssistanceLevel
+    citations: tuple[Citation, ...] = ()
+    manifest: RetrievalManifest | None = None
+
+    @model_validator(mode="after")
+    def _only_a_tutor_turn_is_grounded(self) -> Self:
+        """Require citations and a manifest exactly on tutor turns.
+
+        Returns:
+            The validated turn unchanged.
+
+        Raises:
+            ValueError: If a learner turn carries a citation or a manifest, or if a tutor turn
+                carries no manifest. LKRES §3 requires every tutor turn to record the retrieval it
+                used, and a learner message was never retrieved for.
+        """
+        if self.role is TurnRole.LEARNER:
+            if self.citations or self.manifest is not None:
+                raise ValueError(
+                    "a learner turn carries no citation and no retrieval manifest; citations and "
+                    "manifests describe the tutor's grounded answer (LKRES §3, §7)."
+                )
+            return self
+        if self.manifest is None:
+            raise ValueError(
+                "a tutor turn records the retrieval manifest its answer was grounded on; LKRES §3 "
+                "requires each tutor turn to record that manifest, and an empty retrieval is a "
+                "manifest with no passages rather than a missing one."
+            )
+        return self
+
+
+class ClaimCitation(StrictModel):
+    """One model-proposed claim-to-passage citation, before the runtime validates it.
+
+    LKRES §7 has the model "return answer text plus claim-to-span proposals" and the runtime check
+    them, so a proposal carries no snapshot, pack or validation state: the runtime resolves the span
+    against the turn's manifest and mints the `Citation` (I3.07). It is deliberately narrower than
+    `Citation`, which carries the result of that check.
+
+    Attributes:
+        span_id: `span:<uuid7>` passage the model cites.
+        claim_start: Zero-based code-point offset of the claim in the proposed answer text.
+        claim_end: Exclusive end offset of the claim, strictly greater than `claim_start`.
+        display_locator: Section or page locator to show with the citation, when the passage has one
+            (LKRES §3 "display locator").
+    """
+
+    span_id: SpanId
+    claim_start: ClaimOffset
+    claim_end: ClaimOffset
+    display_locator: SourceLocator | None = None
+
+    @model_validator(mode="after")
+    def _claim_span_is_ordered(self) -> Self:
+        """Require a non-empty claim span.
+
+        Returns:
+            The validated claim citation unchanged.
+
+        Raises:
+            ValueError: If `claim_start >= claim_end`, which would cite a claim that occupies no
+                text and therefore asserts nothing a passage could support (LKRES §7).
+        """
+        if self.claim_start >= self.claim_end:
+            raise ValueError(
+                "a proposed claim span must be non-empty with an exclusive end; got "
+                f"claim_start={self.claim_start} and claim_end={self.claim_end}. LKRES §7 ties "
+                "every citation to a claim, and an empty span supports nothing."
+            )
+        return self
+
+
+class TutorProposal(StrictModel):
+    """The one answer and citation proposal a tutor model returns for a turn (LKRES §7).
+
+    IDD §7.3 requires the runtime to validate the proposal before anything is committed, and plan
+    §7.3 says `tutor_turn` "has one validated final result". The proposal is therefore a plain
+    answer plus claim citations: it can never carry a grade, an evidence record or a manifest, and
+    its citation offsets must address text it actually returns.
+
+    Attributes:
+        answer_text: The answer as the model wrote it.
+        claim_citations: Claim-to-passage proposals, in display order.
+    """
+
+    answer_text: TurnText
+    claim_citations: tuple[ClaimCitation, ...] = ()
+
+    @model_validator(mode="after")
+    def _citations_address_the_answer(self) -> Self:
+        """Require every proposed claim span to fall inside the proposed answer.
+
+        Returns:
+            The validated proposal unchanged.
+
+        Raises:
+            ValueError: If a claim span ends after the answer text. LKRES §7 requires a citation to
+                address a claim the answer contains, so a span past the end could only be a
+                fabricated citation.
+        """
+        length = len(self.answer_text)
+        for citation in self.claim_citations:
+            if citation.claim_end > length:
+                raise ValueError(
+                    f"proposed claim span [{citation.claim_start}:{citation.claim_end}] ends after "
+                    f"the {length}-code-point answer; LKRES §7 requires a citation to address a "
+                    "claim the answer actually contains."
+                )
+        return self
+
+
+class NotebookSelectionRevision(StrictModel):
+    """One versioned change to a notebook's source selection (I3.03; LKRES §3, §6).
+
+    `select_notebook_sources` writes "add and exclude in one commit, disjoint sets, a new notebook
+    version" (I3.03), so the revision records the change as one step: the versions before and after,
+    the resulting selections and the packs they activate. LKRES §3 keeps refresh and selection
+    changes as revisions, so no earlier revision is rewritten.
+
+    Attributes:
+        journey_id: `journey:<uuid7>` journey the notebook belongs to, as on `LearningNotebook`.
+        plan_id: `plan:<uuid7>` plan the notebook works against.
+        plan_version: Exact approved plan version the selection was made under.
+        notebook_version: The notebook version this revision produced.
+        previous_version: The version this revision replaced, or `None` for the first revision.
+        selected_snapshot_ids: Snapshots selected after the revision, each once.
+        excluded_snapshot_ids: Snapshots excluded after the revision, each once and disjoint from
+            the selected ones (LKRES §6 "Explicitly deselected sources stay excluded").
+        active_packs: Pack versions the revision activates, one per pack.
+        reason: Why the selection changed, one paragraph the learner can read.
+    """
+
+    journey_id: JourneyId
+    plan_id: PlanId
+    plan_version: RecordVersion
+    notebook_version: RecordVersion
+    previous_version: RecordVersion | None = None
+    selected_snapshot_ids: tuple[SourceId, ...] = ()
+    excluded_snapshot_ids: tuple[SourceId, ...] = ()
+    active_packs: tuple[SourcePackRef, ...] = ()
+    reason: NotebookProse
+
+    @model_validator(mode="after")
+    def _revision_advances_one_version(self) -> Self:
+        """Require the revision to advance the notebook by exactly one version.
+
+        Returns:
+            The validated revision unchanged.
+
+        Raises:
+            ValueError: If the first revision is not version 1, or if a later revision does not
+                follow its predecessor by exactly one. I3.03 rejects a stale expected version, so a
+                gap would hide a revision the learner never saw.
+        """
+        expected = 1 if self.previous_version is None else self.previous_version + 1
+        if self.notebook_version != expected:
+            raise ValueError(
+                f"notebook revision {self.notebook_version} does not follow version "
+                f"{self.previous_version}; I3.03 writes one new notebook version per selection "
+                "change, so the revision must advance by exactly one."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _selections_are_distinct_and_do_not_overlap(self) -> Self:
+        """Refuse duplicate or contradictory selections in one revision.
+
+        Returns:
+            The validated revision unchanged.
+
+        Raises:
+            ValueError: If a snapshot or pack is listed twice, or if one snapshot is both selected
+                and excluded. LKRES §6 requires an explicitly deselected source to stay excluded.
+        """
+        for label, identifiers in (
+            ("selects", self.selected_snapshot_ids),
+            ("excludes", self.excluded_snapshot_ids),
+        ):
+            if len(set(identifiers)) != len(identifiers):
+                raise ValueError(
+                    f"a notebook revision {label} each source snapshot once; a repeated ID would "
+                    "count one decision twice (LKRES §3)."
+                )
+        both = set(self.selected_snapshot_ids) & set(self.excluded_snapshot_ids)
+        if both:
+            raise ValueError(
+                "a notebook revision cannot select and exclude the same source snapshot; LKRES §6 "
+                "requires an explicitly deselected source to stay excluded."
+            )
+        pack_ids = [entry.pack_id for entry in self.active_packs]
+        if len(set(pack_ids)) != len(pack_ids):
+            raise ValueError(
+                "a notebook revision activates each pack once; two versions of one pack would make "
+                "the active selection ambiguous (LKRES §3)."
             )
         return self

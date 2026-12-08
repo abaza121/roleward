@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Which prompt, model and run produced one evaluation (IDD §5.3; Engine Spec §3.1).\n\nIDD §5.3 requires the evaluation record to store \"model and prompt versions, run ID\", because\nIDD §6.4 forbids silently changing old grades when the provider changes. It records provenance\nonly: no key, endpoint or prompt text, so a stored evaluation is safe to read and cannot\nredirect a later call.\n\nAttributes:\n    prompt_version: Version of the assessor prompt, for example `assessor/v1`.\n    model: Provider model identifier recorded for provenance.\n    run_id: `run:<uuid7>` operation run the evaluation belongs to.",
+  "properties": {
+    "model": {
+      "minLength": 1,
+      "title": "Model",
+      "type": "string"
+    },
+    "prompt_version": {
+      "minLength": 1,
+      "title": "Prompt Version",
+      "type": "string"
+    },
+    "run_id": {
+      "pattern": "^run:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "prompt_version",
+    "model",
+    "run_id"
+  ],
+  "title": "EvaluatorProvenance",
+  "type": "object"
+}

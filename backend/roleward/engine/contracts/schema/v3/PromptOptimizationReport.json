@@ -1,0 +1,159 @@
+{
+  "$defs": {
+    "BudgetState": {
+      "additionalProperties": false,
+      "description": "The live spend ledger's cap, spend and remaining balance (plan §7.3; LIVE.02).\n\nPlan §7.3 makes the budget check happen \"before the call and the spend record after it\", and\n`ROLEWARD_LIVE_BUDGET_USD` defaults to 10 while this milestone's owner decision sets the cap\nat $30. The three figures are integers in micro-USD and the model keeps them consistent, so no\ncaller has to trust an arithmetic convention: `remaining` is always `cap - spent`.\n\nAttributes:\n    cap_micro_usd: Hard ceiling for the run or account, in micro-USD.\n    spent_micro_usd: Total recorded spend, in micro-USD.\n    remaining_micro_usd: `cap - spent`, in micro-USD; zero is a spend budget that is used up.",
+      "properties": {
+        "cap_micro_usd": {
+          "minimum": 0,
+          "title": "Cap Micro Usd",
+          "type": "integer"
+        },
+        "remaining_micro_usd": {
+          "minimum": 0,
+          "title": "Remaining Micro Usd",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "spent_micro_usd": {
+          "minimum": 0,
+          "title": "Spent Micro Usd",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "cap_micro_usd",
+        "spent_micro_usd",
+        "remaining_micro_usd"
+      ],
+      "title": "BudgetState",
+      "type": "object"
+    },
+    "PromptVariant": {
+      "additionalProperties": false,
+      "description": "One labelled prompt version under live evaluation (plan §7.4; LIVE.04).\n\nPlan §7.4 evaluates \"A bounded labelled set of planner/lesson/tutor/assessor cases with\ndeterministic scorers, a variant manifest and a cost report\", and a promoted version must either\ngain exact-key scripted responses for the offline suite or be recorded as live-only with the\nreason. A variant therefore names its prompt version and a short label a report can print.\n\nAttributes:\n    version: Task prompt version, for example `assessor/v1` (plan §7.4).\n    label: Short human label for the variant, unique inside one report.\n    description: What the variant changes, one paragraph.",
+      "properties": {
+        "description": {
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "label": {
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "version": {
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "label",
+        "description"
+      ],
+      "title": "PromptVariant",
+      "type": "object"
+    },
+    "PromptVariantResult": {
+      "additionalProperties": false,
+      "description": "One variant's scored outcome and cost in a live optimisation run (plan §7.4).\n\nScores are integer case counts, not a percentage or a model-generated quality number: plan §7.4\nuses \"deterministic scorers\" over a labelled set, and IDD §5.1 rejects invented confidence\npercentages, so a report compares counts of cases and their cost.\n\nAttributes:\n    variant: The variant that was scored.\n    cases: Number of labelled cases the run executed, at least one.\n    passed: Cases whose deterministic scorer passed.\n    spend_micro_usd: Integer micro-USD this variant consumed.",
+      "properties": {
+        "cases": {
+          "minimum": 1,
+          "title": "Cases",
+          "type": "integer"
+        },
+        "passed": {
+          "minimum": 0,
+          "title": "Passed",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "spend_micro_usd": {
+          "minimum": 0,
+          "title": "Spend Micro Usd",
+          "type": "integer"
+        },
+        "variant": {
+          "$ref": "#/$defs/PromptVariant"
+        }
+      },
+      "required": [
+        "variant",
+        "cases",
+        "passed",
+        "spend_micro_usd"
+      ],
+      "title": "PromptVariantResult",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One prompt-optimisation run's comparison, promotion decision and cost (plan §7.4).\n\nPlan §7.4 makes the decision explicit — a promoted prompt is recorded with the reason, or the\nrun stays live-only with one — and plan §7.3 requires every live path to stay inside the single\n$30 ledger. The report therefore carries the budget it spent against and the per-variant costs,\nand the model refuses a report whose per-variant costs exceed the ledger's total spend.\n\nAttributes:\n    baseline: The variant the run compared against.\n    candidates: The variants the run evaluated, at least one, each labelled once.\n    promoted: The variant the run promoted, or `None` when nothing was promoted.\n    decision: Why the run promoted nothing or promoted one candidate, one paragraph (plan §7.4).\n    budget: Ledger state at the end of the run (plan §7.3).",
+  "properties": {
+    "baseline": {
+      "$ref": "#/$defs/PromptVariantResult"
+    },
+    "budget": {
+      "$ref": "#/$defs/BudgetState"
+    },
+    "candidates": {
+      "items": {
+        "$ref": "#/$defs/PromptVariantResult"
+      },
+      "minItems": 1,
+      "title": "Candidates",
+      "type": "array"
+    },
+    "decision": {
+      "minLength": 1,
+      "title": "Decision",
+      "type": "string"
+    },
+    "promoted": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PromptVariant"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "baseline",
+    "candidates",
+    "decision",
+    "budget"
+  ],
+  "title": "PromptOptimizationReport",
+  "type": "object"
+}

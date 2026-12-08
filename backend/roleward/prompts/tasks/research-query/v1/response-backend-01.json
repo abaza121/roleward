@@ -1,0 +1,36 @@
+{
+  "objective_id": "objective:api-idempotency",
+  "facets": [
+    "client-supplied request key",
+    "stored outcome replayed for a duplicate request",
+    "request-key retention window",
+    "atomic coordination between instances"
+  ],
+  "queries": [
+    {
+      "facet": "atomic coordination between instances",
+      "query_text": "database unique constraint idempotency key concurrent requests",
+      "rationale": "The selected note excludes the coordination question, so the query targets database-level agreement between instances instead of another general description of idempotency.",
+      "domain": "backend",
+      "source_type": "vendor documentation",
+      "priority": 1
+    },
+    {
+      "facet": "request-key retention window",
+      "query_text": "idempotency key retention window retry backoff",
+      "rationale": "The pack reports a contradiction between the current retention rule and the withdrawn 24 hour rule, so the query looks for a stated retention practice rather than an opinion.",
+      "domain": "backend",
+      "source_type": "engineering reference",
+      "priority": 2
+    },
+    {
+      "facet": "stored outcome replayed for a duplicate request",
+      "query_text": "replay stored response duplicate request transaction",
+      "rationale": "The replay rule is the one facet the frozen note covers, so a single confirming query checks that the permitted passage is not an outlier.",
+      "domain": "backend",
+      "source_type": "vendor documentation",
+      "priority": 3
+    }
+  ],
+  "rationale": "The frozen pack is limited on cross-instance coordination and conflicting on retention, so the plan spends its queries on those two facets first and keeps one confirming query for the covered replay rule."
+}

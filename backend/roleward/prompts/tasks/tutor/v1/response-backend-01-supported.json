@@ -1,0 +1,11 @@
+{
+  "answer_text": "An idempotent write stores the client's request key with the outcome the handler produced, and the record and the effect are written in one transaction, so a stored outcome cannot describe a write that never happened.\n\nA duplicate request that arrives with a key that already has a stored outcome is answered from that record: the service replays the stored status code and body and does not run the handler again.\n\nWhat the selected note does not settle is coordination between instances. It places the question of which instance runs the handler for one key at the same moment in the storage layer, so I can state the replay rule but not the primitive that makes two instances agree.",
+  "claim_citations": [
+    {
+      "span_id": "span:01a24276-7600-71e9-a083-f932b7e2d623",
+      "claim_start": 327,
+      "claim_end": 413,
+      "display_locator": "Section 3, Recording the outcome"
+    }
+  ]
+}

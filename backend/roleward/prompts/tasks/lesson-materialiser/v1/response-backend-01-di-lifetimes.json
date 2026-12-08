@@ -1,0 +1,18 @@
+{
+  "activity_id": {
+    "$pin": "activity_id"
+  },
+  "version": 1,
+  "pack": {
+    "pack_id": {
+      "$pin": "pack_id"
+    },
+    "version": 1
+  },
+  "objective_id": "objective:di-lifetimes",
+  "objective_version": 1,
+  "rubric_version": "1",
+  "body": "# Service lifetimes for two registrations\n\nThis lesson is delivered in limited mode. The pack pinned here is the frozen scenario's operations\nnote, which covers request keys and duplicate writes; no permitted passage of this pack covers\ndependency-injection lifetimes, so the lesson states no sourced claim about them and cites nothing.\nYour answer is reviewed for its reasoning, not against a quoted passage.\n\n## What to decide\n\nChoose a lifetime for a cache that is expensive to rebuild, and one for a unit of work that must be\nvisible for exactly one request. Then state what each lifetime shares between requests and what it\ndoes not.\n\n## What the exercise asks for\n\nName each registration, the lifetime you choose, the state that lifetime gives the instance, and the\nfailure a longer-lived service creates when it takes a shorter-lived dependency as a constructor\nargument.\n",
+  "exercise": "Exercise: choose a lifetime for two registrations.\n\nRegistration A is a cache that is expensive to rebuild and safe to share. Registration B is a unit of work that must be visible for exactly one request.\n\nFor each registration state the lifetime, what is shared between requests and why. Then describe what goes wrong when a singleton takes B as a constructor argument, and what a scoped service may safely take from a singleton.\n\nVisible rubric (rubric:di-lifetimes-registration version 1):\n1. One lifetime per registration, with what is shared between requests stated.\n2. What breaks when a longer-lived service takes a shorter-lived dependency.\n3. The claim is scoped to the framework's container rather than to dependency injection in general.\n\nNo passage is cited for this lesson: the pack this lesson pins does not cover the objective, and the lesson says so rather than quoting a source it does not have.",
+  "citations": []
+}

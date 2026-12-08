@@ -79,6 +79,7 @@ from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, Table, func, select
+from starlette.requests import Request
 
 from roleward.adapters.persistence.sqlite.analysis_runs import (
     AnalysisRunPhase,
@@ -115,6 +116,7 @@ from roleward.api.analysis import (
     GapFindingDocument,
     GapRecommendationDocument,
     SpanDocument,
+    TaskPinnedGateway,
     fixture_gateway,
 )
 from roleward.api.app import create_app
@@ -154,6 +156,7 @@ from roleward.engine.contracts.sources import (
     SourceVisibility,
 )
 from roleward.engine.ports.model_gateway import (
+    MAX_EXTRACTION_OUTPUT_TOKENS,
     Capabilities,
     GenerationLimits,
     ModelGateway,
@@ -222,7 +225,10 @@ START: Final[datetime] = datetime(2026, 12, 6, 9, 0, tzinfo=UTC)
 
 #: Session timestamps; the fixture session is live for the whole test.
 SEEDED_AT: Final[datetime] = START - timedelta(hours=1)
-SEEDED_EXPIRY: Final[datetime] = START + timedelta(hours=11)
+#: The fixture proves analysis behaviour, not session expiry, so its session must outlive any clock
+#: the suite is run under: a finite pin rots the day the wall clock passes it. 9999-12-31 is the
+#: latest instant this type can name, so no run instant can expire it.
+SEEDED_EXPIRY: Final[datetime] = datetime(9999, 12, 31, tzinfo=UTC)
 
 #: The frozen scenario this module reads its synthetic texts from.
 SCENARIO: Final[str] = "backend-01"
@@ -414,6 +420,7 @@ class _RecordingGateway:
     Attributes:
         calls: Task slug of every generation, in call order.
         thread_ids: Thread identifier every generation ran on, in call order.
+        ceilings: Completion ceiling every generation asked for, in call order.
         refusals: The failure to raise instead of generating, or `None`.
         block: Whether the next generation waits for `release` before answering.
         entered: Event set when a blocked generation has been reached.
@@ -429,6 +436,7 @@ class _RecordingGateway:
         self._inner = inner
         self.calls: list[str] = []
         self.thread_ids: list[int] = []
+        self.ceilings: list[int] = []
         self.refusals: RolewardError | None = None
         self.block = False
         self.entered = threading.Event()
@@ -466,6 +474,7 @@ class _RecordingGateway:
         """
         self.calls.append(task)
         self.thread_ids.append(threading.get_ident())
+        self.ceilings.append(limits.max_output_tokens)
         if self.block:
             self.entered.set()
             if not self.release.wait(timeout=GATEWAY_BLOCK_SECONDS):
@@ -2583,6 +2592,23 @@ def test_a_candidate_analysis_is_started_and_marks_its_result_available(
     assert harness.gateway.calls == ["analyse-candidate"]
 
 
+def test_a_live_deployment_spends_the_engine_ceiling_on_the_analyst(harness: _Harness) -> None:
+    """A live analysis asks for the Engine Spec ceiling, not the 1,000-token fixture budget.
+
+    The reasoning model bills its reasoning channel against the same completion budget, so the
+    fixture ceiling returns `length` with no visible content. The published live gateway is what
+    switches the budget, so this test sets the same state a live application sets and starts one
+    job analysis through the mounted route.
+    """
+    harness.app.state.analysis_live_gateway = harness.gateway
+
+    started = _start(harness, _job_start(), key=JOB_KEY)
+
+    assert started.status_code == 201
+    assert harness.gateway.calls == ["analyse-job"]
+    assert harness.gateway.ceilings == [MAX_EXTRACTION_OUTPUT_TOKENS]
+
+
 # --------------------------------------------------------------------------------------------
 # Mounted boundary
 # --------------------------------------------------------------------------------------------
@@ -2658,3 +2684,29 @@ def test_a_malformed_run_identifier_is_refused_without_a_scope_read(harness: _Ha
     assert _failure_code(response) == ErrorCode.INVALID_DOCUMENT.value
     assert malformed not in json.dumps(_json(response))
     assert _counts(harness.engine) == before
+
+
+def test_a_published_live_gateway_is_what_the_analysis_routes_resolve(harness: _Harness) -> None:
+    """The analyses reach the provider in a live deployment instead of the scripted double.
+
+    The routes take their gateway from `app.state`, which `create_app` fills only in live mode;
+    this test publishes one on the harness application and asks the dependency directly, so the
+    wiring is proved without a provider call.
+    """
+    published: _RecordingGateway = harness.gateway
+    harness.app.state.analysis_live_gateway = published
+    request = Request({"type": "http", "app": harness.app})
+
+    resolved = analysis.analysis_gateway(request, harness.engine)
+
+    assert resolved is published
+
+
+def test_a_fixture_deployment_keeps_the_task_pinned_scripted_gateway(harness: _Harness) -> None:
+    """With no live gateway published, the analysis dependency keeps its fixture composition."""
+    harness.app.state.analysis_live_gateway = None
+    request = Request({"type": "http", "app": harness.app})
+
+    resolved = analysis.analysis_gateway(request, harness.engine)
+
+    assert isinstance(resolved, TaskPinnedGateway)

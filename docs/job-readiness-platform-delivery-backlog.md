@@ -35,8 +35,14 @@ Companions: [[job-readiness-platform-mvp-prd|PRD]] · [[job-readiness-platform-i
 | Complete standalone E0 engine | **502** | **603** |
 | Additional P0 web and release work | 390 | 468 |
 | Complete P0 private beta | **892** | **1071** |
+| M5 goal-first addition (owner-directed 2026-12-06) | **170** | **204** |
+| Beta plus M5 | **1062** | **1275** |
 
 Rounded component reserves may differ from aggregate reserve by one hour. Sensitivity: engine 402–703 h; beta 714–1249 h before reserve. Not two overlapping ranges to add.
+
+The M5 row is additive and does not revise the original 892 h baseline: it is new owner scope
+(PRD US-24–US-29) estimated at current agent-assisted delivery, before the beta remainder recorded
+in `docs/backlog-status.md`. It is shown separately so the original estimate stays comparable.
 
 | Weekly productive engineering hours | E0 weeks (buffered) | Full beta weeks (buffered) |
 |---:|---:|---:|
@@ -211,3 +217,44 @@ At 15h/week, buffered alpha takes approximately 15–20 weeks; at 30h/week, 8–
 Track actual hours per ID (including human review and AI-generated-code rework), remaining hours, blocking dependencies, pass/fail acceptance checks and research spend. Reforecast every two weeks. Spend the contingency only against identified risks; keep a log. Use the PRD release gates for product launch, Engine Spec for E0 invariants and LKRES for grounded teaching. A/B comparisons should be paired with the same source corpus and model; retain baseline if incremental value is small.
 
 Highest uncertainty: safe web ingestion and content reuse rights; source coverage and citation-support precision; rubric calibration and gold label review; deployed tenant/deletion behavior; provider cost and latency. The 20% reserve is not a guarantee against those risks. Reviewer availability and external approvals can extend elapsed time independently of developer hours. No actual implementation or live performance has been measured.
+
+## 10. M5 — goal-first onboarding and skill path (owner-directed 2026-12-06)
+
+Scope: PRD US-24–US-29, ADR-014, ADR-015 and ADR-016. M5 adds a goal object (role/project/new
+stack), an owner-scoped self-reported skill profile, a graph-derived editable gap, a deterministic
+learning path, a step progress check with change preview, a five-step onboarding rail and a public
+landing page. It does not replace the timed plan, the evidence policy or the readiness report.
+
+| ID | Priority | Deliverable | Depends on | Hours |
+|---|---|---|---|---:|
+| I6-01 | P0/M5 | Goal and owner-scoped `SkillProfileVersion` contracts, storage, operations and deletion coverage | ADR-014/015 | 16 |
+| I6-02 | P0/M5 | Goal target derivation, editable add/remove revisions and the graph gap | I6-01, L6-01 | 16 |
+| I6-03 | P0/M5 | Deterministic path and the path-change preview/approval | I6-02 | 20 |
+| I6-04 | P0/M5 | Path progress projection, next step and the separate step/skill read | I6-03 | 12 |
+| L6-01 | P0/M5 | Reviewed prerequisite/specialisation edges and role, project and stack goal templates over the three seeded domains | L0-01, L1-02 | 24 |
+| S7-01 | P0/M5 | Public landing page, `/app` route split and shell/navigation changes | ADR-016 reference | 12 |
+| S7-02 | P0/M5 | Five-step onboarding rail with profile commit, device-local step state and accessible step navigation | I6-01 | 20 |
+| S7-03 | P0/M5 | Skill profile and goal-gap editor: add/remove targets, basis labels, self-report labels | I6-02, S7-02 | 18 |
+| S7-04 | P0/M5 | Learning path and progress page: ordered steps, state, next step, change preview | I6-03, I6-04 | 20 |
+| S7-05 | P0/M5 | Path-change approval and preserved-history view | S7-04 | 12 |
+| **Total** | | | | **170** |
+
+With the standard 20% reserve the addition is **204 h**. It is additional to the beta remainder
+(L5-01, deployment, retention, privacy closure and deployed QA), so the two together are roughly
+315 h base; that is why M5 should carry **two owner gates**: a goal-layer gate after I6/L6/S7 and a
+beta-readiness gate after the evidence and deployment work.
+
+**Notebook experience (owner-directed 2026-12-06).** The owner added a chat-first notebook layout,
+a small private notes API and a one-click `Start learning` starter plan: five cards, about 6.2 agent
+hours (W5.12–W5.14, I5.14, L5.06). This is a layout pass; visual styling is a separate phase. The
+human estimate is not re-baselined here; the cards carry the agent estimates and the plan carries
+the evidence.
+
+**Ordering.** L6-01 (content review) starts first because the gap and path are only truthful once the
+edges and templates exist; I6-01 can proceed in parallel. S7-01 is independent of the engine and
+can land first. No path or gap screen ships as authoritative while L6-01 is unmerged; it shows the
+explicit `not_covered` state instead.
+
+**Out of scope for M5.** Multiple concurrent goals, cross-device onboarding resume (a server-side
+`JourneyDraft`), automatic plan generation from the rail, graph-database adoption, E1/E2 experiments
+and real personal data.

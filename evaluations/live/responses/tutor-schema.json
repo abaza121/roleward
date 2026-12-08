@@ -1,0 +1,4 @@
+{
+  "answer_text": "The selected notes do not answer that question. They state that the pack records the durability quorum as unresolved: no permitted passage says how many replicas must acknowledge a write before the storage layer reports it durable, so any number I gave you would be invented rather than sourced. What the notes do cover is the fencing token a lease holder proves its lease with and the monotonic clock it measures that lease with, and I can work through either of those with you.",
+  "claim_citations": []
+}

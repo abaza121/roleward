@@ -137,6 +137,14 @@ REST routes below are suggested transport mappings, not new authoritative operat
 | `POST /api/v1/journeys/{id}/inputs` | Job text/URL, CV PDF or profile text upload |
 | `POST /api/v1/journeys/{id}/analysis` | Start requirements and candidate analysis |
 | `PUT /api/v1/journeys/{id}/gap-review` | Correct/approve gap records with versions |
+| `PUT /api/v1/skill-profile` | Save the owner-scoped, versioned skill profile (M5) |
+| `POST /api/v1/journeys/{id}/goal` | Set the goal type, title and target outcome (M5) |
+| `GET /api/v1/journeys/{id}/goal-gap` | Read the graph-derived goal gap (M5) |
+| `PUT /api/v1/journeys/{id}/goal-targets` | Add or remove target skills with versions (M5) |
+| `GET /api/v1/journeys/{id}/path` | Read the versioned learning path (M5) |
+| `GET /api/v1/journeys/{id}/progress` | Read step progress and the next step (M5) |
+| `POST /api/v1/journeys/{id}/path/preview-change` | Preview a goal/profile/availability change (M5) |
+| `POST /api/v1/journeys/{id}/path/apply-change` | Approve and apply the previewed change (M5) |
 | `POST /api/v1/journeys/{id}/plans` | Start curriculum generation |
 | `POST /api/v1/journeys/{id}/plans/{version}/approve` | Approve validated plan |
 | `POST /api/v1/journeys/{id}/activities/{activity_id}/prepare` | Prepare/reuse lesson source pack |
@@ -147,6 +155,9 @@ REST routes below are suggested transport mappings, not new authoritative operat
 | `GET /api/v1/operations/{id}` | Poll persisted operation status |
 | `GET /api/v1/operations/{id}/events` | SSE stream for operation progress/turn text |
 | `POST /api/v1/sessions/{id}/attempts` | Submit answer and request assessment |
+| `GET /api/v1/journeys/{id}/notes` | Read the journey's private notebook notes |
+| `POST /api/v1/journeys/{id}/notes` | Create one private, versioned notebook note |
+| `PUT /api/v1/journeys/{id}/notes/{note_id}` | Update one note with its expected version |
 | `GET /api/v1/journeys/{id}/readiness` | Evidence-linked progress/readiness |
 | `GET /api/v1/journeys/{id}/export` | UTF-8 Obsidian output |
 | `DELETE /api/v1/journeys/{id}` | Scoped deletion workflow |
@@ -157,16 +168,27 @@ All identifiers checked against actor scope, even session-only routes. Slow oper
 
 ```mermaid
 flowchart LR
-  A[My journeys] --> B[New journey]
-  B --> C[Gap review]
-  C --> D[Plan approval]
+  P[Public landing page] --> A[Sign in or register]
+  A --> R[Onboarding rail]
+  R --> B[Goal and skill profile]
+  B --> C[Goal gap]
+  C --> H[Learning path]
+  H --> D[Plan approval]
   D --> E[Learning notebook]
   E --> F[Assessment and feedback]
-  F --> G[Readiness report]
-  G --> E
+  F --> S[Progress check]
+  S -->|next step| E
+  S -->|goal, profile or time changed| C
 ```
 
-Desktop notebook: left navigation for weeks/objectives, centre chat/lesson/exercise, right source inspector and evidence panel. On smaller screens use accessible tabs/drawers; the chat stays primary. Sources show actual title, version, selected state, authority and limited-mode warning. Citation interactions open the exact passage and source locator, not just the homepage. Progress distinguishes completion from demonstrated skill; no invented readiness percentage. Preserve user's draft, scroll position and selected source state appropriately. Provide explicit retry/error UI, visible model/research state and clear hint vs solution controls.
+`/` is the public landing page (ADR-016). The signed-in workspace lives behind `/app`; the
+onboarding rail is a five-step flow with no Save control, the profile commits at step 3 and the
+journey at step 5 (ADR-015). Goal, gap, path and progress are first-class pages for every goal type;
+a role goal with an advert also carries the requirements and readiness pages. The gap editor adds,
+removes and reviews target skills without inventing canonical knowledge. The path page shows ordered
+steps with kind, prerequisite, state and next step, and a change preview before anything applies.
+
+Desktop notebook: a chat-first three-column workspace — the shell navigation, the tutor chat as the main column with a collapsible lesson card, and a Sources/Your notes rail. Source upload, research/selection and the source inspector open as drawers; the composer is docked. Lesson inline reference markers and the lesson citation list are hidden; the validated sources stay one click away in the rail and inspector, and the tutor's claim citations remain. The visual styling pass is separate. On smaller screens the rail becomes a drawer and the chat stays primary. Sources show actual title, version, selected state, authority and limited-mode warning. Citation interactions open the exact passage and source locator, not just the homepage. Progress distinguishes completion from demonstrated skill; no invented readiness percentage. Preserve user's draft, scroll position and selected source state appropriately. Provide explicit retry/error UI, visible model/research state and clear hint vs solution controls.
 
 Markdown: support GFM tables, lists, fenced code, links and checkboxes with react-markdown + remark-gfm. Use safe renderers and disable raw HTML by default; sanitise any allowed extensions and validate URLs. Syntax highlight code without evaluating it. Render Mermaid only from validated fenced blocks in strict/sandboxed mode, with size/time limits and a text fallback; no arbitrary scripts. Consider KaTeX only if maths lessons need it. Never treat user/LLM text as trusted HTML; enforce safe links, CSP, keyboard navigation and screen-reader announcements that do not spam each token. Use server-authoritative progress; do not derive mastery by parsing chatbot text.
 
@@ -177,6 +199,7 @@ Use LKRES source snapshots, selected source packs, coverage tests and citation v
 ## 9. Testing and rollout
 
 - I0: package structure, schema manifests, SQLite migrations/scope/transaction tests, scripted gateway, minimal FastAPI route, React shell and CI. No real candidate data.
+- M5 goal layer: a role, a project and a new-stack fixture each produce a gap and a path from the reviewed graph; self-report never becomes evidence; the rail completes by keyboard and at 375 px; the landing page has axe 0 and no anonymous tracking. The path is rebuilt from pinned versions and a change preview is declined and accepted in tests.
 - Alpha: one synthetic Unity/C# to backend journey through web UI; approval, time budget, selected sources, cited chat, assessment and evidence persistence. Developer harness optional. Fail safely on invalid outputs, insufficient sources, provider outages and restarts. One bounded live search/model smoke test once credentials are supplied.
 - E0: complete existing T and LK invariant suites and three-domain evaluation. Implement original acceptance criteria, rights/deletion and export; compare live and fixture runs.
 - Private beta: authenticated multi-user boundary, secure storage, accessibility, operational recovery, budgets and privacy disclosures. Review SQLite concurrency/hosting before accepting load. Do not confuse a synthetic demo with beta readiness.
@@ -185,4 +208,4 @@ Use pytest for unit/integration/invariant tests, frontend unit/component tests (
 
 ## 10. Decisions still open
 
-Exact model/base URL, API budget, search/extraction provider, production authentication/hosting, production database, file storage deployment, package versions, design tokens and whether optional helpers improve quality. The selected stack is not an assertion of provider compatibility or benchmark performance. Preserve v0.2.1 estimates until actual velocity is measured. See [[job-readiness-platform-delivery-backlog|Delivery Backlog]].
+Exact model/base URL, API budget, search/extraction provider, production authentication/hosting, production database, file storage deployment, package versions, design tokens and whether optional helpers improve quality. M5 adds: the landing page visual/content reference and brand assets (ADR-016), the reviewed goal templates and prerequisite edges that ship (ADR-014), and whether the skill profile is reusable across archived goals (ADR-015). The selected stack is not an assertion of provider compatibility or benchmark performance. Preserve v0.2.1 estimates until actual velocity is measured. See [[job-readiness-platform-delivery-backlog|Delivery Backlog]].

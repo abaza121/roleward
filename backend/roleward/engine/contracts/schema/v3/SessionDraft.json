@@ -1,0 +1,44 @@
+{
+  "$defs": {
+    "TurnRole": {
+      "description": "Who produced one session turn (Engine Spec §4.2 `tutor_turn`; PRD US-11).\n\nEngine Spec §4.2 names the two sides of a turn: the user's \"turn\" is an input and the Tutor's\nis the cited answer. No third role is invented, because the system prompt is assembled per turn\nrather than stored as dialogue (IDD §7.3 \"The dynamic master prompt is assembled per turn\").\n\nAttributes:\n    LEARNER: The learner's message; it can never carry a citation or a retrieval manifest.\n    TUTOR: The tutor's validated answer, which records the manifest it was grounded on.",
+      "enum": [
+        "learner",
+        "tutor"
+      ],
+      "title": "TurnRole",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "An unfinished draft a session keeps across a reload or a dropped stream (S4-01; LKRES §8).\n\nLKRES §8 requires a source addition to \"preserve a saved draft\", and Engine Spec §4.4 says\nincomplete streamed tutor text must \"save it as interrupted if retained\" rather than be\ncommitted. The draft therefore records who wrote it and whether a stream was cut short, so a\nprovisional tutor answer is never mistaken for a validated one.\n\nAttributes:\n    role: Whether the draft is the learner's unsent message or provisional tutor text.\n    text: The draft exactly as it was saved.\n    interrupted: True when a tutor stream ended before its answer was validated (Engine Spec\n        §4.4). A learner draft is never interrupted, because nothing was streaming.",
+  "properties": {
+    "interrupted": {
+      "default": false,
+      "title": "Interrupted",
+      "type": "boolean"
+    },
+    "role": {
+      "$ref": "#/$defs/TurnRole"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "text": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "title": "Text",
+      "type": "string"
+    }
+  },
+  "required": [
+    "role",
+    "text"
+  ],
+  "title": "SessionDraft",
+  "type": "object"
+}

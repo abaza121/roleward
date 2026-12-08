@@ -1,0 +1,222 @@
+/*
+ * Styles for the private source upload flow and its regions.
+ *
+ * Every colour, radius and font comes from the shell's design tokens, so the flow inherits the
+ * application's palette instead of redefining one. No state is carried by colour alone: each badge
+ * and status line also holds its published token and a sentence. Focus is visible on every
+ * control, the layout is one column that narrows on small screens, and nothing here animates, so
+ * no reduced-motion branch is needed.
+ */
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--roleward-space-block);
+  max-width: 48rem;
+}
+
+.title {
+  margin-block: 0 0.5rem;
+  font-size: 1.25rem;
+}
+
+.lede {
+  margin-block: 0;
+  max-width: 40rem;
+  line-height: 1.6;
+  color: var(--roleward-text-muted);
+}
+
+.region {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface);
+}
+
+.regionTitle {
+  margin-block: 0;
+  font-size: 1rem;
+}
+
+.subtitle {
+  margin-block: 0;
+  font-size: 0.9375rem;
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.hint {
+  margin-block: 0;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  color: var(--roleward-text-muted);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.facts {
+  display: grid;
+  gap: 0.25rem 1rem;
+  margin-block: 0;
+}
+
+@media (min-width: 34rem) {
+  .facts {
+    grid-template-columns: minmax(11rem, max-content) 1fr;
+    align-items: baseline;
+  }
+}
+
+.fact {
+  display: contents;
+}
+
+.factTerm {
+  font-weight: 600;
+}
+
+.factValue {
+  margin-block: 0;
+  overflow-wrap: anywhere;
+}
+
+.badge {
+  display: inline-block;
+  padding: 0.125rem 0.5rem;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--roleward-text);
+  background-color: var(--roleward-surface-muted);
+}
+
+.badge[data-state="journey_private"],
+.badge[data-state="text"] {
+  font-weight: 600;
+}
+
+.badge[data-state="pdf"],
+.badge[data-state="url"] {
+  border-style: dashed;
+}
+
+.mono {
+  font-family: var(--roleward-font-mono);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.statusLine {
+  margin-block: 0;
+  line-height: 1.6;
+}
+
+.notice {
+  margin-block: 0;
+  line-height: 1.6;
+}
+
+.notice[role="status"] {
+  font-weight: 600;
+}
+
+.fieldset {
+  margin-block: 0;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+}
+
+.legend {
+  padding-inline: 0.25rem;
+  font-weight: 600;
+}
+
+.control {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  margin-block-start: 0.25rem;
+}
+
+.control input:focus-visible,
+.button:focus-visible,
+.input:focus-visible,
+.textarea:focus-visible {
+  outline: 2px solid var(--roleward-focus);
+  outline-offset: 2px;
+}
+
+.button {
+  align-self: start;
+  padding: 0.375rem 0.75rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  font: inherit;
+  background-color: var(--roleward-surface);
+  color: var(--roleward-text);
+  cursor: pointer;
+}
+
+.button:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
+.button:hover:not(:disabled) {
+  background-color: var(--roleward-surface-muted);
+}
+
+.button[aria-disabled="true"] {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
+.input,
+.textarea {
+  width: 100%;
+  padding: 0.5rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  font: inherit;
+  color: var(--roleward-text);
+  background-color: var(--roleward-surface);
+}
+
+.textarea {
+  min-height: 4.5rem;
+}
+
+.preview {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.stale {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  border: 2px dashed var(--roleward-border);
+  border-radius: var(--roleward-radius);
+}

@@ -1,17 +1,43 @@
 import { useQuery } from "@tanstack/react-query";
-import { useCallback, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import type { JSX, MouseEvent } from "react";
-import { NavLink, Outlet, useNavigate } from "react-router";
+import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { getMeta } from "../api/client";
 import { useSession } from "../features/auth/sessionContext";
 import sessionStyles from "../features/auth/ShellSession.module.css";
 import styles from "./Layout.module.css";
+import { PrimaryNavigation } from "./PrimaryNavigation";
 
 /** Text a badge shows while the metadata read is still in flight. */
 const CHECKING = "checking";
 
 /** Text a badge shows when the metadata read failed; it never implies a value the build did not report. */
 const UNKNOWN = "unknown";
+
+/** One signed-in destination the navigation lists. */
+type NavDestination = {
+  /** Address the entry opens. */
+  readonly to: string;
+  /** Label of the entry, which is the top-level heading the destination's page states. */
+  readonly label: string;
+};
+
+/**
+ * Destinations the navigation offers a signed-in learner, in the order it lists them.
+ *
+ * The label is the page's own `h1` so a reader who follows an entry is named the same thing by the
+ * page they reach. The journey form comes first, because every other destination reports on the
+ * journey it saves.
+ */
+const JOURNEY_DESTINATIONS: readonly NavDestination[] = [
+  { to: "/journey", label: "Journey" },
+  { to: "/journey/plan", label: "Plan" },
+  { to: "/journey/notebook", label: "Notebook and tutor" },
+  { to: "/journey/assessment", label: "Assess your work" },
+  { to: "/journey/progress", label: "Progress" },
+  { to: "/journey/readiness", label: "Readiness" },
+  { to: "/journey/export", label: "Export" },
+];
 
 /**
  * The shell around every route: skip link, banner, navigation, metadata badges, session controls
@@ -28,10 +54,22 @@ const UNKNOWN = "unknown";
  * not publish one.
  *
  * The session controls are rendered from the in-memory session view. Anonymous visitors see one
- * "Sign in" entry; a signed-in learner sees the journey and a sign-out control. A failed session
- * read is shown as a retryable alert in the banner instead of being treated as a sign-out, so a
- * network failure cannot look like a lost account, and the email is the only identity text the
- * shell renders.
+ * "Sign in" entry; a signed-in learner sees every journey destination and a sign-out control. A
+ * failed session read is shown as a retryable alert in the banner instead of being treated as a
+ * sign-out, so a network failure cannot look like a lost account, and the email is the only identity
+ * text the shell renders.
+ *
+ * A navigation that keeps the shell mounted changes the address inside the same document, so the
+ * browser leaves focus where the previous page's control was. When the path changes, focus is
+ * therefore moved to the new page's own top-level heading — made focusable for that purpose — and
+ * to the main landmark if the page has no heading. The first render moves nothing: nothing changed
+ * position yet, and taking focus at load would skip past the skip link the shell invites. No
+ * transition is animated, so the move holds under `prefers-reduced-motion` as it is.
+ *
+ * The destinations themselves are rendered by `PrimaryNavigation`, which keeps this landmark and its
+ * list on a wide viewport and replaces the long column with one opener and a panel on a narrow one.
+ * The entries are handed to it as its children, so the shell still decides what a session offers and
+ * only the shape the rail takes depends on the viewport.
  * @returns The layout element with the active route inside its main landmark.
  */
 export function Layout(): JSX.Element {
@@ -39,6 +77,34 @@ export function Layout(): JSX.Element {
   const metadata = useQuery({ queryKey: ["meta"], queryFn: getMeta });
   const { status, session, failureCode, signOut, retrySessionCheck } = useSession();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
+  const focusedPath = useRef<string | null>(null);
+
+  /**
+   * Moves focus to the new page's heading when the address changes within the shell.
+   *
+   * The heading is a `h1` the page owns, so it is made focusable here rather than in every page; a
+   * page that renders no heading still receives focus, on the main landmark, so a keyboard user is
+   * never left at the previous page's control.
+   */
+  useEffect(() => {
+    // The first render records the address without moving focus; only a change moves it.
+    if (focusedPath.current === null) {
+      focusedPath.current = pathname;
+      return;
+    }
+    if (focusedPath.current === pathname) {
+      return;
+    }
+    focusedPath.current = pathname;
+    const heading = mainRef.current?.querySelector("h1") ?? null;
+    if (heading === null) {
+      mainRef.current?.focus();
+      return;
+    }
+    heading.setAttribute("tabindex", "-1");
+    heading.focus();
+  }, [pathname]);
 
   /**
    * Moves focus to the main landmark when the skip link is activated.
@@ -109,46 +175,46 @@ export function Layout(): JSX.Element {
         ) : null}
       </header>
       <div className={styles.body}>
-        <nav className={styles.nav} aria-label="Main">
-          <ul className={styles.navList}>
+        <PrimaryNavigation>
+          <li>
+            <NavLink className={styles.navLink} to="/" end>
+              Start
+            </NavLink>
+          </li>
+          <li>
+            <NavLink className={styles.navLink} to="/contracts">
+              Contracts preview
+            </NavLink>
+          </li>
+          <li>
+            <NavLink className={styles.navLink} to="/settings/data">
+              Data and privacy
+            </NavLink>
+          </li>
+          {authenticated
+            ? JOURNEY_DESTINATIONS.map((destination) => (
+                <li key={destination.to}>
+                  <NavLink className={styles.navLink} to={destination.to}>
+                    {destination.label}
+                  </NavLink>
+                </li>
+              ))
+            : null}
+          {status === "anonymous" ? (
             <li>
-              <NavLink className={styles.navLink} to="/" end>
-                Start
+              <NavLink className={styles.navLink} to="/signin">
+                Sign in
               </NavLink>
             </li>
+          ) : null}
+          {authenticated ? (
             <li>
-              <NavLink className={styles.navLink} to="/contracts">
-                Contracts preview
-              </NavLink>
+              <button className={sessionStyles.navButton} onClick={handleSignOut} type="button">
+                Sign out
+              </button>
             </li>
-            <li>
-              <NavLink className={styles.navLink} to="/settings/data">
-                Data and privacy
-              </NavLink>
-            </li>
-            {authenticated ? (
-              <li>
-                <NavLink className={styles.navLink} to="/journey">
-                  Journey
-                </NavLink>
-              </li>
-            ) : null}
-            {status === "anonymous" ? (
-              <li>
-                <NavLink className={styles.navLink} to="/signin">
-                  Sign in
-                </NavLink>
-              </li>
-            ) : null}
-            {authenticated ? (
-              <li>
-                <button className={sessionStyles.navButton} onClick={handleSignOut} type="button">
-                  Sign out
-                </button>
-              </li>
-            ) : null}
-          </ul>
-        </nav>
+          ) : null}
+        </PrimaryNavigation>
         <main id="main-content" className={styles.main} ref={mainRef} tabIndex={-1}>
           <Outlet />
         </main>

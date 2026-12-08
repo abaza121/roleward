@@ -95,7 +95,7 @@ jobs:
           retention-days: 7
 
   frontend:
-    name: frontend (npm ci, typecheck, lint, vitest, build)
+    name: frontend (npm ci, typecheck, lint, vitest, build, playwright)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -183,6 +183,27 @@ jobs:
 
           printf 'Scanned %s file(s) under dist: no credential shape, no configuration term.\n' \
             "$(find dist -type f | wc -l)"
+
+      # The I2–I4 journey starts the real fixture-mode API instead of stubbing routes
+      # (`tests/e2e/fixtures/api-server.ts`), so this job needs the Python toolchain the backend job
+      # installs: `uv run alembic upgrade head` builds the temporary schema and
+      # `uv run python -m roleward.api` answers `/healthz`. Without it all ten browser tests fail on
+      # the missing executable. The interpreter, the cache and the lockfile mirror the backend job,
+      # so the two jobs cannot resolve different dependency sets. It is set up before the browser
+      # install so a toolchain failure never spends a browser download first.
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.14"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      # `--frozen` fails here too when pyproject.toml and uv.lock disagree, and running from the
+      # backend project is what makes `uv` find that lockfile rather than the frontend directory
+      # this job otherwise uses.
+      - name: Install backend dependencies
+        working-directory: backend
+        run: uv sync --frozen
 
       # Browsers are not part of `npm ci`, and only Chromium is needed: the suite runs one project.
       # Caching the browser bundle keeps the download off every run; `--with-deps` still resolves the

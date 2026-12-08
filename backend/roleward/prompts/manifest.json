@@ -1,6 +1,6 @@
 {
   "manifest_version": 1,
-  "description": "Authoritative index of the versioned prompt assets and scripted model responses. Entries are sorted by (task, prompt_version, output_schema, call_index); call index 0 is the first attempt and index 1 is the single permitted validation repair, so no caller may read index 2. A response without a usage object recorded no usage, which the gateway reports as unknown with a null cost rather than as zero cost. Costs are decimal strings so the recorded amount is exact. The analyst entries bind prompt version v1 to the synthetic backend-01 fixture scenario: analyse-job answers JobAnalystProposal from tasks/analyse-job/v1/response-backend-01.json and analyse-candidate answers CandidateAnalystProposal from tasks/analyse-candidate/v1/response-backend-01.json, both at call index 0. Neither recorded analyst response carries a policy field, so the analysis policy is the one their prompt metadata and the analyst task pin, analysis-policy-v1, and their usage stays unknown because none was recorded. Prompt version v2 is the current binding for both analyst tasks: analyse-job answers JobAnalystProposal from tasks/analyse-job/v2/response-backend-01.json and analyse-candidate answers CandidateAnalystProposal from tasks/analyse-candidate/v2/response-backend-01.json, each at call index 0, and each proposes a canonical skill identifier with a rationale for every requirement, claim and transfer endpoint. The v1 entries and their response files stay registered and readable as the earlier analyst contract, which carried no canonical mapping; a reader can resolve either version, and only the version the analyst gateway pins is called. A changed prompt, output schema or analysis policy is a new version directory and a new manifest entry, never an in-place edit. The scripted adapter restarts call indexing at 0 on a fresh generate call, so a semantic repair cannot be exercised through this manifest; that known limitation leaves the I1.08 stub-gateway evidence as the repair proof, and no fabricated call index 1 is registered for either analyst task. analyse-gaps v1 is the Gap Analyst: it answers GapAnalystProposal at call index 0 from tasks/analyse-gaps/v1/response-backend-01.json, the truthful classification of the frozen job's four requirements against the frozen CV's claims and the netcode transfer, and its recorded usage is unknown because none was recorded. Its call index 1 is the tripwire the single permitted repair reads: tasks/analyse-gaps/v1/response-backend-01-false.json claims a documented basis with no claim behind it, so a repaired attempt that reaches it is refused for good and ends with a failed run and no analysis. Index 2 is never read.",
+  "description": "Authoritative index of the versioned prompt assets and scripted model responses. Entries are sorted by (task, prompt_version, output_schema, call_index); call index 0 is the first attempt and index 1 is the single permitted validation repair, so no caller may read index 2. A response without a usage object recorded no usage, which the gateway reports as unknown with a null cost rather than as zero cost. Costs are decimal strings so the recorded amount is exact. The analyst entries bind prompt version v1 to the synthetic backend-01 fixture scenario: analyse-job answers JobAnalystProposal from tasks/analyse-job/v1/response-backend-01.json and analyse-candidate answers CandidateAnalystProposal from tasks/analyse-candidate/v1/response-backend-01.json, both at call index 0. Neither recorded analyst response carries a policy field, so the analysis policy is the one their prompt metadata and the analyst task pin, analysis-policy-v1, and their usage stays unknown because none was recorded. Prompt version v2 is the current binding for both analyst tasks: analyse-job answers JobAnalystProposal from tasks/analyse-job/v2/response-backend-01.json and analyse-candidate answers CandidateAnalystProposal from tasks/analyse-candidate/v2/response-backend-01.json, each at call index 0, and each proposes a canonical skill identifier with a rationale for every requirement, claim and transfer endpoint. The v1 entries and their response files stay registered and readable as the earlier analyst contract, which carried no canonical mapping; a reader can resolve either version, and only the version the analyst gateway pins is called. A changed prompt, output schema or analysis policy is a new version directory and a new manifest entry, never an in-place edit. The scripted adapter restarts call indexing at 0 on a fresh generate call, so a semantic repair cannot be exercised through this manifest; that known limitation leaves the I1.08 stub-gateway evidence as the repair proof, and no fabricated call index 1 is registered for either analyst task. analyse-gaps v1 is the Gap Analyst: it answers GapAnalystProposal at call index 0 from tasks/analyse-gaps/v1/response-backend-01.json, the truthful classification of the frozen job's four requirements against the frozen CV's claims and the netcode transfer, and its recorded usage is unknown because none was recorded. Its call index 1 is the tripwire the single permitted repair reads: tasks/analyse-gaps/v1/response-backend-01-false.json claims a documented basis with no claim behind it, so a repaired attempt that reaches it is refused for good and ends with a failed run and no analysis. Index 2 is never read. The I2–I4 scripted assets are registered beside those entries and change none of them: planner answers PlanProposal at call index 0 from tasks/planner/v1/response-backend-01.json, lesson-materialiser answers Lesson and LessonDiLifetimes at call index 0 from tasks/lesson-materialiser/v1/response-backend-01-idempotency.json and tasks/lesson-materialiser/v1/response-backend-01-di-lifetimes.json, tutor answers TutorProposal, TutorSourceLimitedProposal, TutorContradictoryProposal and TutorInjectionProposal at call index 0 from the four tasks/tutor/v1/response-backend-01-*.json files, assessor answers AssessorProposal, AssessorAssistedProposal, AssessorRetryProposal, AssessorFabricatedExcerptProposal and AssessorWrongRubricProposal at call index 0 from the five tasks/assessor/v1/response-backend-01-*.json files, citation-support answers CitationSupportProposal, CitationSupportUnsupportedProposal and CitationSupportContradictoryProposal at call index 0 from the three tasks/citation-support/v1/response-backend-01-*.json files, and research-query answers ResearchQueryProposal at call index 0 from tasks/research-query/v1/response-backend-01.json. A task with more than one recorded response is selected by its output schema name, because one prompt version holds one response per exact key; every I2–I4 response recorded no usage, so its usage is unknown rather than zero. The two lesson-materialiser responses also declare repin placeholders where an engine-minted value belongs: {\"$pin\": \"activity_id\"} and {\"$pin\": \"pack_id\"} are resolved from the request context this adapter was given, in fixture mode only, and the engine still compares the resolved values exactly (ADR-005 amendment). The idempotency lesson's citation also names a permitted passage, whose snapshot and span the passage index mints per run, so it states {\"$pin\": \"snapshot_id\", \"$of\": {\"locator\": ...}} and {\"$pin\": \"span_id\", \"$of\": {\"locator\": ...}} and the adapter reads those fields from the one passage the request renders at the reviewed i2-i4 IDM-02 note's own chunk window; the display locator is that note's chunk address and the prompt asset, body, exercise, objective, rubric reference and citation offsets are unchanged. The dependency-injection lesson cites nothing, so it pins only the two identifiers. The three assessor judgements are selected by the attempt they judge, not by a task name: the committed AssessorProposal, AssessorAssistedProposal and AssessorRetryProposal entries stay exactly as registered, and the fixture adapter maps the request to the case its attempt ordinal selects (attempt_number 1, 2 and 3), because the mounted assessment surface always asks for AssessorProposal. The ordinal is a fact the engine states above the submitted answer, so no answer text can choose a judgement, and a request whose ordinal is unregistered raises MissingFixtureError rather than borrowing another attempt's response. The entries, their keys and their order are unchanged.",
   "entries": [
     {
       "task": "analyse-candidate",
@@ -43,6 +43,62 @@
       "output_schema": "JobAnalystProposal",
       "call_index": 0,
       "response_file": "tasks/analyse-job/v2/response-backend-01.json"
+    },
+    {
+      "task": "assessor",
+      "prompt_version": "v1",
+      "output_schema": "AssessorAssistedProposal",
+      "call_index": 0,
+      "response_file": "tasks/assessor/v1/response-backend-01-assisted.json"
+    },
+    {
+      "task": "assessor",
+      "prompt_version": "v1",
+      "output_schema": "AssessorFabricatedExcerptProposal",
+      "call_index": 0,
+      "response_file": "tasks/assessor/v1/response-backend-01-fabricated-excerpt.json"
+    },
+    {
+      "task": "assessor",
+      "prompt_version": "v1",
+      "output_schema": "AssessorProposal",
+      "call_index": 0,
+      "response_file": "tasks/assessor/v1/response-backend-01-initial-failed.json"
+    },
+    {
+      "task": "assessor",
+      "prompt_version": "v1",
+      "output_schema": "AssessorRetryProposal",
+      "call_index": 0,
+      "response_file": "tasks/assessor/v1/response-backend-01-independent-retry.json"
+    },
+    {
+      "task": "assessor",
+      "prompt_version": "v1",
+      "output_schema": "AssessorWrongRubricProposal",
+      "call_index": 0,
+      "response_file": "tasks/assessor/v1/response-backend-01-wrong-rubric.json"
+    },
+    {
+      "task": "citation-support",
+      "prompt_version": "v1",
+      "output_schema": "CitationSupportContradictoryProposal",
+      "call_index": 0,
+      "response_file": "tasks/citation-support/v1/response-backend-01-contradictory.json"
+    },
+    {
+      "task": "citation-support",
+      "prompt_version": "v1",
+      "output_schema": "CitationSupportProposal",
+      "call_index": 0,
+      "response_file": "tasks/citation-support/v1/response-backend-01-supported.json"
+    },
+    {
+      "task": "citation-support",
+      "prompt_version": "v1",
+      "output_schema": "CitationSupportUnsupportedProposal",
+      "call_index": 0,
+      "response_file": "tasks/citation-support/v1/response-backend-01-unsupported.json"
     },
     {
       "task": "contract-probe",
@@ -138,6 +194,62 @@
       "output_schema": "UsageAbsentProbe",
       "call_index": 0,
       "response_file": "tasks/contract-probe/v1/response-usage-absent.json"
+    },
+    {
+      "task": "lesson-materialiser",
+      "prompt_version": "v1",
+      "output_schema": "Lesson",
+      "call_index": 0,
+      "response_file": "tasks/lesson-materialiser/v1/response-backend-01-idempotency.json"
+    },
+    {
+      "task": "lesson-materialiser",
+      "prompt_version": "v1",
+      "output_schema": "LessonDiLifetimes",
+      "call_index": 0,
+      "response_file": "tasks/lesson-materialiser/v1/response-backend-01-di-lifetimes.json"
+    },
+    {
+      "task": "planner",
+      "prompt_version": "v1",
+      "output_schema": "PlanProposal",
+      "call_index": 0,
+      "response_file": "tasks/planner/v1/response-backend-01.json"
+    },
+    {
+      "task": "research-query",
+      "prompt_version": "v1",
+      "output_schema": "ResearchQueryProposal",
+      "call_index": 0,
+      "response_file": "tasks/research-query/v1/response-backend-01.json"
+    },
+    {
+      "task": "tutor",
+      "prompt_version": "v1",
+      "output_schema": "TutorContradictoryProposal",
+      "call_index": 0,
+      "response_file": "tasks/tutor/v1/response-backend-01-contradictory.json"
+    },
+    {
+      "task": "tutor",
+      "prompt_version": "v1",
+      "output_schema": "TutorInjectionProposal",
+      "call_index": 0,
+      "response_file": "tasks/tutor/v1/response-backend-01-injection.json"
+    },
+    {
+      "task": "tutor",
+      "prompt_version": "v1",
+      "output_schema": "TutorProposal",
+      "call_index": 0,
+      "response_file": "tasks/tutor/v1/response-backend-01-supported.json"
+    },
+    {
+      "task": "tutor",
+      "prompt_version": "v1",
+      "output_schema": "TutorSourceLimitedProposal",
+      "call_index": 0,
+      "response_file": "tasks/tutor/v1/response-backend-01-source-limited.json"
     }
   ]
 }

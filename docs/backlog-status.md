@@ -1,18 +1,55 @@
-# Backlog status — I0, S1 and I1
+# Backlog status — I0, S1, I1, the active I2–I4 plan and the M5 goal layer
+
+> **Active plan: I2–I4 on `milestone-i2-i4`.** I1 is closed at CP10. The active plan and task
+> list are [tasks/plan.md](../tasks/plan.md) and [tasks/todo.md](../tasks/todo.md); the I1 sections
+> below are historical. The I2–I4 ledger is complete for waves 0–4 and part-done for wave 5; the
+> current handoff is [tasks/handoff-i2-i4.md](../tasks/handoff-i2-i4.md).
+
+## M5 scope addition (owner-directed, 2026-12-06)
+
+The owner added the goal-first layer to M5 and directed that the specifications be amended for it:
+
+1. **Skill profile** — store skills, closed self-reported levels, experience and a goal (a role, a
+   project or a new stack).
+2. **Goal gap** — the skills missing for the goal, derived from the reviewed skill graph, with
+   learner add/remove revisions.
+3. **Learning path** — the ordered route to the missing skills.
+4. **Progress check** — when a step is done, what comes next and what a path change does.
+5. **Onboarding rail** — guided steps instead of one save-the-form screen.
+6. **Landing page** — a public entry page; the owner's visual/content reference was not supplied in
+   the request, so the design is blocked on it.
+
+Recorded in [ADR-014](decisions/ADR-014-goal-first-profile-gap-and-path.md),
+[ADR-015](decisions/ADR-015-onboarding-rail-and-skill-profile.md) and
+[ADR-016](decisions/ADR-016-public-landing-page.md) (all `proposed`). PRD US-24–US-29, IDD §3.2/§5.4,
+Engine Spec I6-01–I6-04/L6-01, LKRES LK-15/L6-01, Technical Design §6–§7 and Delivery Backlog §10
+now carry the scope. **Blocker:** the reviewed seed has 45 skills and **no relation edges or goal
+templates**, so the gap and path are `not_covered` until L6-01's reviewed content lands. The plan is
+[`tasks/plan-i5.md`](../tasks/plan-i5.md) with [`tasks/todo-i5.md`](../tasks/todo-i5.md): the branch
+and cards are **I5**, while the spec amendment calls the same scope **M5**. P1 (P.04–P.07) is being
+delivered ahead of I5 by owner direction; I5 reuses its plan-revision diff and targeted diagnostic
+rather than growing a second mechanism. The plan records the
+owner's conditional seed acceptance, the content-first landing fallback and the owner-gated deployment
+items. The historical `M1`–`M7` rows in the evidence log are repair-card labels, not milestone
+numbers.
 
 Plan: [tasks/plan.md](../tasks/plan.md) · Task list: [tasks/todo.md](../tasks/todo.md) · Decisions:
-[docs/decisions/index.md](decisions/index.md) · Last evidence: **CP9 and CP10 passed 2026-12-05** — the owner is the seed reviewer and accepted the corrected seed; wave 4 is closed and wave 5 is authorised under the revised four-lane schedule.
+[docs/decisions/index.md](decisions/index.md) · Last evidence: the **CP13 regression receipt** at
+[`docs/evidence/i2/cp13/regression-receipt.md`](evidence/i2/cp13/regression-receipt.md), run from a clean
+shell at `be824dc` (backend 3043 passed, Vitest 507, Playwright 36); the CP13 owner gate awaits the
+offline pack (G.06) and the live report.
 
 This file is the single accounting source for milestone **I0** (tasks A–G, reported under backlog IDs
-I0-01…03, L0-01 and S1-01), the following **S1 completion** (tasks H1–H5, backlog S1-02…05) and
-**I1** (cards I1.nn, accounting IDs I1-01…05 and S2-01…05). It records status, the commit that carries
-the evidence, and the command that produced it. A task is `done` only after its acceptance passes in
-the integration worktree (`milestone-I0` for I0/S1, `milestone-I1` for I1), not merely when a worker
-reports success.
+I0-01…03, L0-01 and S1-01), the following **S1 completion** (tasks H1–H5, backlog S1-02…05), **I1**
+(cards I1.nn, accounting IDs I1-01…05 and S2-01…05) and the combined **I2–I4** milestone (cards X.nn,
+I2.nn, I3.nn, I4.nn, SEARCH.nn, LIVE.nn, W.nn, G.nn and the F-… repairs). It records status, the
+commit that carries the evidence, and the command that produced it. A task is `done` only after its
+acceptance passes in the integration worktree (`milestone-I0` for I0/S1, `milestone-I1` for I1,
+`milestone-i2-i4` for I2–I4), not merely when a worker reports success.
 
 Actual hours are wall-clock agent time between dispatch and the worker's commit, not
-human-equivalent effort; the plan's estimates in
-[§12](../tasks/plan.md) are the human baseline and are kept unchanged for comparison.
+human-equivalent effort; the plan's effort sections in
+[§2 and §8](../tasks/plan.md) are the human baseline and are kept unchanged for comparison.
 
 ## I0 tasks (A–G)
 
@@ -76,7 +113,7 @@ human-equivalent effort; the plan's estimates in
 |---|---|---|---|
 | 1 | Secure empty journey survives login/logout/restart | Real-process script: register → empty list → create → read → stop the server and start a new process over the same SQLite file → same cookie resumes the journey → logout → old cookie 401 → sign-in → access restored. Live Chromium run against the Vite proxy repeated register → create → autosave v2 → reload/resume → sign-out → sign-in/resume with no console error and no unexpected 4xx/5xx | **pass** |
 | 2 | Two-user denial proven | In the same real-process run: B's list is empty, A's list has one, and B's GET and PATCH of A's id are byte-identical to the unknown-id 404 (`NOT_FOUND`) on both methods. The API and invariant suites add 36 journey API and 9 journey-scope tests | **pass** |
-| 3 | Privacy inventory signed | `docs/privacy/sign-off-checklist.md` records **D-1 answered 2026-12-05**: journey content 90 days, telemetry 30 days, backups 14 days confirmed as approved policy, with [ADR-007](../decisions/ADR-007-data-inventory-and-retention.md) now `accepted`. **D-2 answered 2026-12-05** (provider terms reviewed; no provider is contacted by this build). D-3 provider-retention assumption, D-4/D-5 deletion/export (controls do not exist yet), D-6 telemetry review and D-7 log/account retention remain **open** | **partial** — retention policy signed; the remaining decisions and the no-real-data rule keep criterion 3 from passing in full |
+| 3 | Privacy inventory signed | `docs/privacy/sign-off-checklist.md` records **D-1 answered 2026-12-05**: journey content 90 days, telemetry 30 days, backups 14 days confirmed as approved policy, with [ADR-007](decisions/ADR-007-data-inventory-and-retention.md) now `accepted`. **D-2 answered 2026-12-05** (provider terms reviewed; no provider is contacted by this build). D-3 provider-retention assumption, D-4/D-5 deletion/export (controls do not exist yet), D-6 telemetry review and D-7 log/account retention remain **open** | **partial** — retention policy signed; the remaining decisions and the no-real-data rule keep criterion 3 from passing in full |
 | 4 | Telemetry allowlist proven | 9 focused security tests; the real walkthrough wrote 24 records with exactly the per-event key sets; a raw scan of every sink byte found no synthetic email, password, key, CSRF token, title or journey id; off mode writes no file or directory | **pass** |
 | 5 | Security walkthrough reviewed | The scripted backend and live browser evidence above, the screenshot at `.orca/receipts/cp6-ui.png`, and the full authenticated/scoped test suite. The owner reviewed the evidence and chose to defer the remaining privacy decisions (D-3…D-7) rather than close them now | **deferred by owner 2026-12-05** — the walkthrough is reviewed; the formal checklist sign-off stays open with the deferred rows |
 
@@ -255,6 +292,188 @@ after this note runs at `max`. The setting is recorded in `.orca/state.json` und
 
 **Defect found by the golden card, 2026-12-05.** The golden journey could not analyse a job it had just ingested: the `analyse-job/v2` proposal required `snapshot_id` in every span, so the scripted response named one literal `source:<uuid7>` and the span audit refused any other capture. That contradicts ADR-008's rule that the model neither receives nor emits an identifier, and the candidate analyst already quoted offsets only. **I1.43** makes the job proposal match: offsets and exact text only, with the task naming the pinned snapshot, and the fixture verifies against two different snapshot identifiers. The golden card was stopped with no commit and restarts on the fixed fixture.
 
+## I2–I4 — combined milestone
+
+Entry gate CP11 passed 2026-12-05 (owner) on the [CP11 record](evidence/i2/cp11/README.md). The
+milestone branch is `milestone-i2-i4` and the reconciliation below was written at `e67b769`; the last
+full offline gate is the [CP13 regression receipt](evidence/i2/cp13/regression-receipt.md), run from a
+clean shell at `be824dc`, and no command below was run by this reconciliation.
+
+**Waves.** Wave 0 complete (Internal 0 passed, `42a30f5`). Wave 1 complete in substance: every card is
+merged, but the wave never closed as its own gate because I3.06 and I4.01 merged after wave 2 had
+started, and no receipt names the wave-1 gate. Wave 2 complete (closed at `fcbcecb`; the mount and
+client proof is `33595ca`). Wave 3 complete (closed at `9b01ee8`; the axe and keyboard half ran in
+G.03). Wave 4 complete through G.04 and its receipt; G.06, the offline CP13 pack, is the one wave-4
+artefact still to assemble. Wave 5 is part-done: LIVE.03–LIVE.06 merged with the five-dollar optimization cycle and the
+65,536-token ceiling measured, and the wave-5 checkpoint and CP13 are not reached. P1 has not started.
+
+**How to read the Evidence column.** `todo` means the count is the acceptance recorded in
+[tasks/todo.md](../tasks/todo.md) for that card at merge; `receipt row N` means the command and count
+are the numbered row of the CP13 receipt; a named evidence file is a committed artefact. Where a card
+recorded no count of its own, the cell says so and names the receipt row whose suite contains its test
+module. The commit is the card commit and the merge is the merge commit on the milestone first parent;
+a gate or record commit has no merge and is marked `—`.
+
+### Wave 0 — preflight and foundations
+
+| Card | Status | Commit | Merge | Evidence |
+|---|---|---|---|---|
+| CP11 entry gate | done | `b79a4eb` | — | [CP11 record](evidence/i2/cp11/README.md): baseline 1739 backend passed / 1 platform skip, 243 Vitest, four lanes clean at `6305ba9` |
+| X.01 | done | `3f2a5b0` | — | `git status --short` clean; every I1 card has a commit and the CP10 record exists; the F-15/F-16 table fragments are removed (todo) |
+| X.02 | done | `5b66e8c` | — | [CP11 record](evidence/i2/cp11/README.md): lane table and backup refs; every lane clean with an empty `git diff --stat milestone-i2-i4` |
+| X.03 | done | `8140227` | `432c917` | receipt row 8 → `export-schemas --check` clean; the Internal 0 record lists 50 additive `schema/v3` documents with v1/v2 byte-identical |
+| X.04 | done | `2d12cf3` | `9e269ed` | todo: 37 persistence tests; receipt row 7 → `check-migrations` clean over 5 revisions |
+| X.05 | done | `d612739` | `a4cfd00` | todo: 88 focused tests; receipt row 8 → schema export clean |
+| X.06 | done | `d06509a` | `279ab01` | todo: 42 focused tests; receipt row 10 → `check-fixtures` clean over 3 scenarios |
+| X.07 | done | `5a023cf` + `848f29d` | `4cff9f7` | todo: 43 focused tests; receipt row 10 → 3 scenarios |
+| X.08 | done | `36ec4d8` | — | ADR-009…013 and the decision-index entry committed; the card's `git diff --check` acceptance is the receipt's Tree state row `Whitespace clean` (exit `0`) |
+| X.09 | done | `7dc508a` | `4fd594d` | todo: 23 focused tests; no write transaction spans a model call |
+| LIVE.01 | done | `133de2f` | `594e1af` | todo: 24 mocked cases; the opt-in live probe ran and its findings are in the Internal 0 record |
+| LIVE.02 | done | `c10e9cf` | `b55d4fc` | todo: 57 focused tests; opening balance 433 micro-USD recorded |
+| Internal 0 gate | passed | `42a30f5` | — | [Internal 0 record](evidence/i2/internal-0/README.md): 2728 passed / 1 platform skip / 1 live deselected, format 262 files, mypy 132 files |
+
+### Wave 1 — backend verticals
+
+| Card | Status | Commit | Merge | Evidence |
+|---|---|---|---|---|
+| I2.01 | done | `65cd0eb` | `78918d7` | todo: 34 tests |
+| I2.02 | done | `909d7af` | `bb715a5` | todo: 39 tests |
+| I2.03 | done | `e50b371` | `b2187ac` | todo: 96 planning tests |
+| I2.04 | done | `7e80e8c` | `24840a3` | todo: 31 tests |
+| I2.05 | done | `d49bc24` | `996527d` | todo: 22 tests |
+| I3.01 | done | `d8ffd05` | `b28e970` | todo: 10 focused tests |
+| I3.02 | done | `c4c93e5` | `bb55c57` | todo: 13 focused tests |
+| I3.03 | done | `5508939` | `251219e` | todo: 14 new tests |
+| I3.04 | done | `6ff4a23` | `8a35c70` | todo: 11 tests (25 with selection) |
+| I3.05 | done | `ac88df8` | `39924fd` | todo: 20 tests |
+| I3.06 | done | `7167444` | `6340179` | no card count recorded; receipt row 5 → 3043 passed (covers `tests/invariants/test_i3_session.py`) |
+| I3.07 | done | `721c6cf` | `9adeb81` | todo: 29 new tests plus 37 pre-existing citation/lesson tests |
+| I3.08 | done | `b31e1ae` | `cf3284c` | todo: 17 acceptance tests plus 73 related I3 tests |
+| I3.10 | done | `e7e495c` | `38931a3` | todo: 15 tests |
+| I3.11 | done | `8645ed2` | `15cc40b` | todo: 11 tests |
+| SEARCH.01 | done | `a67eb2e` | `9caee4c` | todo: 52 offline tests |
+| SEARCH.02 | done | `6b5a39c` | `81db2e7` | todo: 95 focused tests; no live fetch |
+| I4.01 | done | `67fd2be` | `de9933d` | no card count recorded; receipt row 5 → 3043 passed (covers `tests/invariants/test_i4_attempts.py`) |
+| I4.02 | done | `4f1068f` | `87d52a3` | todo: 26 tests; the formatter repair `0653393` follows the merge |
+| I4.03 | done | `1d2bc7d` | `5691349` | todo: 37 tests, one per truth-table row |
+| I4.04 | done | `8e50ee3` | `160da7a` | todo: 14 tests |
+| I4.05 | done | `695cfe8` | `72bb885` | todo: 34 tests |
+
+### Wave 2 — routes, transport and the remaining services
+
+| Card | Status | Commit | Merge | Evidence |
+|---|---|---|---|---|
+| I2.06 | done | `94d47e8` | `18cc1e8` | todo: 44 tests |
+| I3.09 | done | `7dead4e` | `9e53740` | todo: 23 tests |
+| SEARCH.03 | done | `eb730e0` | `a61fcf3` | [search-demo.json](evidence/i2/cp13/search-demo.json): live, outcome `ready`, 2 queries, 18 discovered, 5 fetched, 3 selected, 5 captured, exact citation, 0 refusals; receipt row 5 covers `tests/invariants/test_i3_live_search.py` |
+| SEARCH.04 | done | `5ceeb9d` | `6edab24` | todo: 49 focused tests (100 with the contract suite) |
+| I4.06 | done | `04e5dfd` | `2470e01` | no card count recorded; receipt row 5 → 3043 passed (covers `tests/invariants/test_i4_export.py`) |
+| I4.07 | done | `187c24e` | `ab497f9` | todo: 10 tests |
+| I4.08 | done | `bd896ea` | `9bab7fa` | todo: 30 tests |
+| I4.09 | done | `20479c5` | `63561e8` | todo: 18 tests (11 invariant, 7 API); the route-list assertion is updated in `e7d265f` |
+| X.10a | done | `2cdf0a2` | `8fed423` | todo: 96 focused tests; full backend suite 2851 |
+| X.10b | done | `85198a6` (backend) + `014f132` (client) | `33595ca` (backend) / `5d401ab` (client) | todo: `tests/api` 452, full suite 2857, `export-openapi --check` clean, `gen:api` no diff |
+| X.11 | done | `66387e7` | `fbb5964` | todo: 25 tests |
+| X.11-WIRE | done | `7a157c6` | `24a111b` | todo: 11 budget tests; full backend suite 2879 |
+| Wave 2 close | done | `fcbcecb` | — | the commit records wave 2 complete; the mount/client proof is X.10b and the wire budget proof is X.11-WIRE |
+
+### Wave 3 — web workspace
+
+| Card | Status | Commit | Merge | Evidence |
+|---|---|---|---|---|
+| W.01 | done | `01f01e3` | `5f5a9e9` | todo: 16 tests; typecheck and lint clean |
+| W.01b | done | `5b9a714` | `61e2d11` | todo: 21 plan tests; closes F-WEB-07 |
+| W.02 | done | `1e0dd68` | `24c0924` | todo: 20 tests |
+| W.03 | done | `d2f2cf6` | `3a7f25c` | todo: 15 tests |
+| W.04 | done | `a0faced` + `70c1a4e` | `bcd6fc4` | todo: 35 notebook and upload tests; `70c1a4e` is the F-WEB-06 correction |
+| W.04b | done | `ddb9e23` | `e7196db` | no card count recorded; receipt row 16 → 507 Vitest (notebook page) and row 18 → 36 Playwright (assessment step) |
+| W.05 | done | `762b373` | `775c0ca` | todo: 22 tests |
+| W.06 | done | `c3d2062` | `322c162` | todo: 28 tests |
+| W.07 | done | `48a874f` | `1db41c3` | todo: 20 tests |
+| W.08 | done | `3011ae5` | `a57189a` | todo: 28 tests |
+| W.09 | done | `f3da3af` | `bf19279` | todo: 27 tests |
+| W.10 | done | `8e84eb0` | `094c860` | todo: 55 route tests; full 482-test Vitest suite |
+| W.11 | done | `c237683` | `0b3efe2` | todo: 24 settings tests |
+| W.11b | done | `296a9f1` | `33847e2` | todo: 28 settings tests; the shell data-page assertion fix `13898bf` is a direct milestone commit, after which 16 shell tests and the whole 26-test browser suite passed |
+| X.12 | done | `f0ebc17` | `d16160a` | todo: 143 focused backend tests and 13 isolation tests; OpenAPI, schema and migration checks clean; `gen:api` no diff; typecheck, lint and Pyright 0/0/0. The formatting follow-up `de18ffd` is a direct milestone commit |
+| Wave 3 close | done | `9b01ee8` | — | the commit records the close: typecheck, lint and build clean, 482 Vitest and 26 Playwright at that point; the axe/keyboard half ran in G.03 (receipt row 18) |
+
+### Wave 4 — golden journey, repairs and regression
+
+| Card | Status | Commit | Merge | Evidence |
+|---|---|---|---|---|
+| G.01 | done | `9fa453a` (repaired `97f7068`) | `115f850` (`5e90b92`) | todo: 9 golden tests; `check-fixtures` clean over 3 scenarios; receipt row 6 → 22 passed with G.02 |
+| G.02 | done | `13be8f6` + `1fd280f` + `7360b57` | `466fbf6` | todo: 70 passed (13 isolation + 57 security); receipt row 6 → 22 golden and isolation tests |
+| G.03 | done | `d3f7032` (first pass `7483554`) | `be824dc` (`3ea81e8`) | todo: whole browser suite 36 tests and build green; axe 0 at every impact on all seven routes; keyboard-only pass; receipt row 18 → 36 in 3 files |
+| G.04 | done | `b24cc37` | `e67b769` | [CP13 receipt](evidence/i2/cp13/regression-receipt.md) rows 1–27: backend 3043 passed / 1 platform skip / 1 deselected, invariant pair 22, Vitest 507, Playwright 36, every gate clean, `git diff --check` exit `0` |
+
+#### Repairs and follow-ups
+
+| Card | Status | Commit | Merge | Evidence |
+|---|---|---|---|---|
+| F-GOLDEN-01 | done | `5ba6f4d` | `2a1e36b` | no card count recorded; receipt row 5 → 3043 passed (covers `tests/api/test_i2_plans.py` and `tests/invariants/test_i2_plan_generation.py`) |
+| F-GOLDEN-02 | done | `dfbd3df` | `6721c81` | no card count recorded; receipt row 5 → 3043 passed (covers the pack-lifecycle and notebook API modules) |
+| F-GOLDEN-02-WIRE | done | `6c206e6` | `f3fa002` | no card count recorded; receipt row 5 → 3043 passed (covers the notebook API and composition-binding modules) |
+| F-GOLDEN-03 | done | `ed4f194` | `f07699b` | todo: six tests; ADR-009 amended at `fa5d151` |
+| F-GOLDEN-04 | done | `ecb6967` | `4a9aeec` | no card count recorded; receipt row 5 → 3043 passed (covers the asset suite); ADR-005 amendment at `6c67004` |
+| F-GOLDEN-05 | done | `3a8fdc5` | `5f205c7` | no card count recorded; receipt row 5 → 3043 passed (covers the adapter and assessment API modules) |
+| F-GOLDEN-06 | done | `ae14628` | `33e5af2` | no card count recorded; receipt row 5 → 3043 passed (covers the pack lifecycle and passage index) |
+| F-GOLDEN-07 | done | `478d2ea` | `466fbf6` | receipt rows 5 and 6 → 3043 passed; 22 golden and isolation tests, both suites carrying the module |
+| F-GOLDEN-08 | done | `3860aab` | `b901a2f` | no card count recorded; receipt row 5 → 3043 passed (covers the plan API module) |
+| F-GOLDEN-09 | done | `298ff0b` | `0ee5d09` | no card count recorded; receipt rows 5 and 6 → 3043 passed; 22 passed |
+| F-GOLDEN-10 | done | `97f7068` | `5e90b92` | todo G.01: 9 golden tests; receipt rows 5 and 6 → 3043 passed; 22 passed |
+| F-PYRIGHT-01 | done | `b7e93cd` | `f9a30a3` | receipt row 21 → 0 errors, 0 warnings, 0 informations; receipt row 5 → 3043 passed at the milestone head |
+| F-SEARCH-01 | done | `e19b440` | `497d2db` | todo: `uv run pytest tests/adapters/test_html_extractor.py -q` → 133 tests (95 baseline) |
+| F-WEB-06 | done | `70c1a4e` | `bcd6fc4` | todo W.04: 35 notebook and upload tests; no lesson request before an explicit acceptance |
+| F-WEB-07 | done | `5b9a714` | `61e2d11` | todo W.01b: 21 plan tests; the generate action is added |
+| F-WEB-08 | done | `a71e83b` | `e4fe56b` | no card count recorded; receipt row 18 → 36 Playwright covers the review step; the first browser pass recorded 9 tests (`7483554`) |
+| F-WEB-09a | done | `c935286` | `68c7344` | todo: 76 plan and isolation tests; 494 Vitest |
+| F-WEB-09b | done | `f4d9162` | `946db64` | todo: 36 notebook tests; 505 Vitest |
+| F-WEB-09c | done | `ef07d2d` | `8319b95` | no card count recorded; receipt row 16 → 507 Vitest and row 18 → 36 Playwright |
+| F-WEB-10 | done | `7d63273` | `d316b72` | todo: 125 focused tests and `check-fixtures` clean; closes F-WEB-11 |
+| F-WEB-13 | done | `c3531f6` | `84060a6` | fixed by F-WEB-14a; todo: 72 focused tests and 3043 backend tests |
+| F-WEB-14a | done | `c3531f6` | `84060a6` | todo: 72 focused tests and 3043 backend tests; `export-openapi --check` clean; `gen:api` no further diff |
+| F-WEB-14b | done | `2878231` | `d8cb17f` | todo: 50 tests; 507 Vitest |
+
+### Wave 5 — live provider
+
+| Card | Status | Commit | Merge | Evidence |
+|---|---|---|---|---|
+| LIVE.03 | done | `9cc3dc3` | `d2e4437` | todo: 38 tests; `optimize-prompts --help` states the $5.00 default; no live call |
+| LIVE.04 | done | `e87713f` (+ `7cbc45b`) | `6fcc1dd` | [prompt-optimization report](evidence/i2/cp13/prompt-optimization-report.md): v1 6 of 9 at 19,201 micro-USD, v2 5 of 9 at 20,206; nothing promoted; cumulative 58,681 micro-USD inside the $5 cycle |
+| LIVE.05 | done | `f204c5f` | `9a6ea72` | [live-provider investigation](evidence/i2/cp13/live-provider-investigation.md): 9 live calls, 7,713 micro-USD, 512–16,384 sweep; the large prompt returned empty visible content at every ceiling; 10 probe invariants and 25 mocked adapter tests. The ceiling decision record `f7361a4` is a direct milestone commit |
+| LIVE.06 | done | `4674859` (+ the 65,536 change `e575ba8`) | `32ccd99` | [live-provider investigation](evidence/i2/cp13/live-provider-investigation.md) addendum and [second optimization report](evidence/i2/cp13/prompt-optimization-32768.json): Deploy accepted 32,768; the large prompt answered at 64,000 (`stop`, 1,760 visible characters) and 65,536 (`stop`, 1,651), so the earlier empty answers were budget-bound; the labelled rerun gave v1 8 of 9 at 26,757 micro-USD and v2 6 of 9 at 31,621, nothing promoted; card spend 64,266 micro-USD |
+
+**LIVE.06 is in flight and merged nowhere.** It raises `DOCUMENTED_DEPLOY_MAX_OUTPUT_TOKENS` and
+`MAX_EXTRACTION_OUTPUT_TOKENS` to the owner's 32,768 ceiling, proves the endpoint accepts the request
+and re-runs the labelled set under a 100,000 micro-USD allowance; the [ADR-013](decisions/ADR-013-live-provider-budget-prompt-optimization.md)
+amendment is the only record. The wave-5 checkpoint and CP13 stay unticked in the task list.
+
+### Open findings carried out of I2–I4
+
+These are open at `e67b769` and are restated with their consequences and sources in the
+[current handoff](../tasks/handoff-i2-i4.md). The I1 residuals accepted at CP10 (F-40, F-35, F-36,
+F-39, F-29/F-28, F-18, I1.33R, I1-F, F-10 and F-22) are listed there too; F-34 is closed by
+CLEANUP-I1.
+
+| ID | Finding | Status |
+|---|---|---|
+| F-WEB-01 | The readiness read publishes no requirement wording, per-row assessment method or inferred topics | open; the page renders the published fields and says so |
+| F-WEB-02 | The plan summary publishes no per-week scheduled-minutes member | open; the page renders the document's committed table |
+| F-WEB-03 | The planner's per-query rationale is unpublished | open; only the recorded query text is shown |
+| F-WEB-04 | A stale refusal names neither the record that moved nor an uncovered objective's priority | open |
+| F-WEB-05 | The progress read publishes only the next-action report, not completion, attempts, study time or skill state | open; named in the page's limitation panel |
+| F-WEB-15 | Forcing research on an already-adequate pack bumps the pack version without a research run | recorded limit of the research-again flag |
+| F-WEB-16 | The download is `journey-export-plan-v2.md` while the page copy says `obsidian.md` | open; the copy or the filename must be reconciled at CP13 |
+| F-LIVE-02 | The pinned provider returns empty visible content at the completion ceiling for the largest planner and lesson prompts | closed by LIVE.06: every labelled planner and lesson case answers at 32,768, and the large synthetic prompt answers at the 64,000 and 65,536 ceilings; the remaining risk is cost, not correctness |
+| Brave-key alias | The Brave credential is read from `ROLEWARD_SEARCH_API_KEY` only, never the plan §7.6 `BRAVE_API_KEY` alias | open; the settings change belongs to X.05/the search owner |
+| Export privacy | The manifest is metadata-only and prints no locator, but a journey-private upload a pack linked to an objective can contribute its redacted title and publisher; no visibility check excludes private sources by kind | open dependency |
+| Notebook version row | One `notebooks` row per journey plus an optimistic counter; a prior revision is named by `previous_version` rather than stored | recorded schema limit (I3.03) |
+| Observation minting | Assessment observations are validated but not minted or persisted; only suspected observations and review notes are minted | open (X.10a) |
+| Session-surface protocol | `record_exposure`/`start_turn` carry no session id although the path names one, so several active sessions are refused as ambiguous | open (X.10b) |
+| F-WEB-12 | No route closes a study session and start-or-resume refuses a second active one per journey, so switching a taught activity answers `422 INVALID_DOCUMENT` | recorded residual; with one assessed activity the switch target disappears |
+| F-LIVE-03 | The provider's completion budget is shared with its reasoning channel | closed by LIVE.06: the 64,000 and 65,536 ceilings return `stop` with visible content, so the empties were budget-bound |
+
 ## Evidence log
 
 | Date | Event | Commit | Command / artefact |
@@ -354,8 +573,8 @@ only `src`).
 | F-12 | The session cookie was named `roleward_session` rather than `__Host-roleward_session`. | **Resolved** by T1 (`9c59f8b`, merge `857f665`): the cookie is `__Host-roleward_session` with `Secure`, `Path=/`, no `Domain`, `HttpOnly`, `SameSite=Lax`. Chromium accepts it on `http://localhost` (a secure context); a plain-HTTP deployment elsewhere would drop it, which is the correct failure mode for an origin-bound cookie. |
 | F-13 | `backend/roleward/api/routes/__init__.py` still lists only `health`, `meta` and `dev_fixtures`, and `metadata.OWNERS` still carries the comment "Demo principal anchor"; H1's allowlist excluded both files. | **Resolved** by M4 (`1ca1334`, merge `a5f409a`): the router docstring names all five routers and the table comment reads "Principal anchor". |
 | F-14 | H4's `/settings/data` page rendered the literal `ROLEWARD_DB_PATH`, so the built bundle contained the configuration term `ROLEWARD_` and the integration `tests/security/test_secret_handling.py` bundle test failed after H4 merged. H4's own run did not execute the backend bundle gate. | **Resolved** by M4 (`8c9bd30`, merge `a5f409a`): the copy names a server-side operator setting instead of the variable, and the component test now asserts all four configuration terms are absent. Lesson: any learner-facing copy change needs the backend bundle test as well as the frontend build. |
-| F-15 | Two *concurrent* creates with the same idempotency key and body minted different journey identifiers before either committed, so the loser received `IDEMPOTENCY_CONFLICT` (409) instead of a replay. | **Resolved** by T2 (`0fcee97`, merge `ea5cc7e`): the loser catches the conflict, re-reads the stored receipt once within scope, verifies the request hash and returns the winner's journey and receipt. Different body with the same key is still a conflict; a foreign owner's key stays their own. |orth a decision (key-derived identifier or a pre-commit reservation) before a client retries creates aggressively or a background worker retries them automatically. |
-| F-16 | A replayed journey create or update emitted the same domain telemetry event as the first commit. | **Resolved** by T2 (`0fcee97`, merge `ea5cc7e`): the service result carries a typed `replayed` flag, `emit_domain_event` skips the action event on a replay, and both route call sites pass it. Privacy was never affected — the event carries no content. |y flag on the service result when telemetry is consumed for measurement, before any dashboard or budget uses these counts. |
+| F-15 | Two *concurrent* creates with the same idempotency key and body minted different journey identifiers before either committed, so the loser received `IDEMPOTENCY_CONFLICT` (409) instead of a replay. | **Resolved** by T2 (`0fcee97`, merge `ea5cc7e`): the loser catches the conflict, re-reads the stored receipt once within scope, verifies the request hash and returns the winner's journey and receipt. Different body with the same key is still a conflict; a foreign owner's key stays their own. |
+| F-16 | A replayed journey create or update emitted the same domain telemetry event as the first commit. | **Resolved** by T2 (`0fcee97`, merge `ea5cc7e`): the service result carries a typed `replayed` flag, `emit_domain_event` skips the action event on a replay, and both route call sites pass it. Privacy was never affected — the event carries no content. |
 | F-17 | No runnable API entry point existed: there was no `roleward.api.__main__`, no module-level app and no documented uvicorn command, so CP6's live login/logout/restart walkthrough could not run and the Vite proxy had no server on port 8000. | **Resolved** by M6 (`4bbb039`, merge `f7fd92e`): `python -m roleward.api` builds the app from validated settings, calls uvicorn with access logging disabled (the app owns the redacted access log), and `--check` constructs without binding. README documents migrate-then-run. |
 | F-18 | The journey form applied the no-past-date rule to a resumed journey's own saved `starts_on`/`target_date`. Once the calendar advanced past the saved date, every edit failed client validation before a request, so six `JourneyPage` autosave/error tests failed deterministically from 2026-12-05; the earlier "135/137 unit passed" entries were true only on the day they ran. | **Resolved** by M7 (`627b9da`): validation exempts the exact saved start and target values while still refusing a newly chosen past date; four pure validation regressions added; frontend suite is **141 passed / 12 files**, 16 Playwright with axe 0. |
 | F-19 | After a successful S1-03 create or autosave, in-app navigation could reopen an empty form or a previous version because the owner-scoped journey queries still held the pre-write data. | **Resolved** by updating the list and detail caches after either write. The resume regressions failed before the fix and passed after it. Component and Chromium coverage exercise both navigation paths, and a component test covers edits made during create. |
@@ -380,6 +599,10 @@ file is edited to resolve a conflict.
 | X-03 | applied | I0 defines evidence contracts, enums and a policy-version placeholder; enforcement is `I4-02`; fixtures carry an annotation-only smoke seed and `I1-03` seeds the reviewed skill set. |
 | X-04 | applied | Web-foundation work is delivered in I0 and reported under `S1-01` so the backlog stays the accounting source. |
 | X-05 | applied | Routes use the `/api/v1` prefix; the PRD table is labelled illustrative. |
+## Change log
+
+| Date | Change | Commits | Evidence |
+|---|---|---|---|
 | 2026-12-05 | ADR-008 card sequence recorded (I1.37–I1.40) and the stale docstrings corrected; I1.34's first dispatch cancelled with no commit | `7139893`, `594e63e` (worker `da97d1c`) | `pytest tests/api/test_i1_review.py tests/api/test_i1_inputs.py` 46 passed; ruff check/format clean (168 files); mypy clean (89 files); Pyright 0 errors; `export-openapi --check` and `export-schemas --check` clean |
 | 2026-12-05 | Seed addendum merged; the frozen scenario's C# and distributed-systems surfaces become reachable | `e9faf5f` (merge `c4d0f59`) | 23 seed + 41 resolver + 26 fixture-research tests; full suite **1648 passed / 1 platform skip**; `export-schemas` and `export-openapi` `--check` clean; `check-fixtures` clean; ruff/format clean (168 files); mypy clean (89 files); Pyright 0 errors |
 | 2026-12-05 | Start-up catalog seeding merged; a migrated process serves a reviewed vocabulary without a test seeding it | `f683ec4` (merge `5c2a105`) | 4 focused tests plus `tests/api` and `tests/persistence` 384 passed; full suite **1652 passed / 1 platform skip**; `check-migrations` clean (4 revisions); `export-openapi --check` clean; ruff/format clean (169 files); mypy clean (89 files); Pyright 0 errors |
@@ -396,3 +619,5 @@ file is edited to resolve a conflict.
 | 2026-12-05 | Browser journey merged; the CP9 and CP10 gate records assembled for owner sign-off | `b329a80`, `4f24bdc` (merge `acd7b9a`) | 10 journey / **26 browser** / 243 Vitest; typecheck, lint and build clean; bundle scan 8 after the build; every §3 command re-run in the integration tree (49, 148, 43, 113, 79, 30, 64, clean+7, 22+gates, 10+build+7) |
 | 2026-12-05 | Owner signed CP9 and CP10; I1 is closed for exit with CLEANUP-I1 running | `a654057` | CP9 and CP10 records carry `Decision: passed`, date and accepted conditions; the eleven CP10 residuals and the §7 CP9 decisions are accepted as recorded |
 | 2026-12-05 | Milestone cleanup merged: the surface modules lost their milestone prefix and F-34 closed; the tree is ready for the milestone PR | `def156b`, `4584e9d` (merge `251bd7f`) | full suite **1739 passed / 1 platform skip**; ruff/format clean (178 files); mypy 90; Pyright 0; OpenAPI `334b8dfb…` and generated client `9cc00957…` byte-identical; 243 Vitest, 26 Playwright, build and bundle scan clean |
+| 2026-12-05 | I1 closed and the combined milestone opened: CP11 passed on the owner's signature with a green baseline and four synced lanes | `5b66e8c`, `b79a4eb`, `3f2a5b0` | backend **1739 passed / 1 platform skip**, ruff/format clean (178 files), mypy 90, Pyright 0; migrations 4 revisions, schema/OpenAPI/fixture gates clean, `verify` 3× pass, bundle scan 8; frontend typecheck/lint, **243 Vitest**, `gen:api` no diff, build 665.22 kB / 203.40 kB; four lanes at the integration head with recoverable backup refs |
+| 2026-12-06 | Waves 5–7 closed at the merged head: the live gateway suite and live-smoke ran, the corpus reached the LKRES §10 target, P1 landed, and the gate was re-run after every merge | `f249cbb`, `919c98a`, `419b79a`, `1798263`, `0852108`, `2fa3a44`, `f610980`, `417c83f`, `58c7c44`, `0782f92`, `dd8d24b`, `cb9e8f3` (merge `d13b62a`) | backend **3085 passed / 1 platform skip / 1 deselected**; ruff/format clean (306 files), mypy 152, Pyright 0/0/0; migrations 5, schema/OpenAPI/fixture gates clean, `verify` 3/3; **536 Vitest / 32 files**, **57 Playwright**, build green, `gen:api` no diff; live gateway suite **1 passed**, `live-smoke` complete at 123 micro-USD; corpus **12 packs / 24 questions / 3 domains**, recall@5 **19/19**, support precision **26/78** recorded honestly as below target |

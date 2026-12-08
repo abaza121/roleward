@@ -1,0 +1,149 @@
+{
+  "actual": {
+    "cases": {
+      "adequate": 10,
+      "conflicting": 5,
+      "missing": 5,
+      "version_sensitive": 4
+    },
+    "domains": 3,
+    "packs": 12,
+    "passages": 27,
+    "questions": 24
+  },
+  "corpus_hash": "4482691b9e2740d9b6aa727a1b2add58d30123a1e2c18ecfe7e53250e84f1f76",
+  "coverage_statement": "Grown to the size LKRES \u00a710 proposes: this document carries twelve objective packs, twenty-four labelled questions and twenty-seven passages across three domains, backend engineering, GPU accelerator engineering and game engineering. LKRES \u00a710 proposes at least twelve packs (four per domain), twenty-four questions including eight insufficient, conflicting or version-sensitive cases, and three domains, so the corpus reaches that proposed size. It is still a synthetic hand-written corpus rather than a reviewed gold benchmark, and no retrieval metric has been measured over it.",
+  "created_at": "2026-12-05T09:00:00Z",
+  "files": {
+    "citations.json": {
+      "bytes": 36985,
+      "sha256": "05fd0a48b349a7c89c2805ef6ed2c66faab31d490c324f5349f281f299e9a3e7"
+    },
+    "corpus.json": {
+      "bytes": 41233,
+      "sha256": "8d86d5acf4ca23c87762552a6da36e796a54e9bc4866de970f7e56f035cd2c18"
+    },
+    "manifest.json": {
+      "bytes": 5397,
+      "sha256": "fd175c37c0fe86233b97d615e37d47c9c14583c4a61e80d076cdb36d61766343"
+    },
+    "sources/api-circuit-breaker.md": {
+      "bytes": 854,
+      "sha256": "4e9e02eddb4e41ab23655c374cb9d6ae3efec0f37084cd951797f96bb6ea3e98"
+    },
+    "sources/api-request-deadline.md": {
+      "bytes": 868,
+      "sha256": "e04a158d3b0f4d67238e24df8fc73dde6961c0dfc29de616bf1cd9250b0aa074"
+    },
+    "sources/api-retry-jitter.md": {
+      "bytes": 881,
+      "sha256": "5472e48a6490616bcc480a1f6e96b61ea621b7f74e144cfe6ef4a9411f3941c3"
+    },
+    "sources/cuda-launch-geometry.md": {
+      "bytes": 1150,
+      "sha256": "d47717631ac56e5d7bbdd36b5b19e2dd92f200e38b1d9a3e1b10b17ad0a83825"
+    },
+    "sources/cuda-shared-memory-tile.md": {
+      "bytes": 1149,
+      "sha256": "b6d7f67f52d2730cefd1e715d8f5b92c003c0b6b4b8b821f10af23239cc6886d"
+    },
+    "sources/cuda-toolkit-5-launch.md": {
+      "bytes": 1008,
+      "sha256": "df809e23d5b3a71a411952b4088ccae077cb4a65c11fd52551b6c95fa4374137"
+    },
+    "sources/cuda-toolkit-6-flattened-launch.md": {
+      "bytes": 1039,
+      "sha256": "68ec3cd1e0853e3a17e01f70e0652a18e3c07e2e6c6a589f9b0a67addc412eac"
+    },
+    "sources/di-captive-dependency.md": {
+      "bytes": 922,
+      "sha256": "4b591cbc9f7e9c31986c6dd0cc30a56fe74254c260624d197b967ec7ba57d379"
+    },
+    "sources/di-lifetimes-framework-8.md": {
+      "bytes": 877,
+      "sha256": "6c6b845397b8d3f715fa0f69a3c0d8b55eae494bee06d45829d6b5423fa0a5b3"
+    },
+    "sources/di-lifetimes-framework-9.md": {
+      "bytes": 927,
+      "sha256": "3fb42ed79a92de9a9001d56b74a26acbdc13025091dbf083abee734d4f262b65"
+    },
+    "sources/distributed-clock-skew.md": {
+      "bytes": 825,
+      "sha256": "58e26ddcf62cd156d00f2ad08b6d6443656239cdea42bccc93fdbd75aa8e1f14"
+    },
+    "sources/distributed-delivery-consumer-dedupe.md": {
+      "bytes": 905,
+      "sha256": "b7a7d8704109d3ce944e801e06dbaa3d74a1a4b4a99651bdfea39f82871ca7c9"
+    },
+    "sources/distributed-delivery-producer-dedupe.md": {
+      "bytes": 837,
+      "sha256": "a4c63f656200084d23c26467dbe0f7e0eadba28e5054604307deb5978941eec4"
+    },
+    "sources/distributed-lease-fencing.md": {
+      "bytes": 863,
+      "sha256": "e7954b9c7c7aa932451f3973735b9512a66551d39103dd01ed0e90b60b647164"
+    },
+    "sources/distributed-lease-v1-host-clock.md": {
+      "bytes": 879,
+      "sha256": "e0a3f5032d4c1e626a56fe1ec1b723a384d85508fb555257e1f81068ed5f9dbe"
+    },
+    "sources/game-fixed-step-accumulator.md": {
+      "bytes": 1152,
+      "sha256": "8b62cbeb975363fbbd03552d1e379407152a64880763857c7fa05b033ccd5540"
+    },
+    "sources/game-frame-time-build-7-2.md": {
+      "bytes": 1022,
+      "sha256": "1f5f1a301f8c2cfb06fd689e266abe22d00071aa115a184f3bbadd3ab7a65bfc"
+    },
+    "sources/game-frame-time-build-8-0.md": {
+      "bytes": 1060,
+      "sha256": "d8c8f10699d1daf7f1b6778528460115c52653f8c0107c55ab53d609037bccbd"
+    },
+    "sources/game-input-sampling-engine-3.md": {
+      "bytes": 1009,
+      "sha256": "94faf20f4151a3974708f942eee5de25e69a6078319f627448238e9cf04a9407"
+    },
+    "sources/game-input-sampling-fixed-step.md": {
+      "bytes": 1122,
+      "sha256": "11dc9b77f086361ae12d93391ed7a4d5ccea39dfea98b03667b7e566cde6f288"
+    },
+    "sources/game-object-pool-ownership.md": {
+      "bytes": 1199,
+      "sha256": "a36ad81b6c416039dd814452b3b597923350f15b51adba0c66d39575645a779a"
+    },
+    "sources/gpu-coalesced-tile-reads.md": {
+      "bytes": 1371,
+      "sha256": "47982f39c7fd77a17c147244be9b2d66d238f9ee9814c5377d0e2254e7241810"
+    },
+    "sources/gpu-occupancy-latency-hiding.md": {
+      "bytes": 1087,
+      "sha256": "684193c9a5be61209a3626145d665c68ebb590dd273c6fa7c064b275f11ffd86"
+    },
+    "sources/idempotency-outcome-replay.md": {
+      "bytes": 870,
+      "sha256": "df0abc4799a5b2b59cd0459ab512e324581ae42a59e1e94d115c4cd98c15aaca"
+    },
+    "sources/idempotency-request-key.md": {
+      "bytes": 805,
+      "sha256": "398961fe47a832f8b6bbfdd10c06c483ff9ea5c0bb7e07fc0b0c02f2bb6e0924"
+    },
+    "sources/idempotency-retention-current.md": {
+      "bytes": 834,
+      "sha256": "be4514b31e988d0dc99b59274544eecaa5728e8b4a902f3e42efcc399e244a34"
+    },
+    "sources/idempotency-retention-withdrawn.md": {
+      "bytes": 843,
+      "sha256": "28ea1d151f7de23cfe5aeffc226c213fa5402de35825003ce75be0261cc8015b"
+    }
+  },
+  "format": "roleward.objective-corpus-manifest",
+  "lkres_target": {
+    "domains": 3,
+    "packs": 12,
+    "questions": 24
+  },
+  "passage_set_hash": "769e075bd3f96a2569649b6a058832e081961411c23fbcccf859b7c1d2acf689",
+  "scenario": "i2-i4",
+  "synthetic": true,
+  "version": 1
+}

@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Pointer from a session to its last completed turn (plan §7.2; LKRES §3).\n\nPlan §7.2 keeps tutor turns in the append-only `events` journal and stores only the pointer on\nthe session, so a session never duplicates a conversation table. The pointer names the event and\nits index, which is what a reload needs to re-render the last turn.\n\nAttributes:\n    event_id: `event:<uuid7>` identifier of the committed turn event.\n    index: One-based position of that turn in the session.",
+  "properties": {
+    "event_id": {
+      "pattern": "^event:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Event Id",
+      "type": "string"
+    },
+    "index": {
+      "minimum": 1,
+      "title": "Index",
+      "type": "integer"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "event_id",
+    "index"
+  ],
+  "title": "SessionTurnRef",
+  "type": "object"
+}

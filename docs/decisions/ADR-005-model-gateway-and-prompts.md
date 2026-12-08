@@ -152,3 +152,35 @@ code.
   decision with evidence, not a silent retry increase.
 - A prompt or output-schema change requires a contract version bump; the versioning scheme is
   reviewed with that bump.
+
+## Amendment 2026-12-05 — fixture repins for engine-minted identifiers
+
+The golden journey exposed a limit the original rule did not anticipate. The engine mints an activity id
+and a pack id per run (`activity:<uuid7>`, `pack:<uuid7>`), tells the model which ones it pinned, and
+then refuses a proposal that names a different one. A **committed** scripted response cannot carry those
+ids, because it is keyed by `(task, prompt_version, output_schema, call_index)` and never sees the
+request, so the lesson route could not succeed in fixture mode at all.
+
+The resolution keeps the exact-tuple rule and the untrusted-output rule intact:
+
+- A scripted response may declare a **repin placeholder** for an engine-owned field, naming the request
+  field it echoes (for example `{"$pin": "activity_id"}`). The adapter resolves it from the request it
+  was given, in fixture mode only.
+- The engine still compares the resolved value exactly. A placeholder only reproduces what the prompt
+  already told the model, so the check keeps catching a response meant for a different activity or pack.
+- No wire contract changes and no live path changes: live responses are untrusted output as before, and
+  a live model that names the wrong id is still refused.
+
+Evidence: the observation that the committed `lesson-materialiser/v1` asset returns 201 when its own ids
+are seeded and 502 `INVALID_MODEL_OUTPUT` on `activity_id` and on `pack.pack_id` for runtime-minted ids
+(`F-GOLDEN-04`). The alternative — dropping the id pin from the proposal — was rejected because it would
+remove the check that catches a model writing for the wrong record.
+
+**Amendment 2026-12-05 — request-selected scripted families.** The exact-tuple key gained one
+addition: a task may name a family in code and let the adapter select the registered case from a
+**request** fact the context states (the assessor selects by `attempt_number`). The manifest entries,
+keys and order are unchanged, an unregistered ordinal is a `MissingFixtureError` rather than a borrowed
+response, and selection reads only the first rendered occurrence of the field, so learner answer text
+cannot steer which case is used. The assessor proposal carries no engine-minted id, so it needs no
+`$pin` placeholder. Evidence: `3a8fdc5`; a mounted walk returned `not_met`, `partially_met` and `met`
+for attempts 1–3 with the same evaluation id on a fourth request.

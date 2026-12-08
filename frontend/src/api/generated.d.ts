@@ -4,6 +4,26 @@
  */
 
 export interface paths {
+    "/api/v1/account": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete the account and its retained data
+         * @description Remove every journey of the authenticated account with the full journey inventory in one transaction: all record versions, the event journal, operation runs and their checkpoints, idempotency keys, plan documents, notebooks, lessons, passage rows and their lexical index, every projection including the readiness and export caches, and the spend rows of the removed runs. Then remove the credential, every server-side session and the receipts retained from earlier deletions. The shared catalog and public or owner-scoped sources that are not journey-owned stay unchanged. The request states the account generation the learner saw and an explicit confirmation: a stale version, a missing confirmation or an account of another session is refused and nothing is removed. The answer is the hashed account receipt, which states one count per inventory family and carries no private payload.
+         */
+        delete: operations["deleteAccount"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/login": {
         parameters: {
             query?: never;
@@ -162,7 +182,11 @@ export interface paths {
         get: operations["readJourney"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete the journey and its derived data
+         * @description Remove the journey and every row derived from it in one transaction: all record versions, the event journal, operation runs and their checkpoints, idempotency keys, plan documents, notebooks, lessons, passage rows and their lexical index, every projection including the readiness and export caches, and the spend rows of the removed runs. The shared catalog and public or owner-scoped sources stay unchanged. The request states the journey version the learner saw and an explicit confirmation: a missing confirmation, a stale version or a journey of another account is refused, the last two identically, and nothing is removed. The answer is the hashed receipt the transaction wrote, which states one count per inventory family and carries no private payload.
+         */
+        delete: operations["deleteJourney"];
         options?: never;
         head?: never;
         /**
@@ -170,6 +194,46 @@ export interface paths {
          * @description Replace the journey's title and constraint fields as a whole, asserting the version the client last read. The new record version and its read-model row are written in one transaction; a stale version is refused with both versions and nothing is written.
          */
         patch: operations["updateJourney"];
+        trace?: never;
+    };
+    "/api/v1/journeys/{journey_id}/activities/{activity_id}/lessons": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Materialise or replay one frozen lesson
+         * @description Materialise one lesson version from the activity's frozen objective and rubric and the exact pack version the body names. A blocked pack is never accepted and a limited pack requires the learner's explicit acceptance. An identical pin set returns the stored version without a model call; a later pack, objective or rubric revision creates a new version and leaves a prior attempt's references unchanged. The response is uncacheable.
+         */
+        post: operations["materialiseActivityLesson"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/journeys/{journey_id}/activities/{activity_id}/prepare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Prepare or reuse one immutable source pack
+         * @description Prepare the activity's source pack from the approved plan version and objective the body names. A current pack whose policy, activity, objective version, exclusions and facet labels still match is reused without research, whatever its status, so preparing the same request twice answers the same pack version and spends no research budget; the body's `research_again` is the learner's explicit request to skip reuse and research again. A prepared pack publishes its closed ready, limited or blocked status with the coverage and the sources it assessed, and a reused pack reports the coverage as currently assessed; no private query, candidate detail or answer text reaches research. The response is uncacheable.
+         */
+        post: operations["prepareActivitySourcePack"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/journeys/{journey_id}/analyses": {
@@ -246,6 +310,110 @@ export interface paths {
         get: operations["readJourneyAnalysisStatus"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/journeys/{journey_id}/attempts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Save one immutable attempt
+         * @description Save the learner's work as one immutable attempt against the exact lesson and rubric versions they saw, with its assistance classification and its one-based ordinal. The answer is stored as data and never executed, fetched or sent to a shell; pasted code is reviewed statically and a link stays an unassessed artefact. A repeated request with the same Idempotency-Key returns the attempt the first attempt committed, so a retry writes no second record; the same key with a different answer is a conflict. A lesson or rubric version that moved on is refused as stale, with both versions and nothing written.
+         */
+        post: operations["submitJourneyAttempt"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/journeys/{journey_id}/attempts/{attempt_id}/assessment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Judge one saved attempt
+         * @description Judge the stored attempt against the frozen rubric and lesson version it names, checking exactly one result per criterion, known criterion identifiers, the closed outcome vocabulary, an excerpt that is the exact response slice and observations that name only the activity's targets. The aggregate is computed by the runtime from the criterion results, never asserted by the model. The assessor sees the attempt, the rubric and the passages that lesson cites, never the tutor's suggestion or unrelated profile details. A repeated request with the same Idempotency-Key replays the committed judgement.
+         */
+        post: operations["assessJourneyAttempt"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/journeys/{journey_id}/attempts/{attempt_id}/feedback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read an attempt with its feedback
+         * @description Read the stored attempt with the judgement and reviews that stand for it. The attempt is included because the feedback points at exact excerpts of the learner's own text; the judgement carries its criterion results, its runtime-computed aggregate, its feedback paragraph and its provenance, and it is absent while the attempt has not been judged. Every dispute or correction filed against that judgement is listed with its own rationale and materiality, and the original judgement stays readable because IDD §5.2 preserves it. An attempt of another account, of another journey and an unknown identifier are answered identically.
+         */
+        get: operations["readJourneyAttemptFeedback"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/journeys/{journey_id}/evaluations/{evaluation_id}/reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Dispute or correct one judgement
+         * @description Record the learner's dispute or correction of one judgement. The original attempt and judgement are kept: a review is a second record beside them, and a material review adds a contradicting evidence record per judged objective so the affected projection goes to review rather than being silently upgraded or erased. The expected review-note version is asserted in the body: a review already filed for this judgement and kind is returned when this request repeats it and is refused as stale when it does not. IDD §5.2 forbids a dispute from erasing the judgement it challenges.
+         */
+        post: operations["reviewJourneyEvaluation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/journeys/{journey_id}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download the filed journey export
+         * @description Download the note filed for one approved plan version as UTF-8 Markdown with an attachment filename that carries only that version. The bytes are the artefact a render committed, so a client downloads the note whose warnings it has already seen instead of a freshly rendered one. A download before any render is filed, a superseded version and a journey of another account are answered identically as `NOT_FOUND`: the route never answers an empty file that a reader could mistake for a complete export.
+         */
+        get: operations["downloadJourneyExport"];
+        put?: never;
+        /**
+         * Render and file the journey export
+         * @description Render one approved plan version as the complete `obsidian.md` artefact — YAML front matter, the eight curriculum sections, progress checkboxes, at least three meaningful Mermaid diagrams, appendices A, B and C, the metadata-only source manifest, the anonymised master prompt and every warning the renderer raised — and file it under its version. The result is deterministic for that version. A repeated request with the same Idempotency-Key returns the artefact the first attempt committed; a superseded version, a version still in draft or an export over its byte budget is refused and nothing is returned.
+         */
+        post: operations["renderJourneyExport"];
         delete?: never;
         options?: never;
         head?: never;
@@ -356,6 +524,310 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/journeys/{journey_id}/notebook": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the journey's notebook and selected source versions
+         * @description Read the journey's one notebook: the plan pin, the versioned selection, the excluded snapshots, the active packs and one metadata-only view per source with the exact snapshot version a citation would name. The list carries no stored text, so a client opens a source only through a citation or a read route. A journey of another account and an unknown journey are answered identically, and the response is uncacheable.
+         */
+        get: operations["readJourneyNotebook"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/journeys/{journey_id}/notebook/selection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Commit one versioned notebook selection revision
+         * @description Commit the complete source selection after the revision and the version the learner last saw. Selecting and excluding land in one commit, so no partial revision is observable, and a version that moved on is `STALE_VERSION` with both versions and nothing written. An excluded source stays excluded until the learner names it selected again; retrieval never revives it. The response is uncacheable.
+         */
+        put: operations["updateJourneyNotebookSelection"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/journeys/{journey_id}/notebook/sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm one preview and commit a private notebook source
+         * @description Confirm exactly one previewed document and commit it as a journey-private `notebook_upload` source, then index eligible passages. The body names only the preview handle and echoes the previewed hash: the preview supplies the content and provenance, so a confirmation cannot change what the learner reviewed. A changed hash, another handle or an unknown handle is refused before any write. A repeated request with the same Idempotency-Key returns the snapshot the first attempt committed; a confirmation of one preview under another key is a conflict. The response is uncacheable.
+         */
+        post: operations["confirmNotebookSource"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/journeys/{journey_id}/notebook/sources/preview/pdf": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview one uploaded PDF as a private notebook source
+         * @description Read one uploaded PDF through the I1 preview port's declared-type, signature, size, scan, page, time, active-content and encryption gates, and preview the permitted text without storing or indexing it. The metadata travels in the query string, which the access log never records. A refused document is the port's typed, safe refusal and nothing is stored. The response is uncacheable.
+         */
+        post: operations["previewNotebookPdfSource"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/journeys/{journey_id}/notebook/sources/preview/text": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview a pasted or edited notebook note
+         * @description Normalise and preview one private note without storing or indexing it. The response carries the editable text, its content hash and the process-local preview handle a confirmation must name. An edit is a second preview; the stored content is always the reviewed content. The response is uncacheable.
+         */
+        post: operations["previewNotebookTextSource"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/journeys/{journey_id}/notebook/sources/preview/url": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview one fixture URL as a private notebook source
+         * @description Resolve one locator through the same acquisition port the input routes use and preview the permitted text without storing or indexing it. A refused locator is the port's typed, safe refusal and nothing is stored, so the client can offer a paste instead. The response is uncacheable.
+         */
+        post: operations["previewNotebookUrlSource"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/journeys/{journey_id}/passages/{span_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the stored passage one citation names
+         * @description Read the exact excerpt a citation quotes from the journey's derived passage index: the snapshot and version the passage was cut from, the display locator, the stored text, its own hash and the instant the row was written. Only a passage the index already stored for this journey can be read, so showing an excerpt opens no source, fetch or redistribution path. A passage of another owner or journey and an unknown span are answered identically. The response is uncacheable.
+         */
+        get: operations["readJourneyPassage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/journeys/{journey_id}/plans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the journey's plan versions
+         * @description Read the current plan versions the journey holds, each with its approval state, frozen input versions, week and activity counts, scheduled minutes and declared uncovered objectives. The list carries no Markdown, so a client shows the versions it may open and reads one from the version route. A journey of another account and an unknown journey are answered identically.
+         */
+        get: operations["listJourneyPlans"];
+        put?: never;
+        /**
+         * Generate a draft plan for the journey
+         * @description Generate one curriculum draft from the journey's reviewed inputs and commit it with its operation run and replay receipt. The request states the journey version it planned from: a version that moved on is refused as stale, with both versions and nothing generated. A repeated request with the same Idempotency-Key returns the draft the first attempt committed; the same key with a different body is a conflict. The response names the run, the plan and its version, and the eight-section document is read from the version route.
+         */
+        post: operations["generateJourneyPlan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/journeys/{journey_id}/plans/runs/{run_id}/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one plan run's persisted status
+         * @description Read the persisted state of one plan operation run: its identifier, the operation, the closed status, the attempt and checkpoint counts, the last committed stage, the closed error code when it failed, the instants, whether it can still resume and whether it committed a result. The status never carries the plan document, a proposal, a pinned payload, a prompt, a provider message or the process holding the lease. Another actor's run and an unknown run are answered identically.
+         */
+        get: operations["readJourneyPlanStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/journeys/{journey_id}/plans/{plan_version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one plan version with its document
+         * @description Read one exact plan version of the journey: its approval state, frozen input versions, weekly capacities, scheduled minutes and declared uncovered objectives, with the eight-section document filed for that version. A superseded version is read exactly as it was stored, and a version with no document filed reports that honestly instead of being re-rendered. A version of another account or journey and an unknown version are answered identically.
+         */
+        get: operations["readJourneyPlanVersion"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/journeys/{journey_id}/plans/{plan_version}/activities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the activities one plan version schedules
+         * @description Read every activity the exact plan version schedules, in plan order: the one-based week that schedules it, its identifier, title, stored activity type, objectives, minutes, deliverable, rationale and dependencies, with the rubric the plan generation froze for it as an identifier and a version. An activity with no frozen rubric — a reading activity, for example — carries null for both rubric members rather than an invented rubric, and the rubric's criteria are never published here: they are read from the rubric record by the lesson and assessment paths. A version of another account or journey and a version that never existed are answered identically.
+         */
+        get: operations["readJourneyPlanActivities"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/journeys/{journey_id}/plans/{plan_version}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve one reviewed draft plan version
+         * @description Activate the draft version the learner reviewed: the approved content is written at the next record version, the journey's active plan pointer moves to it in the same transaction, and the replay receipt records the decision. The version is stated in the path and in the body and must agree. A draft whose reviewed inputs or version moved on is refused as stale with both versions and nothing written; an incomplete plan is only activated when the learner explicitly acknowledges its uncovered essential objectives. A repeated request with the same Idempotency-Key returns the stored receipt.
+         */
+        post: operations["approveJourneyPlan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/journeys/{journey_id}/progress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the next activity to work on
+         * @description Read the one activity of the approved plan the learner should work on next, with the reason it comes next and the evidence that motivated it. The published order is review first, then a missing essential requirement, then the smallest partial gap, then the earliest unfinished activity, and the recommendation never reschedules the programme. The result is pinned to the plan version and the journal watermark it was folded at; `next_action` is absent when every scheduled activity's objectives are demonstrated or the plan schedules none, which is an honest empty answer rather than an invented task.
+         */
+        get: operations["readJourneyProgress"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/journeys/{journey_id}/readiness": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the readiness report
+         * @description Read the evidence-linked readiness report of one approved plan version: one row per explicit employer requirement with its essential, desirable or uncertain priority, its `adequate`, `partial` or `missing` coverage, the accepted evidence behind it, a review flag when that evidence is disputed, and a reason that points at evidence or explains its absence. Inferred topics stay outside the denominator and an unknown mapping is `missing`, never `adequate`. The report carries counts and closed states only — no percentage, no score and no hiring probability — and states that readiness is preparation evidence rather than a prediction.
+         */
+        get: operations["readJourneyReadiness"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/journeys/{journey_id}/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start or resume the activity's study session
+         * @description Start or resume the study session of the activity the body names, through the exact lesson version and pack it pins. A finished session is not resumed and a new one is created instead; a complete-but-unrendered turn is returned so a reload can render it again; a lesson version newer than the pinned one is reported rather than silently replacing it. The response is uncacheable.
+         */
+        post: operations["startOrResumeJourneySession"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/meta": {
         parameters: {
             query?: never;
@@ -370,6 +842,86 @@ export interface paths {
         get: operations["meta_api_v1_meta_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Poll one tutor turn and read its committed turn
+         * @description Read the operation's closed state. While it runs the state is `running`; after a completed stream it carries the same committed turn the `completed` SSE frame emitted; after a disconnect it carries the interrupted draft and no turn; after a refused stream it carries the typed code and no provider text. The response is uncacheable.
+         */
+        get: operations["readTutorTurnOperation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operations/{run_id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Stream one tutor turn as provisional deltas and one terminal event
+         * @description Consume the operation's provisional stream. The response is a sequence of named SSE frames: zero or more `text_delta` frames carrying provisional text, then exactly one `completed` frame carrying the validated committed turn with its citations, manifest and context report. A typed refusal becomes one terminal `error` frame. A dropped connection closes the stream, saves the collected text as an interrupted draft and commits no turn; the polling fallback reports that state. The response is uncacheable.
+         */
+        get: operations["streamTutorTurnOperation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/{session_id}/exposures": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record one completed reading, viewed hint or viewed solution
+         * @description Append one scoped exposure event for the exact lesson version and objective the learner saw. The closed kind decides the assistance the next attempt must carry, so an exposure can never claim unassisted work after a revealed solution. Exposure never grades, mints evidence or demonstrates a skill. A repeated request with the same Idempotency-Key returns the original event; the same key with a different exposure is a conflict. The response is uncacheable.
+         */
+        post: operations["recordSessionExposure"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/{session_id}/turns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Accept one learner turn and address its tutor stream
+         * @description Accept one learner message and prepare the retrieval manifest, the bounded context and the provisional stream without calling the model yet. The response names the operation: the SSE route streams its provisional deltas and one terminal validated event, and the polling route returns the same committed turn. A replay key returns the original turn without a second generation; the same key with another message is a conflict. The response is uncacheable.
+         */
+        post: operations["startSessionTutorTurn"];
         delete?: never;
         options?: never;
         head?: never;
@@ -400,6 +952,91 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * AccountDeletionEnvelope
+         * @description Success envelope of one account deletion.
+         *
+         *     The journey envelope carries a `journey_id`; an account deletion names no journey, so this
+         *     document reports the receipt's own `account` target and one count per account inventory family.
+         *
+         *     Attributes:
+         *         operation: Registered operation that committed the deletion, `delete_account`.
+         *         run_id: Operation run identifier the receipt's transaction belongs to.
+         *         status: Always `complete`; a client reads the failure envelope instead on a failure.
+         *         result: The verified account receipt with one count per inventory family.
+         */
+        AccountDeletionEnvelope: {
+            /** Operation */
+            operation: string;
+            result: components["schemas"]["DeletionReceipt"];
+            /** Run Id */
+            run_id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * Activity
+         * @description One scheduled unit of work inside a plan week.
+         *
+         *     Attributes:
+         *         id: `activity:<uuid7>` instance identifier (D-04). Engine Spec §5.2's example uses the
+         *             call-scoped `a1`, which D-04 forbids in authoritative state, so a persisted activity
+         *             uses its own prefix.
+         *         title: Human-readable title for the weekly roadmap.
+         *         activity_type: Kind of work, an unenumerated documented string owned by I2-01.
+         *         objective_ids: Objectives this activity advances, at least one (Engine Spec §3.1).
+         *         minutes: Estimated effort in exact integer minutes; every reading, project, assessment and
+         *             revision counts against the budget (Engine Spec §5.2).
+         *         deliverable: What the learner produces, so the activity is checkable.
+         *         rationale: Why this activity is scheduled, including its priority reason.
+         *         resource_ids: Canonical resources the activity uses, when retrieval has resolved them; an
+         *             activity without resources is allowed and its source coverage is labelled at pack
+         *             preparation time (PRD US-08).
+         *         depends_on: Activities that must finish before this one starts (Engine Spec §5.2 "activity
+         *             dependencies", IDD §7.2 precedence).
+         */
+        Activity: {
+            /** Activity Type */
+            activity_type: string;
+            /** Deliverable */
+            deliverable: string;
+            /**
+             * Depends On
+             * @default []
+             */
+            depends_on: string[];
+            /** Id */
+            id: string;
+            /** Minutes */
+            minutes: number;
+            /** Objective Ids */
+            objective_ids: string[];
+            /** Rationale */
+            rationale: string;
+            /**
+             * Resource Ids
+             * @default []
+             */
+            resource_ids: string[];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Title */
+            title: string;
+        };
         /**
          * AnalyseGapsResult
          * @description One deterministic gap analysis: a finding per analysed requirement and skill pair.
@@ -689,6 +1326,265 @@ export interface components {
             status: "complete";
         };
         /**
+         * AssistanceClassification
+         * @description How independently one attempt was produced, as the submission records it (I4.01; IDD §5.2).
+         *
+         *     IDD §5.2 draws the line this vocabulary keeps: an independent answer may support learning, an
+         *     assisted one "can show learning progress but must not be treated as independent mastery". The
+         *     classification is provenance about the answer, never a judgement about the learner, and it is
+         *     what I4.03 reads through `INDEPENDENT_ASSISTANCE_LEVELS` to choose `practising` or
+         *     `demonstrated`.
+         *
+         *     Attributes:
+         *         NONE: The learner answered without help; the only independent classification (Engine Spec
+         *             §5.3 "unassisted answers").
+         *         ASSISTED: The learner used hints or partial guidance; supported practice (Engine Spec §5.3
+         *             "Hints").
+         *         REFERENCE: The learner worked from a reference or a direct solution; supported practice and
+         *             material assistance (Engine Spec §5.3 "direct solutions").
+         * @enum {string}
+         */
+        AssistanceClassification: "none" | "assisted" | "reference";
+        /**
+         * AssistanceLevel
+         * @description How much help the learner received while producing the evidence (Engine Spec §5.3).
+         *
+         *     Engine Spec §5.3 requires the three cases to stay distinguishable: "Hints, direct solutions, and
+         *     unassisted answers must be distinguishable", and "if assistance is unknown or material, record
+         *     supported practice and request an unseen independent follow-up". IDD §5.2 adds that "a heavily
+         *     assisted answer can show learning progress but must not be treated as independent mastery".
+         *
+         *     Attributes:
+         *         UNASSISTED: The learner answered independently.
+         *         HINTS: The learner used hints or partial guidance.
+         *         DIRECT_SOLUTION: The learner was shown a direct solution.
+         *         UNKNOWN: Assistance was not recorded, so independence cannot be claimed.
+         * @enum {string}
+         */
+        AssistanceLevel: "unassisted" | "hints" | "direct_solution" | "unknown";
+        /**
+         * Attempt
+         * @description One immutable submission of a learner's work (Engine Spec §3.1; I4.01; plan §7.1).
+         *
+         *     Engine Spec §4.5 makes an attempt immutable and versioned: "A new attempt is a new ID even when
+         *     the answer is identical. A retry of the same submission is the same ID." I4.01 adds the fields
+         *     that make it reviewable — an expected lesson and rubric version, bounded text, an attempt
+         *     the activity and session it belongs to, and an assistance classification. Submitted code is
+         *     text reviewed statically, never executed, and the assistance level keeps an assisted answer from
+         *     ever counting as independent demonstration (IDD §5.2).
+         *
+         *     Attributes:
+         *         id: `attempt:<uuid7>` identifier (D-04).
+         *         activity_id: Activity the submission answers.
+         *         session_id: Session it was submitted in, or `None` for an attempt submitted outside one.
+         *         lesson_version: Exact lesson version the learner worked through. Required, so a later
+         *             lesson revision cannot be read as the one the answer was written for (LKRES §3).
+         *         rubric_id: Rubric record the attempt is judged against (plan §7.1: the rubric is keyed by
+         *             activity).
+         *         rubric_version: Exact rubric version frozen before submission (PRD §5 rule 1; IDD §7.2).
+         *             Required, and `require_rubric_matches_attempt` proves it is the rubric's own version.
+         *         attempt_number: One-based ordinal of this attempt within the activity.
+         *         response: The submitted work as text: a written explanation, pasted code or an artefact
+         *             reference (IDD §5.1). Never executed and never sent to a shell.
+         *         assistance: Assistance the learner received, recorded so an assisted answer stays
+         *             distinguishable from an independent one (Engine Spec §5.3; IDD §5.2).
+         *         submitted_at: Submission instant, supplied by the caller's clock; must carry a timezone.
+         */
+        Attempt: {
+            /** Activity Id */
+            activity_id: string;
+            assistance: components["schemas"]["AssistanceLevel"];
+            /** Attempt Number */
+            attempt_number: number;
+            /** Id */
+            id: string;
+            lesson_version: components["schemas"]["RecordVersion"];
+            /** Response */
+            response: string;
+            /** Rubric Id */
+            rubric_id: string;
+            /** Rubric Version */
+            rubric_version: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Session Id */
+            session_id?: string | null;
+            /**
+             * Submitted At
+             * Format: date-time
+             */
+            submitted_at: string;
+        };
+        /**
+         * AttemptAssessmentEnvelope
+         * @description Success envelope of one assessment.
+         *
+         *     Attributes:
+         *         operation: Registered operation that judged the attempt, `assess_attempt`.
+         *         run_id: Operation run identifier of the assessment, from the judgement's own provenance.
+         *         status: Always `complete`.
+         *         result: The committed judgement with its run.
+         */
+        AttemptAssessmentEnvelope: {
+            /** Operation */
+            operation: string;
+            result: components["schemas"]["AttemptAssessmentResult"];
+            /** Run Id */
+            run_id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * AttemptAssessmentResult
+         * @description The committed judgement `assess_attempt` returns.
+         *
+         *     Attributes:
+         *         run_id: Operation run that made the assessment, taken from the judgement's own provenance.
+         *         evaluation: The immutable evaluation, with its criterion results, aggregate, feedback and
+         *             provenance. Its aggregate was computed by the runtime from the frozen rubric, never
+         *             asserted by the model.
+         */
+        AttemptAssessmentResult: {
+            evaluation: components["schemas"]["Evaluation"];
+            /** Run Id */
+            run_id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+        };
+        /**
+         * AttemptFeedback
+         * @description One stored attempt with the judgement and reviews a reload of the feedback panel shows.
+         *
+         *     The attempt is included because the feedback points at exact excerpts of the learner's own text:
+         *     a client rendering an excerpt beside a criterion needs the answer it came from. The judgement
+         *     is `None` while the attempt has not been judged, which states that absence rather than inventing
+         *     a provisional verdict.
+         *
+         *     Attributes:
+         *         attempt: The immutable stored attempt.
+         *         method: Evidence method the stored response text supports.
+         *         assistance: Assistance classification the stored level records.
+         *         evaluation: The judgement that currently stands for this attempt, or `None` when unjudged.
+         *         reviews: Every dispute or correction filed against that judgement, oldest first, each with
+         *             its own rationale and materiality. Empty when none was filed or no judgement exists.
+         */
+        AttemptFeedback: {
+            assistance: components["schemas"]["AssistanceClassification"];
+            attempt: components["schemas"]["Attempt"];
+            evaluation?: components["schemas"]["Evaluation"] | null;
+            method: components["schemas"]["EvidenceMethod"];
+            /**
+             * Reviews
+             * @default []
+             */
+            reviews: components["schemas"]["EvaluationReview"][];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+        };
+        /**
+         * AttemptFeedbackEnvelope
+         * @description Success envelope of one feedback read.
+         *
+         *     Attributes:
+         *         status: Always `complete`.
+         *         result: The stored attempt, the judgement that stands for it and every review filed against
+         *             that judgement.
+         */
+        AttemptFeedbackEnvelope: {
+            result: components["schemas"]["AttemptFeedback"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * AttemptSubmissionEnvelope
+         * @description Success envelope of one attempt submission.
+         *
+         *     Attributes:
+         *         operation: Registered operation that saved the attempt, `submit_attempt`.
+         *         run_id: Operation run identifier of the attempt that committed the attempt, or of the
+         *             original attempt on a replay.
+         *         status: Always `complete`; a client reads the failure envelope instead on a failure.
+         *         result: The stored attempt, its derived provenance and whether this call replayed a commit.
+         */
+        AttemptSubmissionEnvelope: {
+            /** Operation */
+            operation: string;
+            result: components["schemas"]["AttemptSubmissionResult"];
+            /** Run Id */
+            run_id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * AttemptSubmissionResult
+         * @description The committed attempt `submit_attempt` returns.
+         *
+         *     Attributes:
+         *         run_id: Operation run that made the submission, or the original attempt's run on a replay.
+         *         attempt: The immutable attempt as it was stored, at record version 1 of its own identifier.
+         *         method: Evidence method the stored response text supports (IDD §5.1).
+         *         assistance: Assistance classification the stored level records (I4.01).
+         *         replayed: True when this call returned the attempt its replay key already committed, in
+         *             which case no second attempt row exists.
+         */
+        AttemptSubmissionResult: {
+            assistance: components["schemas"]["AssistanceClassification"];
+            attempt: components["schemas"]["Attempt"];
+            method: components["schemas"]["EvidenceMethod"];
+            /** Replayed */
+            replayed: boolean;
+            /** Run Id */
+            run_id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+        };
+        /**
          * CandidateProfileVersion
          * @description One reviewed, immutable baseline version of a candidate's claims.
          *
@@ -744,6 +1640,45 @@ export interface components {
             version: components["schemas"]["RecordVersion"];
         };
         /**
+         * CapturedPreviewLineage
+         * @description How one stored source text relates to the preview it was confirmed from.
+         *
+         *     The value belongs to the storage envelope, not to the wire contract: it is referenced only by
+         *     `CapturedSourceRecord` in `roleward.engine.ports.store`, so the frozen v1 `SourceSnapshot`
+         *     schema and every other exported v1 document keep their bytes. It records identity and outcomes
+         *     only — a digest and three facts — and never the previewed text, a PDF byte, a file path or a
+         *     page's contents (D-06).
+         *
+         *     Attributes:
+         *         preview_content_hash: Lowercase SHA-256 of the text as it was previewed, before the learner
+         *             confirmed it. An edited confirmation keeps this hash so the preview the saved text came
+         *             from stays identifiable; an unedited one records the same hash as the stored text.
+         *         edited: True when the saved text differs from the previewed text, derived by comparing this
+         *             hash with the hash of the text that was actually stored.
+         *         page_locators_retained: True only for an unedited confirmation whose page locators still
+         *             reconstruct the saved text; `False` once the text was edited or a locator was dropped
+         *             as stale.
+         *         captured_at: Capture date the source reported when it has one, or `None`. The PDF preview
+         *             path reports none today, so a confirmation stores `None`; the snapshot's commit instant
+         *             is never substituted for it.
+         */
+        CapturedPreviewLineage: {
+            /** Captured At */
+            captured_at?: string | null;
+            /** Edited */
+            edited: boolean;
+            /** Page Locators Retained */
+            page_locators_retained: boolean;
+            /** Preview Content Hash */
+            preview_content_hash: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+        };
+        /**
          * ChangedInputRefDocument
          * @description One authoritative input version a committed review changed.
          *
@@ -765,6 +1700,101 @@ export interface components {
             version: components["schemas"]["RecordVersion"];
         };
         /**
+         * Citation
+         * @description One claim-to-passage citation, pinned to a pack version (LKRES §3, §7).
+         *
+         *     It has no identifier of its own: D-04 defines no `citation:` prefix (finding F-03), so a
+         *     citation is keyed by the tuple it already carries — pack version, snapshot, passage and claim
+         *     span — and is embedded in the answer record whose claim it supports. `validate_pack_citations`
+         *     is the pack-side check; a single citation cannot see whether its snapshot is one its pack
+         *     selected.
+         *
+         *     Attributes:
+         *         pack_id: `pack:<uuid7>` pack the citation was produced from (LKRES §3).
+         *         pack_version: Exact pack version the citation is valid against. LKRES §3 requires that new
+         *             contents are never substituted under an old citation, so the version travels with it.
+         *         snapshot_id: `source:<uuid7>` snapshot the cited passage belongs to (LKRES §3).
+         *         span_id: `span:<uuid7>` passage the claim rests on (LKRES §3 "source span ID"). E3 owns the
+         *             check that the span exists in that snapshot and that its offsets match the stored text.
+         *         claim_start: Zero-based code-point offset of the first character of the claim in the answer
+         *             text (LKRES §3 "claim ID or answer span"). D-04 has no prefix for a claim, so the answer
+         *             span is used rather than an invented claim identifier.
+         *         claim_end: Exclusive code-point offset of the end of the claim; strictly greater than
+         *             `claim_start`, so no empty claim can be cited.
+         *         display_locator: Section or page locator shown with the citation, when the passage has one
+         *             (LKRES §3 "display locator"; §7 "inline citation anchors tied to ... section/page").
+         *         support: Semantic support judgement, or `None` when support was never judged. LKRES §7 makes
+         *             structural validity insufficient for entailment, so `None` is the honest value for a
+         *             structurally validated citation and is never read as support.
+         *         validation: Runtime validation result (LKRES §3 "validation result"; E3 owns the checks).
+         */
+        Citation: {
+            /** Claim End */
+            claim_end: number;
+            /** Claim Start */
+            claim_start: number;
+            /** Display Locator */
+            display_locator?: string | null;
+            /** Pack Id */
+            pack_id: string;
+            pack_version: components["schemas"]["RecordVersion"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Snapshot Id */
+            snapshot_id: string;
+            /** Span Id */
+            span_id: string;
+            support?: components["schemas"]["CitationSupportStatus"] | null;
+            validation: components["schemas"]["CitationValidationState"];
+        };
+        /**
+         * CitationSupportStatus
+         * @description Whether a passage actually supports the claim it is cited for (LKRES §7).
+         *
+         *     LKRES §7 separates this from structural validity: "A semantic support check ... judges whether
+         *     the passage actually entails the claim in its version/context. Structural validity alone does
+         *     not imply entailment." The members are the judgements that section names; a citation whose
+         *     support was never judged records `None` instead, so no value here can be inferred from a
+         *     resolved offset.
+         *
+         *     Attributes:
+         *         SUPPORTED: The passage entails the claim in its version and context (LKRES §7 semantic
+         *             support check; §10 "human-reviewed claim/citation pairs supported").
+         *         UNSUPPORTED: The claim is not entailed, so it must be revised, qualified or omitted (LKRES
+         *             §7 "Unsupported claims must be revised, qualified or omitted").
+         *         CONTRADICTORY: The passage contradicts the claim, which must be surfaced rather than hidden
+         *             (LKRES §5 `validate_citations` "contradictory claims"; §7 "contradictory evidence must
+         *             be surfaced").
+         * @enum {string}
+         */
+        CitationSupportStatus: "supported" | "unsupported" | "contradictory";
+        /**
+         * CitationValidationState
+         * @description Runtime result of checking one citation (LKRES §3 "validation result", §5, §7).
+         *
+         *     The three values are the vocabulary E3's structural validator returns, and E3 owns the checks
+         *     behind them; this contract only fixes the wire values so a citation cannot claim an outcome the
+         *     runtime does not have.
+         *
+         *     Attributes:
+         *         VALIDATED: The cited snapshot and passage were retrieved and authorised for the turn, the
+         *             offsets and excerpt matched the stored text and the locator resolved (LKRES §5
+         *             `validate_citations` "validated citations"; §7 structural checks; §10 "100% of committed
+         *             citations resolve to authorised retrieved spans").
+         *         UNSUPPORTED: The citation could not be supported and the claim was revised, qualified or
+         *             omitted instead (LKRES §5 "unsupported/contradictory claims"; §7 "If still unsupported,
+         *             emit an honest limitation").
+         *         UNAVAILABLE: The cited source can no longer be read or has been revoked, so the citation is
+         *             marked rather than silently re-pointed (LKRES §5 `refresh_source` "unavailable status";
+         *             §7 "access unavailable"; §3 deletion rules).
+         * @enum {string}
+         */
+        CitationValidationState: "validated" | "unsupported" | "unavailable";
+        /**
          * ClaimVersionRef
          * @description One competency claim the analysis rests on, pinned to its record version.
          *
@@ -783,6 +1813,67 @@ export interface components {
              */
             schema_version: 1;
             version: components["schemas"]["RecordVersion"];
+        };
+        /**
+         * ContextBudget
+         * @description The per-turn context allotment one retrieval manifest was built against (LKRES §4).
+         *
+         *     The defaults transcribe the illustrative split IDD §7.3 and Engine Spec §4.4 publish for one
+         *     turn: instructions 700, candidate summary 500, job goal 400, knowledge 400 graph/concept and 800
+         *     passages, evidence 800, lesson and rubric 1,000 and 1,500 recent conversation, 6,100 in total.
+         *     Only the parts retrieval can spend are modelled, and the total covers them because LKRES §4
+         *     allocates the knowledge share "expandable by dropping optional history". Output allowance is
+         *     separate, exactly as Engine Spec §4.4 says.
+         *
+         *     Attributes:
+         *         input_tokens: Total prompt-token target for one turn (Engine Spec §4.4 "tutor input 6,100
+         *             tokens target"; LKRES §4 "Context size target remains 6,100 input tokens").
+         *         passage_tokens: Share reserved for retrieved source passages (IDD §7.3 "source passages
+         *             800"; LKRES §4 "800 passage tokens").
+         *         graph_concept_tokens: Share reserved for graph and concept context (IDD §7.3 "knowledge
+         *             context 400"; LKRES §4 "400 graph/concept").
+         *         rubric_tokens: Share reserved for the lesson rubric, which is never truncated (IDD §7.3
+         *             "lesson/rubric 1,000"; LKRES §4 "mandatory rubric/evidence").
+         *         evidence_tokens: Share reserved for relevant learner evidence (IDD §7.3 "evidence 800").
+         *         output_tokens: Separate completion allowance (Engine Spec §4.4 "1,500 output tokens").
+         */
+        ContextBudget: {
+            /**
+             * Evidence Tokens
+             * @default 800
+             */
+            evidence_tokens: number;
+            /**
+             * Graph Concept Tokens
+             * @default 400
+             */
+            graph_concept_tokens: number;
+            /**
+             * Input Tokens
+             * @default 6100
+             */
+            input_tokens: number;
+            /**
+             * Output Tokens
+             * @default 1500
+             */
+            output_tokens: number;
+            /**
+             * Passage Tokens
+             * @default 800
+             */
+            passage_tokens: number;
+            /**
+             * Rubric Tokens
+             * @default 1000
+             */
+            rubric_tokens: number;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
         };
         /**
          * ContractSection
@@ -821,6 +1912,75 @@ export interface components {
          */
         CorrectionKind: "confirm" | "correct" | "remove";
         /**
+         * CoverageFacet
+         * @description Coverage of one objective facet by the passages a pack selected.
+         *
+         *     Attributes:
+         *         facet: The observable knowledge facet being checked (LKRES §3 `CoverageReport` "objective
+         *             facets"; §4 step 1 derives facets from the objective and rubric).
+         *         status: Closed coverage state, reused from B1's `CoverageState` rather than redeclared, so
+         *             the four members LKRES §3 names have one definition in the contract set.
+         *         passage_ids: Passages that match the facet, each listed once. LKRES §3 requires a `covered`
+         *             facet to name matching passages, and it keeps "no evidence found" (`missing`) distinct
+         *             from "sources disagree" (`conflicting`).
+         */
+        CoverageFacet: {
+            /** Facet */
+            facet: string;
+            /**
+             * Passage Ids
+             * @default []
+             */
+            passage_ids: string[];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            status: components["schemas"]["CoverageState"];
+        };
+        /**
+         * CoverageReport
+         * @description Facet-by-facet coverage of one objective by the passages a pack selected (LKRES §3).
+         *
+         *     Attributes:
+         *         facets: One entry per facet derived from the objective, at least one and never the same
+         *             facet twice, so the report cannot cover a facet twice or leave the objective
+         *             unexamined (LKRES §3, §4 step 1).
+         *         unresolved_questions: Questions the selected sources could not answer (LKRES §3
+         *             `CoverageReport` "unresolved questions"); each is recorded so the pack can say what it
+         *             does not know instead of answering from a guess.
+         *         version_conflicts: Known conflicts between selected source versions (LKRES §3
+         *             `CoverageReport` "version conflicts"; §4.1 "do not blend them into a false consensus").
+         */
+        CoverageReport: {
+            /** Facets */
+            facets: components["schemas"]["CoverageFacet"][];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Unresolved Questions
+             * @default []
+             */
+            unresolved_questions: string[];
+            /**
+             * Version Conflicts
+             * @default []
+             */
+            version_conflicts: string[];
+        };
+        /**
+         * CoverageState
+         * @description Coverage of one objective facet by a source pack (LKRES section 3).
+         * @enum {string}
+         */
+        CoverageState: "covered" | "partial" | "missing" | "conflicting";
+        /**
          * CreateJourneyRequest
          * @description Body of `POST /api/v1/journeys`: the whole US-04 form for a new journey.
          *
@@ -847,6 +2007,104 @@ export interface components {
             /** Total Cap Minutes */
             total_cap_minutes?: number | null;
         };
+        /**
+         * CriterionResult
+         * @description One criterion's outcome, with the response text it rests on and the reason for it.
+         *
+         *     IDD §5.3's illustrative assessment event gives each criterion result three parts — the result,
+         *     the response excerpt and the rationale — and IDD §5.1 requires qualitative reasons rather than
+         *     an invented confidence percentage. A result is therefore always a closed `RubricOutcome` plus
+         *     the exact excerpt and a reason; there is no numeric score field to average.
+         *
+         *     Attributes:
+         *         criterion_id: Criterion of the frozen rubric this result judges (I4.02 "known criterion
+         *             IDs").
+         *         outcome: Closed rubric outcome; never a satisfaction or confidence score (IDD §5.2, §5.1).
+         *         response_excerpt: Exact submitted text the judgement points at (IDD §5.1, §5.3).
+         *         rationale: Why the outcome was given, one paragraph (IDD §5.1 "with reasons").
+         */
+        CriterionResult: {
+            /** Criterion Id */
+            criterion_id: string;
+            outcome: components["schemas"]["RubricOutcome"];
+            /** Rationale */
+            rationale: string;
+            response_excerpt: components["schemas"]["ResponseExcerpt"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+        };
+        /**
+         * DeletionCount
+         * @description How many stored rows of one family a deletion removed.
+         *
+         *     Attributes:
+         *         table: Store table or registered record type the count is about.
+         *         rows: Rows removed, never negative. Zero is legitimate: a journey that never had a
+         *             projection removes none, and the receipt still states the family was considered.
+         */
+        DeletionCount: {
+            /** Rows */
+            rows: number;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Table */
+            table: string;
+        };
+        /**
+         * DeletionReceipt
+         * @description The hashed receipt one deletion leaves behind (plan §7.2; I4.07; I4.09).
+         *
+         *     It states what was removed and when, and it verifies itself: `receipt_hash` is the digest of the
+         *     receipt's own contents, so a later reader can prove the counts were not edited. It carries no
+         *     private payload at all, which is why it can outlive the journey it describes (plan §7.2 "no
+         *     private payload"; IDD §9 "Preserve only permitted audit metadata").
+         *
+         *     Attributes:
+         *         target: Whether the deletion removed a journey or an account.
+         *         journey_id: The journey that was removed, or `None` for an account deletion.
+         *         counts: One count per store family the deletion touched, at least one, each table once.
+         *         deleted_at: Instant the deletion committed, supplied by the caller's clock.
+         *         receipt_hash: Canonical digest of this receipt's target, journey, counts and instant.
+         */
+        DeletionReceipt: {
+            /** Counts */
+            counts: components["schemas"]["DeletionCount"][];
+            /**
+             * Deleted At
+             * Format: date-time
+             */
+            deleted_at: string;
+            /** Journey Id */
+            journey_id?: string | null;
+            /** Receipt Hash */
+            receipt_hash: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            target: components["schemas"]["DeletionTarget"];
+        };
+        /**
+         * DeletionTarget
+         * @description What one deletion removes (plan §7.1; O-4 "journey and account deletion").
+         *
+         *     Attributes:
+         *         JOURNEY: One journey and its derived data; the shared catalogue and public sources stay
+         *             untouched (Engine Spec §4.2 `delete_journey`).
+         *         ACCOUNT: Every journey of one owner plus credentials and sessions (I4.09).
+         * @enum {string}
+         */
+        DeletionTarget: "journey" | "account";
         /**
          * DevFixtureEnvelope
          * @description Success document of the fetch-one route.
@@ -1061,6 +2319,229 @@ export interface components {
             [key: string]: string | number | boolean | null;
         };
         /**
+         * Evaluation
+         * @description One immutable, per-criterion judgement of an attempt (IDD §3.2; plan §7.1).
+         *
+         *     IDD §3.2 defines an Evaluation as the assessor's judgement of an attempt with "criterion
+         *     results, rationale, model/prompt metadata, disputes", and IDD §7.3 requires the aggregate to be
+         *     computed by published rules. The aggregate is therefore a stored result of
+         *     `aggregate_criterion_results`, not a model opinion: `AssessorProposal` has no field for it.
+         *
+         *     Attributes:
+         *         id: `evaluation:<uuid7>` identifier (D-04).
+         *         attempt_id: Attempt judged (IDD §3.3 `EVALUATES`).
+         *         activity_id: Activity the attempt answers, so a projection can link the judgement without
+         *             re-reading the attempt.
+         *         rubric_id: Frozen rubric record the criteria came from (plan §7.1).
+         *         rubric_version: Exact rubric version judged, which must be the attempt's own version.
+         *         criterion_results: One result per rubric criterion, at least one.
+         *         aggregate: Verdict computed from the criterion results by the published rule set
+         *             (IDD §7.3), never asserted by the assessor. `aggregate_criterion_results` is the one
+         *             producer of this value: a single record cannot re-derive it without the rubric, so the
+         *             runtime computes it before constructing the evaluation and a reader re-derives it from
+         *             the rubric named by `rubric_id` and `rubric_version`.
+         *         observation_ids: Observations the judgement revealed, each once (IDD §3.3 `REVEALS`).
+         *         feedback: What the learner reads, one paragraph, written from the criterion results.
+         *         provenance: Prompt, model and run that produced the judgement (IDD §5.3).
+         *         evaluated_at: Assessment instant, supplied by the caller's clock.
+         */
+        Evaluation: {
+            /** Activity Id */
+            activity_id: string;
+            aggregate: components["schemas"]["RubricOutcome"];
+            /** Attempt Id */
+            attempt_id: string;
+            /** Criterion Results */
+            criterion_results: components["schemas"]["CriterionResult"][];
+            /**
+             * Evaluated At
+             * Format: date-time
+             */
+            evaluated_at: string;
+            /** Feedback */
+            feedback: string;
+            /** Id */
+            id: string;
+            /**
+             * Observation Ids
+             * @default []
+             */
+            observation_ids: string[];
+            provenance: components["schemas"]["EvaluatorProvenance"];
+            /** Rubric Id */
+            rubric_id: string;
+            /** Rubric Version */
+            rubric_version: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+        };
+        /**
+         * EvaluationReview
+         * @description One dispute or correction filed against an evaluation (I4.04; IDD §5.2).
+         *
+         *     A review has no identifier of its own: D-04 defines no `review:` prefix, so it is keyed by the
+         *     evaluation it reviews plus its kind and is recorded as an event. I4.04 keeps the original
+         *     and evaluation, creates a superseding evaluation where the review changes the judgement, and
+         *     marks the affected projection `needs_review` when the review is material.
+         *
+         *     Attributes:
+         *         evaluation_id: `evaluation:<uuid7>` evaluation under review.
+         *         attempt_id: `attempt:<uuid7>` attempt it judged, so the review keeps the submission
+         *         kind: Whether the learner disputes the judgement or supplies a correction.
+         *         rationale: What the learner says, one paragraph.
+         *         material: Whether the review is material enough to send the projection to review (I4.04).
+         *         superseding_evaluation_id: Evaluation that replaced the reviewed one, or `None` while the
+         *             review is unresolved (I4.04 "a later independent attempt may resolve").
+         *         requested_at: When the review was requested, supplied by the caller's clock.
+         */
+        EvaluationReview: {
+            /** Attempt Id */
+            attempt_id: string;
+            /** Evaluation Id */
+            evaluation_id: string;
+            kind: components["schemas"]["EvaluationReviewKind"];
+            /** Material */
+            material: boolean;
+            /** Rationale */
+            rationale: string;
+            /**
+             * Requested At
+             * Format: date-time
+             */
+            requested_at: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Superseding Evaluation Id */
+            superseding_evaluation_id?: string | null;
+        };
+        /**
+         * EvaluationReviewEnvelope
+         * @description Success envelope of one filed review.
+         *
+         *     Attributes:
+         *         operation: Registered operation that recorded the review, `review_evaluation`.
+         *         run_id: Operation run identifier of the filing, or of the original filing on a replay.
+         *         status: Always `complete`.
+         *         result: The committed review and the superseding judgement when an explicit resolution kept
+         *             one.
+         */
+        EvaluationReviewEnvelope: {
+            /** Operation */
+            operation: string;
+            result: components["schemas"]["EvaluationReviewFiling"];
+            /** Run Id */
+            run_id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * EvaluationReviewFiling
+         * @description The filing `review_evaluation` returns.
+         *
+         *     Attributes:
+         *         run_id: Operation run that recorded the review.
+         *         review: The committed dispute or correction, keyed by the judgement and kind it reviews.
+         *         superseding_evaluation: The judgement that replaced the reviewed one when an explicit
+         *             resolution kept it, or `None` while the review is unresolved. A filing never replaces
+         *             the judgement it argues about.
+         *         replayed: True when an identical review of this judgement and kind was already filed, so
+         *             nothing was written for this call.
+         */
+        EvaluationReviewFiling: {
+            /** Replayed */
+            replayed: boolean;
+            review: components["schemas"]["EvaluationReview"];
+            /** Run Id */
+            run_id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            superseding_evaluation?: components["schemas"]["Evaluation"] | null;
+        };
+        /**
+         * EvaluationReviewKind
+         * @description What kind of review a learner filed against an evaluation (I4.04; IDD §7.2).
+         *
+         *     I4.04 implements "a learner dispute or correction", and IDD §5.2 keeps both visible: "User
+         *     disputes do not erase previous evaluations or automatically prove competence".
+         *
+         *     Attributes:
+         *         DISPUTE: The learner challenges a judgement (I4.04; IDD §5.2).
+         *         CORRECTION: The learner supplies a correction, for example a reviewed claim (I4.04).
+         * @enum {string}
+         */
+        EvaluationReviewKind: "dispute" | "correction";
+        /**
+         * EvaluatorProvenance
+         * @description Which prompt, model and run produced one evaluation (IDD §5.3; Engine Spec §3.1).
+         *
+         *     IDD §5.3 requires the evaluation record to store "model and prompt versions, run ID", because
+         *     IDD §6.4 forbids silently changing old grades when the provider changes. It records provenance
+         *     only: no key, endpoint or prompt text, so a stored evaluation is safe to read and cannot
+         *     redirect a later call.
+         *
+         *     Attributes:
+         *         prompt_version: Version of the assessor prompt, for example `assessor/v1`.
+         *         model: Provider model identifier recorded for provenance.
+         *         run_id: `run:<uuid7>` operation run the evaluation belongs to.
+         */
+        EvaluatorProvenance: {
+            /** Model */
+            model: string;
+            /** Prompt Version */
+            prompt_version: string;
+            /** Run Id */
+            run_id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+        };
+        /**
+         * EvidenceMethod
+         * @description How one piece of evidence was obtained (IDD §5.1 evidence-method table).
+         *
+         *     One member per row of the IDD §5.1 table; the value is the snake-case form of the row's method
+         *     name. The row's limitation is repeated in each comment because it is the reason a method may or
+         *     may not appear in `DEMONSTRATION_METHODS`.
+         *
+         *     Attributes:
+         *         CV_LINKEDIN_EXPORT: Documented claims of experience; not independently verified.
+         *         CANDIDATE_CORRECTION: Self-reported knowledge or a disputed mapping; never competence.
+         *         WRITTEN_EXPLANATION: Conceptual reasoning judged against a rubric.
+         *         PASTED_CODE: Static reasoning and visible code properties; no claim of execution or tests.
+         *         EXTERNAL_ARTEFACT_LINK: A reference for later or permitted review; unassessed until
+         *             genuinely inspected.
+         *         READING_OR_LESSON_COMPLETION: Activity exposure only; never sufficient for mastery.
+         *         OBJECTIVE_TEST_OR_HUMAN_REVIEW: Specific checked behaviour within the scope of the test or
+         *             review that was actually available.
+         * @enum {string}
+         */
+        EvidenceMethod: "cv_linkedin_export" | "candidate_correction" | "written_explanation" | "pasted_code" | "external_artefact_link" | "reading_or_lesson_completion" | "objective_test_or_human_review";
+        /**
          * Experience
          * @description One work or project experience claim with the sources that support it.
          *
@@ -1106,6 +2587,166 @@ export interface components {
             technology_ids: string[];
         };
         /**
+         * ExportRenderEnvelope
+         * @description Success envelope of one export render.
+         *
+         *     Attributes:
+         *         operation: Registered operation that produced and filed the artefact, `export_journey`.
+         *         run_id: Operation run identifier of the render, or of the original render on a replay.
+         *         status: Always `complete`; a client reads the failure envelope instead on a failure.
+         *         result: The export document and whether this call replayed an earlier commit.
+         */
+        ExportRenderEnvelope: {
+            /** Operation */
+            operation: string;
+            result: components["schemas"]["ExportRenderResult"];
+            /** Run Id */
+            run_id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * ExportRenderResult
+         * @description The committed artefact `export_journey` returns.
+         *
+         *     Attributes:
+         *         run_id: Operation run that rendered and filed the export, or the original run on a replay.
+         *         export: The engine's export document: Markdown, the eight sections, the three appendices,
+         *             the metadata-only source manifest, the anonymised master prompt, every warning and the
+         *             content hash of the Markdown it returns.
+         *         replayed: True when this call returned the artefact its replay key already committed, so
+         *             nothing was rendered or written again.
+         */
+        ExportRenderResult: {
+            export: components["schemas"]["JourneyExport"];
+            /** Replayed */
+            replayed: boolean;
+            /** Run Id */
+            run_id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+        };
+        /**
+         * ExposureEnvelope
+         * @description Success envelope of one recorded exposure.
+         *
+         *     Attributes:
+         *         operation: Registered operation that appended the event, `record_exposure`.
+         *         status: Always `complete`.
+         *         result: The event and the assistance the next attempt must carry.
+         */
+        ExposureEnvelope: {
+            /**
+             * Operation
+             * @default record_exposure
+             * @constant
+             */
+            operation: "record_exposure";
+            result: components["schemas"]["ExposureResult"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * ExposureKind
+         * @description The three exposures one activity can record (I3.11; T16; IDD §5.2 row 7).
+         *
+         *     IDD §5.2 row 7 says a checked-off lesson or a viewed answer "updates activity progress only and
+         *     never a skill state", and Engine Spec §5.3 keeps hints, direct solutions and unassisted answers
+         *     distinguishable. The members are exactly the three cases the card names, and each one states
+         *     what the next attempt carries through `EXPOSURE_ASSISTANCE`.
+         *
+         *     Attributes:
+         *         READING_COMPLETED: The learner finished reading the lesson (IDD §5.2 "completed reading";
+         *             Engine Spec §5.2 "activity exposure").
+         *         HINT_VIEWED: The learner revealed a hint (Engine Spec §5.3 "Hints").
+         *         SOLUTION_VIEWED: The learner revealed the direct solution (Engine Spec §5.3 "direct
+         *             solutions"; IDD §5.3 "a skip or revealed answer updates ... assistance metadata").
+         * @enum {string}
+         */
+        ExposureKind: "reading_completed" | "hint_viewed" | "solution_viewed";
+        /**
+         * ExposureResult
+         * @description One recorded or replayed exposure, with the assistance the next attempt must carry.
+         *
+         *     Attributes:
+         *         event_id: `event:<uuid7>` identifier of the appended exposure event.
+         *         session_id: Session the exposure happened in.
+         *         activity_id: Activity the exposed lesson teaches.
+         *         lesson_version: Exact lesson version the learner saw.
+         *         objective_id: Objective the lesson pins.
+         *         objective_version: Exact objective version the lesson was materialised against.
+         *         kind: Which of the three exposures was recorded.
+         *         assistance: Assistance this exposure records.
+         *         next_attempt_assistance: Strongest assistance of the activity's exposures, which the next
+         *             attempt must carry.
+         *         source_ids: Captured sources the learner was exposed to, each once.
+         *         resource_ids: Canonical resources involved, each once.
+         *         observed_at: Commit instant the event carries, timezone-aware.
+         *         replayed: True when the replay key already committed this event and nothing was written.
+         */
+        ExposureResult: {
+            /** Activity Id */
+            activity_id: string;
+            assistance: components["schemas"]["AssistanceLevel"];
+            /** Event Id */
+            event_id: string;
+            kind: components["schemas"]["ExposureKind"];
+            lesson_version: components["schemas"]["RecordVersion"];
+            next_attempt_assistance: components["schemas"]["AssistanceLevel"];
+            /** Objective Id */
+            objective_id: string;
+            objective_version: components["schemas"]["RecordVersion"];
+            /**
+             * Observed At
+             * Format: date-time
+             */
+            observed_at: string;
+            /** Replayed */
+            replayed: boolean;
+            /**
+             * Resource Ids
+             * @default []
+             */
+            resource_ids: string[];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Session Id */
+            session_id: string;
+            /**
+             * Source Ids
+             * @default []
+             */
+            source_ids: string[];
+        };
+        /**
          * FailureEnvelope
          * @description Stable failure shape of every non-2xx response, including unknown routes.
          *
@@ -1141,8 +2782,11 @@ export interface components {
          *             environment is exactly `dev`, so an unknown environment fails closed.
          *         live_provider: Whether a real provider endpoint is configured (`fixture` mode makes no
          *             HTTP call).
-         *         streaming_chat: Reserved for S4-02; no streaming route exists at I0, so it stays False
-         *             rather than claiming a capability.
+         *         streaming_chat: Whether this build serves a streamed tutor turn. True: one named event
+         *             stream, `GET /api/v1/operations/{run_id}/events`, carries a tutor turn as provisional
+         *             `text_delta` frames followed by the one validated `completed` frame, and
+         *             `GET /api/v1/operations/{run_id}` is the documented polling fallback for a client that
+         *             cannot hold the connection open.
          */
         FeatureFlags: {
             /** Dev Fixtures */
@@ -1914,6 +3558,39 @@ export interface components {
             week_capacity_minutes: number[];
         };
         /**
+         * JourneyDeletionEnvelope
+         * @description Success envelope of one journey deletion.
+         *
+         *     Attributes:
+         *         operation: Registered operation that committed the deletion, `delete_journey`.
+         *         run_id: Operation run identifier the receipt's transaction belongs to.
+         *         journey_id: Journey the receipt states it removed, so a caller confirms the target it asked
+         *             for without reading the count list.
+         *         status: Always `complete`; a client reads the failure envelope instead on a failure.
+         *         result: The verified receipt with one count per inventory family.
+         */
+        JourneyDeletionEnvelope: {
+            /** Journey Id */
+            journey_id: string;
+            /** Operation */
+            operation: string;
+            result: components["schemas"]["DeletionReceipt"];
+            /** Run Id */
+            run_id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
          * JourneyDetailResult
          * @description The journey document a create, read or update returns.
          *
@@ -1974,6 +3651,59 @@ export interface components {
              * @constant
              */
             status: "complete";
+        };
+        /**
+         * JourneyExport
+         * @description One portable export of an approved journey (Engine Spec §12; LKRES §8; I4.06).
+         *
+         *     It is the artefact the learner downloads or keeps in Obsidian: one Markdown document, its eight
+         *     sections, its three appendices, the source manifest, the anonymised master prompt and the
+         *     warnings a renderer raised. The export is deterministic for a plan version, which the content
+         *     hash makes checkable; a warning states honestly what the renderer could not include rather than
+         *     filling the gap with invented content (Engine Spec §12 "show that honestly" for an unavailable
+         *     objective or resource).
+         *
+         *     Attributes:
+         *         plan_id: `plan:<uuid7>` approved plan the export renders.
+         *         plan_version: Exact approved plan version; a regenerated draft is never exported under it.
+         *         markdown: The complete `obsidian.md` document.
+         *         sections: The eight named sections, in order (IDD §7.1; Engine Spec §12).
+         *         appendices: The three named appendices, in order (IDD §7.1).
+         *         source_manifest: One metadata-only entry per source behind the export (LKRES §8).
+         *         master_prompt: Appendix B's copy-ready anonymised tutor prompt (Engine Spec §12).
+         *         warnings: Non-fatal renderer warnings in emission order, for example an unavailable
+         *             objective the export states rather than invents.
+         *         content_hash: SHA-256 of `markdown`, so a reader or cache can detect a changed export.
+         */
+        JourneyExport: {
+            /** Appendices */
+            appendices: components["schemas"]["PlanAppendixContent"][];
+            /** Content Hash */
+            content_hash: string;
+            /** Markdown */
+            markdown: string;
+            master_prompt: components["schemas"]["MasterPrompt"];
+            /** Plan Id */
+            plan_id: string;
+            plan_version: components["schemas"]["RecordVersion"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Sections */
+            sections: components["schemas"]["PlanSectionContent"][];
+            /**
+             * Source Manifest
+             * @default []
+             */
+            source_manifest: components["schemas"]["SourceManifestEntry"][];
+            /**
+             * Warnings
+             * @default []
+             */
+            warnings: components["schemas"]["Warning"][];
         };
         /**
          * JourneyListEnvelope
@@ -2092,6 +3822,285 @@ export interface components {
          */
         KnowledgeStatus: "proposed" | "pending_review" | "accepted" | "rejected";
         /**
+         * LearningNotebook
+         * @description The notebook a learner works in, keyed by its journey and the plan version it selects.
+         *
+         *     LKRES §3 defines the notebook as holding a selected plan version, source selections, active pack
+         *     references and notes, "one per journey". D-04 defines no `notebook:` prefix (finding F-03), so
+         *     the record is identified by its journey and the plan version it is pinned to instead of an
+         *     invented identifier: a plan revision is what moves a notebook on, and the store keys it by
+         *     those fields.
+         *
+         *     Attributes:
+         *         journey_id: `journey:<uuid7>` journey the notebook belongs to; the authorisation scope still
+         *             comes from the authenticated invocation, never from this payload (plan §5).
+         *         plan_id: `plan:<uuid7>` plan the notebook is working against.
+         *         plan_version: Exact approved plan version selected, so a regenerated draft cannot change
+         *             what the notebook shows (PRD US-09; Engine Spec §5.2 step 9).
+         *         selected_snapshot_ids: Snapshots the learner selected, each once (LKRES §3 "selected plan
+         *             version, source selections"; §5 `select_notebook_sources`).
+         *         excluded_snapshot_ids: Snapshots the learner excluded, each once, disjoint from the selected
+         *             ones (LKRES §3 "user exclusions"; §6 "Explicitly deselected sources stay excluded").
+         *         active_packs: Frozen pack versions the notebook currently reads, one per pack (LKRES §3
+         *             "active pack references"; §3 "Lesson references a frozen pack version").
+         *         note_ids: Private notes referenced by identifier, each once. Notes stay separate records so
+         *             a plan revision does not copy them and LKRES §8's "preserve a saved draft" holds.
+         */
+        LearningNotebook: {
+            /**
+             * Active Packs
+             * @default []
+             */
+            active_packs: components["schemas"]["SourcePackRef"][];
+            /**
+             * Excluded Snapshot Ids
+             * @default []
+             */
+            excluded_snapshot_ids: string[];
+            /** Journey Id */
+            journey_id: string;
+            /**
+             * Note Ids
+             * @default []
+             */
+            note_ids: string[];
+            /** Plan Id */
+            plan_id: string;
+            plan_version: components["schemas"]["RecordVersion"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Selected Snapshot Ids
+             * @default []
+             */
+            selected_snapshot_ids: string[];
+        };
+        /**
+         * Lesson
+         * @description One frozen, materialised lesson for one activity (LKRES §3; Engine Spec §4.2).
+         *
+         *     I3.05 materialises it from a `ready` or explicitly accepted `limited` pack and freezes the
+         *     activity's rubric and objective versions with it. LKRES §3 makes the pins mandatory: "Refresh or
+         *     selection changes create a new pack revision; historical turns and assessments retain original
+         *     references", so a lesson names one exact pack version, one objective version and one rubric
+         *     version, and a later revision is a new lesson version rather than an edit.
+         *
+         *     Attributes:
+         *         activity_id: `activity:<uuid7>` activity the lesson teaches.
+         *         version: Monotonic lesson version; a new pack, objective or rubric version creates a new
+         *             one rather than rewriting this lesson (LKRES §3).
+         *         pack: The frozen pack identity and version the lesson reads (LKRES §3 "Lesson references a
+         *             frozen pack version").
+         *         objective_id: Objective the lesson teaches (LKRES §3 "activity/objective IDs and versions").
+         *         objective_version: Exact objective version the lesson was materialised against.
+         *         rubric_version: Exact rubric version the lesson displays, which is also the version an
+         *             attempt must name (Engine Spec §3.1 "Rubric / Lesson"; PRD §5 rule 1).
+         *         body: The lesson body the learner reads, rendered from records.
+         *         exercise: The prompt and assessment conditions the learner answers.
+         *         citations: Claim-to-passage citations of the body, each pinned to this lesson's pack version
+         *             (LKRES §3, §7).
+         */
+        Lesson: {
+            /** Activity Id */
+            activity_id: string;
+            /** Body */
+            body: string;
+            /**
+             * Citations
+             * @default []
+             */
+            citations: components["schemas"]["Citation"][];
+            /** Exercise */
+            exercise: string;
+            /** Objective Id */
+            objective_id: string;
+            objective_version: components["schemas"]["RecordVersion"];
+            pack: components["schemas"]["SourcePackRef"];
+            /** Rubric Version */
+            rubric_version: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            version: components["schemas"]["RecordVersion"];
+        };
+        /**
+         * LessonEnvelope
+         * @description Success envelope of one lesson materialisation.
+         *
+         *     Attributes:
+         *         operation: Registered operation that produced the lesson, `materialise_lesson`.
+         *         status: Always `complete`.
+         *         result: The frozen lesson with its pins and generation provenance.
+         */
+        LessonEnvelope: {
+            /**
+             * Operation
+             * @default materialise_lesson
+             * @constant
+             */
+            operation: "materialise_lesson";
+            result: components["schemas"]["LessonMaterialisationResult"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * LessonMaterialisationResult
+         * @description One materialised or replayed lesson version with its frozen pins and generation provenance.
+         *
+         *     Attributes:
+         *         lesson: The frozen lesson contract record, with its body, exercise and validated citations.
+         *         rubric_id: `rubric:<slug>` rubric record the lesson was frozen against.
+         *         pack_status: Status of the pinned pack version when the lesson was materialised.
+         *         accepted_limited_pack: Whether the learner explicitly accepted a limited pack.
+         *         limited_objective_ids: Objectives the lesson is marked limited for; empty for a fully
+         *             supported lesson.
+         *         prompt_version: Prompt version the fresh proposal came from, or `None` on a replay.
+         *         model_version: Model identifier the fresh proposal came from, or `None` on a replay.
+         *         usage: Reported usage of the fresh generation; unknown on a replay, never zero.
+         *         replayed: True when an identical pin set returned the stored version without a model call.
+         */
+        LessonMaterialisationResult: {
+            /** Accepted Limited Pack */
+            accepted_limited_pack: boolean;
+            lesson: components["schemas"]["Lesson"];
+            /**
+             * Limited Objective Ids
+             * @default []
+             */
+            limited_objective_ids: string[];
+            /** Model Version */
+            model_version?: string | null;
+            pack_status: components["schemas"]["LessonSourcePackStatus"];
+            /** Prompt Version */
+            prompt_version?: string | null;
+            /** Replayed */
+            replayed: boolean;
+            /** Rubric Id */
+            rubric_id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            usage: components["schemas"]["Usage"];
+        };
+        /**
+         * LessonSourcePack
+         * @description One immutable, versioned selection of sources for one activity (LKRES §3, §4 step 8).
+         *
+         *     A pack is the unit a lesson reads: it names the objective and activity versions it was built
+         *     for, the snapshots a learner authorised, the coverage it reached, and whether it is `ready`,
+         *     `limited` or `blocked`. LKRES §4 step 8 makes a non-ready status explainable and a ready status
+         *     silent:
+         *
+         *     * `limited` and `blocked` must carry a non-empty explanation and at least one unresolved facet
+         *       or reason, so a pack cannot be quietly short of evidence.
+         *     * `ready` must carry none of them, so a complete pack cannot also claim a gap.
+         *
+         *     Attributes:
+         *         id: `pack:<uuid7>` identifier (D-04). Selection or refresh changes create a new version,
+         *             never new contents under an old identifier (LKRES §3).
+         *         version: Monotonic pack version; every citation names the version it was validated against.
+         *         activity_id: Activity the pack is prepared for (LKRES §3 "activity/objective IDs").
+         *         objective_id: Objective the pack teaches (LKRES §3; Engine Spec §3.1 LearningObjective).
+         *         objective_version: Version of that objective the coverage was computed against, so a later
+         *             objective revision cannot be read as covered by this pack (LKRES §3).
+         *         selected_snapshot_ids: Snapshots the pack selected, each once. Empty is legitimate for a
+         *             `blocked` pack that found nothing it may use (LKRES §4 step 8).
+         *         coverage: Facet coverage of the objective by those snapshots (LKRES §3).
+         *         policy_version: Selection policy the pack was built under (LKRES §3; plan §5).
+         *         user_exclusions: Sources the learner excluded, each once (LKRES §3 "user exclusions"; §6
+         *             "Explicitly deselected sources stay excluded").
+         *         status: Whether the pack may carry a lesson (LKRES §3, §4 step 8).
+         *         unresolved_facets: Facets this pack could not resolve (LKRES §3, §4 step 8).
+         *         reasons: Why the pack is `limited` or `blocked` (LKRES §3, §4 step 8 "Save reasons").
+         *         explanation: The explanation a learner reads, required for `limited` and `blocked`.
+         *         research_run_ids: Research runs that contributed sources, each once (LKRES §5
+         *             `prepare_source_pack` returns "research run refs").
+         */
+        LessonSourcePack: {
+            /** Activity Id */
+            activity_id: string;
+            coverage: components["schemas"]["CoverageReport"];
+            /** Explanation */
+            explanation?: string | null;
+            /** Id */
+            id: string;
+            /** Objective Id */
+            objective_id: string;
+            objective_version: components["schemas"]["RecordVersion"];
+            /** Policy Version */
+            policy_version: string;
+            /**
+             * Reasons
+             * @default []
+             */
+            reasons: string[];
+            /**
+             * Research Run Ids
+             * @default []
+             */
+            research_run_ids: string[];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Selected Snapshot Ids
+             * @default []
+             */
+            selected_snapshot_ids: string[];
+            status: components["schemas"]["LessonSourcePackStatus"];
+            /**
+             * Unresolved Facets
+             * @default []
+             */
+            unresolved_facets: string[];
+            /**
+             * User Exclusions
+             * @default []
+             */
+            user_exclusions: string[];
+            version: components["schemas"]["RecordVersion"];
+        };
+        /**
+         * LessonSourcePackStatus
+         * @description Whether a frozen source pack can carry a lesson (LKRES §3, §4 step 8).
+         *
+         *     The three members are the specification's own status values, in its own order; `ready` is the
+         *     only one that carries no caveat.
+         *
+         *     Attributes:
+         *         READY: Mandatory coverage is adequate, so the pack may carry a lesson (LKRES §3 status
+         *             `ready`; §4 step 8 "Publish pack when mandatory coverage is adequate").
+         *         LIMITED: The lesson can be delivered only with explicit missing facets (LKRES §3 status
+         *             `limited`; §4 step 8 "else publish `limited` with explicit missing facets").
+         *         BLOCKED: The minimum lesson cannot responsibly be delivered (LKRES §3 status `blocked`;
+         *             §4 step 8; §9 "blocked" state).
+         * @enum {string}
+         */
+        LessonSourcePackStatus: "ready" | "limited" | "blocked";
+        /**
          * LlmMode
          * @description How the engine reaches model output (plan section 7).
          * @enum {string}
@@ -2164,6 +4173,82 @@ export interface components {
             schema_version: 1;
         };
         /**
+         * ManifestPassage
+         * @description One passage a turn retrieved, with the version and rank it was retrieved at.
+         *
+         *     Attributes:
+         *         span_id: `span:<uuid7>` passage the turn may cite (LKRES §3 "source span ID").
+         *         snapshot_id: `source:<uuid7>` snapshot the passage belongs to.
+         *         snapshot_version: Exact snapshot version the passage was read from, so a later refresh
+         *             cannot change what an answer rested on (LKRES §3, §4.1).
+         *         pack_id: `pack:<uuid7>` pack the passage was selected under.
+         *         pack_version: Exact pack version, because "refresh or selection changes create a new pack
+         *             revision" and a turn names the version it used (LKRES §3).
+         *         origin: Where the passage came from in the LKRES §4 retrieval order.
+         *         rank: One-based position in the ranking; a manifest ranks every passage it kept.
+         *         tokens: Exact token share the passage consumed, in whole tokens.
+         *         reason: Why the passage was retrieved, in rank terms (LKRES §4 "ranking reasons"; I3.04).
+         */
+        ManifestPassage: {
+            origin: components["schemas"]["PassageOrigin"];
+            /** Pack Id */
+            pack_id: string;
+            pack_version: components["schemas"]["RecordVersion"];
+            /** Rank */
+            rank: number;
+            /** Reason */
+            reason: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Snapshot Id */
+            snapshot_id: string;
+            snapshot_version: components["schemas"]["RecordVersion"];
+            /** Span Id */
+            span_id: string;
+            /** Tokens */
+            tokens: number;
+        };
+        /**
+         * MasterPrompt
+         * @description The copy-ready, anonymised tutor prompt the export appends as Appendix B (IDD §7.1).
+         *
+         *     Engine Spec §12 requires "a copy-ready self-contained anonymised tutor master prompt including
+         *     the actual syllabus", and IDD §7.1 adds that it must contain "No contact details or unnecessary
+         *     private identifiers". The prompt text embeds the syllabus and the selected sources; the two
+         *     identifier lists record what it embeds so a reader can check it against the plan and the
+         *     manifest, and neither list can carry a person, an employer or a URL.
+         *
+         *     Attributes:
+         *         text: The prompt itself, copy-ready for an external tutor.
+         *         objective_ids: Objectives whose syllabus the prompt embeds, each once.
+         *         source_snapshot_ids: Snapshots the prompt instructs the tutor to use, each once (LKRES §8
+         *             "the standalone external tutor prompt embeds actual curriculum and source manifest").
+         */
+        MasterPrompt: {
+            /**
+             * Objective Ids
+             * @default []
+             */
+            objective_ids: string[];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Source Snapshot Ids
+             * @default []
+             */
+            source_snapshot_ids: string[];
+            /** Text */
+            text: string;
+        };
+        /**
          * MetaResponse
          * @description The whole `/api/v1/meta` document.
          *
@@ -2193,6 +4278,467 @@ export interface components {
              */
             schema_version: 1;
         };
+        /**
+         * NextAction
+         * @description The one activity the engine recommends next, with its reason (I4.05; IDD §7.3).
+         *
+         *     IDD §7.3 permits only a focused recommendation: "Offer a focused follow-up within the remaining
+         *     scheduled time, with a clear reason. Do not silently reschedule the whole programme." The
+         *     recommendation therefore names an activity of the approved plan and why it comes next; it never
+         *     carries a new schedule.
+         *
+         *     Attributes:
+         *         activity_id: `activity:<uuid7>` activity of the approved plan to work on next.
+         *         title: Its title, so the dashboard needs no second lookup (PRD flow B step 1).
+         *         minutes: Its exact integer effort, so the learner sees the commitment.
+         *         reason: Why this activity is next, one paragraph, including the evidence it follows from
+         *             (IDD §7.3 "with a clear reason").
+         *         objective_ids: Objectives it advances, each once.
+         *         evidence_ids: Evidence that motivated the recommendation, each once.
+         */
+        NextAction: {
+            /** Activity Id */
+            activity_id: string;
+            /**
+             * Evidence Ids
+             * @default []
+             */
+            evidence_ids: string[];
+            /** Minutes */
+            minutes: number;
+            /**
+             * Objective Ids
+             * @default []
+             */
+            objective_ids: string[];
+            /** Reason */
+            reason: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Title */
+            title: string;
+        };
+        /**
+         * NextActionReport
+         * @description Result of `get_next_action`: one recommendation pinned to a plan version and watermark.
+         *
+         *     Attributes:
+         *         plan_id: `plan:<uuid7>` approved plan the recommendation comes from.
+         *         plan_version: Exact approved plan version it was selected in.
+         *         watermark: Event watermark the recommendation was projected at, so a later rebuild can be
+         *             compared with it (Engine Spec §3.1).
+         *         next_action: The recommended activity, or `None` when nothing in the plan is schedulable
+         *             within the remaining time (IDD §7.3).
+         */
+        NextActionReport: {
+            next_action?: components["schemas"]["NextAction"] | null;
+            /** Plan Id */
+            plan_id: string;
+            plan_version: components["schemas"]["RecordVersion"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Watermark */
+            watermark: number;
+        };
+        /**
+         * NotebookDocument
+         * @description The journey's notebook: its versioned selection, pin and the sources it names.
+         *
+         *     Attributes:
+         *         notebook: The stored `LearningNotebook` contract record: plan pin, selected and excluded
+         *             snapshots, active packs and note references.
+         *         version: Optimistic version of the stored notebook row, at least 1.
+         *         sources: One view per listed snapshot, in the notebook's selected-then-excluded order.
+         */
+        NotebookDocument: {
+            notebook: components["schemas"]["LearningNotebook"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Sources
+             * @default []
+             */
+            sources: components["schemas"]["NotebookSourceView"][];
+            version: components["schemas"]["RecordVersion"];
+        };
+        /**
+         * NotebookEnvelope
+         * @description Success envelope of the notebook read.
+         *
+         *     Attributes:
+         *         status: Always `complete`.
+         *         result: The versioned selection and the sources it names.
+         */
+        NotebookEnvelope: {
+            result: components["schemas"]["NotebookDocument"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * NotebookMaterial
+         * @description Which of the three I1 intake paths produced one notebook preview.
+         *
+         *     The member travels with the preview so a reader can tell extracted PDF text from a fetched page
+         *     or a pasted note without inferring it from the shape of the value.
+         *
+         *     Attributes:
+         *         TEXT: Text the learner supplied directly, normalised by the I1 input-text rule.
+         *         PDF: Text the I1 PDF preview extracted behind the upload gates.
+         *         URL: Text the I1 fixture transport resolved from one locator.
+         * @enum {string}
+         */
+        NotebookMaterial: "text" | "pdf" | "url";
+        /**
+         * NotebookPreviewDocument
+         * @description One editable preview of private material, before any source is stored.
+         *
+         *     The document carries the exact text the learner edits and confirms, its content hash and the
+         *     metadata the snapshot will record. It is not a snapshot: the handle is process-local, nothing
+         *     has been written, and a confirmation names only this handle and hash.
+         *
+         *     Attributes:
+         *         preview_id: Process-local `preview:<uuid7>` handle of this preview.
+         *         material: Which intake path produced the text (`text`, `pdf` or `url`).
+         *         text: The previewed text, already in the ingest offset space.
+         *         content_hash: Lowercase or uppercase SHA-256 of the stored UTF-8 bytes of `text`.
+         *         locator: Canonical or private locator the text came from.
+         *         title: Display title the snapshot will record.
+         *         applicability: What the material applies to.
+         *         publisher: Publisher or site name when known, otherwise `None`.
+         *         pages: Page locators for a previewed PDF, in page order; empty for other material.
+         *         page_count: Pages the parser reported for a PDF, or `None` when no parser ran.
+         *         parser: Parser identity the PDF gate reported, or `None`.
+         *         captured_at: Capture date the URL transport reported, or `None`.
+         */
+        NotebookPreviewDocument: {
+            /** Applicability */
+            applicability: string;
+            /** Captured At */
+            captured_at?: string | null;
+            /** Content Hash */
+            content_hash: string;
+            /** Locator */
+            locator: string;
+            material: components["schemas"]["NotebookMaterial"];
+            /** Page Count */
+            page_count?: number | null;
+            /**
+             * Pages
+             * @default []
+             */
+            pages: components["schemas"]["NotebookPreviewPageDocument"][];
+            /** Parser */
+            parser?: string | null;
+            /** Preview Id */
+            preview_id: string;
+            /** Publisher */
+            publisher?: string | null;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Text */
+            text: string;
+            /** Title */
+            title: string;
+        };
+        /**
+         * NotebookPreviewEnvelope
+         * @description Success envelope of one private-source preview.
+         *
+         *     Attributes:
+         *         status: Always `complete`; nothing has been stored yet.
+         *         result: The editable preview with its handle, hash and metadata.
+         */
+        NotebookPreviewEnvelope: {
+            result: components["schemas"]["NotebookPreviewDocument"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * NotebookPreviewPageDocument
+         * @description One page locator of a previewed PDF, in the same offset space as the previewed text.
+         *
+         *     Attributes:
+         *         page_number: One-based page number.
+         *         start: Zero-based code-point offset where the page starts.
+         *         end: Exclusive code-point offset where the page ends.
+         */
+        NotebookPreviewPageDocument: {
+            /** End */
+            end: number;
+            /** Page Number */
+            page_number: number;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Start */
+            start: number;
+        };
+        /**
+         * NotebookSelectionEnvelope
+         * @description Success envelope of one notebook selection revision.
+         *
+         *     Attributes:
+         *         status: Always `complete`.
+         *         result: The committed revision and the stored selection it produced.
+         */
+        NotebookSelectionEnvelope: {
+            result: components["schemas"]["NotebookSelectionResult"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * NotebookSelectionResult
+         * @description One committed notebook revision and the versioned selection it produced.
+         *
+         *     Attributes:
+         *         revision: The `NotebookSelectionRevision` the commit produced, with both versions and the
+         *             reason the learner read.
+         *         notebook: The stored selection after the revision.
+         *         version: Optimistic version of the stored notebook row, which equals the revision's
+         *             `notebook_version`.
+         */
+        NotebookSelectionResult: {
+            notebook: components["schemas"]["LearningNotebook"];
+            revision: components["schemas"]["NotebookSelectionRevision"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            version: components["schemas"]["RecordVersion"];
+        };
+        /**
+         * NotebookSelectionRevision
+         * @description One versioned change to a notebook's source selection (I3.03; LKRES §3, §6).
+         *
+         *     `select_notebook_sources` writes "add and exclude in one commit, disjoint sets, a new notebook
+         *     version" (I3.03), so the revision records the change as one step: the versions before and after,
+         *     the resulting selections and the packs they activate. LKRES §3 keeps refresh and selection
+         *     changes as revisions, so no earlier revision is rewritten.
+         *
+         *     Attributes:
+         *         journey_id: `journey:<uuid7>` journey the notebook belongs to, as on `LearningNotebook`.
+         *         plan_id: `plan:<uuid7>` plan the notebook works against.
+         *         plan_version: Exact approved plan version the selection was made under.
+         *         notebook_version: The notebook version this revision produced.
+         *         previous_version: The version this revision replaced, or `None` for the first revision.
+         *         selected_snapshot_ids: Snapshots selected after the revision, each once.
+         *         excluded_snapshot_ids: Snapshots excluded after the revision, each once and disjoint from
+         *             the selected ones (LKRES §6 "Explicitly deselected sources stay excluded").
+         *         active_packs: Pack versions the revision activates, one per pack.
+         *         reason: Why the selection changed, one paragraph the learner can read.
+         */
+        NotebookSelectionRevision: {
+            /**
+             * Active Packs
+             * @default []
+             */
+            active_packs: components["schemas"]["SourcePackRef"][];
+            /**
+             * Excluded Snapshot Ids
+             * @default []
+             */
+            excluded_snapshot_ids: string[];
+            /** Journey Id */
+            journey_id: string;
+            notebook_version: components["schemas"]["RecordVersion"];
+            /** Plan Id */
+            plan_id: string;
+            plan_version: components["schemas"]["RecordVersion"];
+            previous_version?: components["schemas"]["RecordVersion"] | null;
+            /** Reason */
+            reason: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Selected Snapshot Ids
+             * @default []
+             */
+            selected_snapshot_ids: string[];
+        };
+        /**
+         * NotebookSourceEnvelope
+         * @description Success envelope of one confirmed private source.
+         *
+         *     Attributes:
+         *         status: Always `complete`.
+         *         result: The committed source's metadata, hash, lineage and index rebuild.
+         */
+        NotebookSourceEnvelope: {
+            result: components["schemas"]["NotebookSourceReceiptDocument"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * NotebookSourceReceiptDocument
+         * @description One committed private notebook source, described by metadata, hash and lineage only.
+         *
+         *     Attributes:
+         *         source_id: Application-issued `source:<uuid7>` snapshot identifier.
+         *         version: Immutable snapshot version; always `1` for a captured source.
+         *         kind: Snapshot kind the commit recorded; the fixed `notebook_upload` value.
+         *         title: Display title the snapshot records.
+         *         locator: Private locator the text came from.
+         *         applicability: What the stored material applies to.
+         *         content_hash: SHA-256 of the exact stored UTF-8 bytes.
+         *         byte_count: Size of the stored text as UTF-8 bytes.
+         *         created_at: Commit instant the stored row carries, timezone-aware.
+         *         replayed: True when the commit returned an earlier attempt's receipt.
+         *         preview_id: Process-local handle of the preview the source was confirmed from.
+         *         visibility: Scope the stored source records; always journey-private.
+         *         lineage: The preview lineage stored beside the text.
+         *         index: The passage rebuild that ran after the commit.
+         *         policy_version: Admission policy the commit was produced under.
+         */
+        NotebookSourceReceiptDocument: {
+            /** Applicability */
+            applicability: string;
+            /** Byte Count */
+            byte_count: number;
+            /** Content Hash */
+            content_hash: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            index: components["schemas"]["PassageIndexDocument"];
+            /** Kind */
+            kind: string;
+            lineage: components["schemas"]["CapturedPreviewLineage"];
+            /** Locator */
+            locator: string;
+            /** Policy Version */
+            policy_version: string;
+            /** Preview Id */
+            preview_id: string;
+            /** Replayed */
+            replayed: boolean;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Source Id */
+            source_id: string;
+            /** Title */
+            title: string;
+            version: components["schemas"]["RecordVersion"];
+            visibility: components["schemas"]["SourceVisibility"];
+        };
+        /**
+         * NotebookSourceView
+         * @description One source the notebook selects or excludes, with the version a citation would name.
+         *
+         *     Attributes:
+         *         snapshot: The immutable snapshot metadata: version, kind, title, locator, applicability and
+         *             visibility. It is metadata only, so the notebook list never returns stored text.
+         *         selected: True when the learner selected this snapshot for future teaching.
+         *         excluded: True when the learner explicitly excluded it. LKRES §6 keeps an exclusion in force
+         *             until the learner names the snapshot as selected again.
+         *         available: True when at least one passage of this snapshot is still readable, so a client
+         *             can distinguish an addressable selection from a source that became unavailable.
+         */
+        NotebookSourceView: {
+            /** Available */
+            available: boolean;
+            /** Excluded */
+            excluded: boolean;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Selected */
+            selected: boolean;
+            snapshot: components["schemas"]["SourceSnapshot"];
+        };
+        /**
+         * OmissionKind
+         * @description Why one candidate passage is absent from a retrieval manifest (LKRES §4, §9; T24).
+         *
+         *     LKRES §4 requires "per-turn context manifests with source IDs/versions, ranking, omissions and
+         *     budget" and T24 forbids silently omitting a mandatory record, so an omission always names one
+         *     of these reasons instead of disappearing. The members are the four causes the specification
+         *     states: the budget, an exclusion, an inapplicable version and a duplicate.
+         *
+         *     Attributes:
+         *         TOKEN_BUDGET: The passage did not fit the turn's passage allotment (LKRES §4 "enforce ...
+         *             budget"; Engine Spec §4.4).
+         *         SCOPE_EXCLUDED: The learner deselected the source, and "explicitly deselected sources stay
+         *             excluded" (LKRES §6).
+         *         VERSION_INAPPLICABLE: The source does not apply to the target version (LKRES §4
+         *             "enforce version applicability"; §4.1).
+         *         DUPLICATE: The same passage or an equivalent one was already ranked (LKRES §4 "dedup").
+         * @enum {string}
+         */
+        OmissionKind: "token_budget" | "scope_excluded" | "version_inapplicable" | "duplicate";
         /**
          * OperationFailure
          * @description The error document a failed request carries in the envelope's `result`.
@@ -2228,6 +4774,881 @@ export interface components {
          * @enum {string}
          */
         OperationStatus: "complete" | "needs_input" | "partial" | "failed";
+        /**
+         * PackEnvelope
+         * @description Success envelope of one pack preparation.
+         *
+         *     Attributes:
+         *         operation: Registered operation that produced the pack, `prepare_source_pack`.
+         *         status: Always `complete`; the pack's own state is `result.pack.status`.
+         *         result: The prepared or reused pack, its sources and the research run it spent.
+         */
+        PackEnvelope: {
+            /**
+             * Operation
+             * @default prepare_source_pack
+             * @constant
+             */
+            operation: "prepare_source_pack";
+            result: components["schemas"]["PackPreparationResult"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * PackPreparationResult
+         * @description One prepared or reused pack, with the sources and the research run it spent.
+         *
+         *     Attributes:
+         *         pack: The committed or reused `LessonSourcePack` version, with its coverage and status.
+         *         activity_id: Activity the path named, repeated so a client can prove the pack answers it.
+         *         sources: Every source the preparation assessed or selected, in identifier order.
+         *         reused: True when the current pack was written for this exact request, whatever its status,
+         *             and no version was written.
+         *         researched: True only when a bounded research run was made.
+         *         research_run: The one research run this call made, or `None` when the library was adequate.
+         *         search_mode: Which research seam the preparation used; `fixture` contacted nothing.
+         *         library_source_count: Captured sources the scope held before any researched source.
+         */
+        PackPreparationResult: {
+            /** Activity Id */
+            activity_id: string;
+            /** Library Source Count */
+            library_source_count: number;
+            pack: components["schemas"]["LessonSourcePack"];
+            research_run?: components["schemas"]["ResearchRun"] | null;
+            /** Researched */
+            researched: boolean;
+            /** Reused */
+            reused: boolean;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** @default fixture */
+            search_mode: components["schemas"]["PackSearchMode"];
+            /**
+             * Sources
+             * @default []
+             */
+            sources: components["schemas"]["PackSourceView"][];
+        };
+        /**
+         * PackSearchMode
+         * @description How one `prepare_source_pack` call reaches public sources (D-23; card SEARCH.03).
+         *
+         *     It is closed on purpose. `fixture` reads the committed corpus and no socket; `live` asks the
+         *     configured `SearchProvider` and fetches through the `ContentExtractor`. The two never substitute
+         *     for each other, because a silent fallback would present a fixture pack as a live one.
+         *
+         *     Attributes:
+         *         FIXTURE: The injected fixture research adapter only; it makes no network call.
+         *         LIVE: The injected live research adapter only; it is bounded by the request's budget.
+         * @enum {string}
+         */
+        PackSearchMode: "fixture" | "live";
+        /**
+         * PackSourceView
+         * @description One source the preparation assessed or selected, with its reviewed evaluation.
+         *
+         *     Attributes:
+         *         snapshot: Immutable snapshot metadata: version, kind, title, locator, applicability and
+         *             visibility. It carries no stored text.
+         *         evaluation: The reviewed `SourceEvaluation`: authority, relevance, licence review, decision
+         *             and reasons.
+         *         stored: Whether this source is in the captured library after the preparation.
+         *         excerpt_available: Whether an indexed passage of this source may be shown; False for a
+         *             metadata-only or unavailable source.
+         *         card: Which source-panel state the learner is shown.
+         *         coverage_passage_ids: Indexed passages of this source that evidence a facet, each once.
+         */
+        PackSourceView: {
+            /** @default selected */
+            card: components["schemas"]["SourceCard"];
+            /**
+             * Coverage Passage Ids
+             * @default []
+             */
+            coverage_passage_ids: string[];
+            evaluation: components["schemas"]["SourceEvaluation"];
+            /** Excerpt Available */
+            excerpt_available: boolean;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            snapshot: components["schemas"]["SourceSnapshot"];
+            /** Stored */
+            stored: boolean;
+        };
+        /**
+         * PassageExcerpt
+         * @description One stored citation passage, exactly as the derived index holds it.
+         *
+         *     A citation names its passage by `span_id` and its snapshot by `snapshot_id`, and the stored
+         *     row is the only authority for the quoted excerpt. This document therefore carries the stored
+         *     text itself, its offsets' locator and the passage's own hash, so a reader can check a quote
+         *     byte for byte without opening the source. Nothing here is re-derived from a fetch or a rebuild:
+         *     only a passage the index already stored for this journey can be read.
+         *
+         *     Attributes:
+         *         span_id: `span:<uuid7>` identifier of the passage a citation names.
+         *         snapshot_id: `source:<uuid7>` snapshot the passage was cut from.
+         *         source_version: Version of the stored source record the chunk belongs to.
+         *         locator: Display locator of the chunk, for example the section or page it came from.
+         *         text: The exact stored excerpt; it equals the source text at the span the row records.
+         *         content_hash: Lowercase SHA-256 of `text`, computed from the stored text itself.
+         *         created_at: ISO-8601 UTC instant the row was first written, timezone-aware.
+         */
+        PassageExcerpt: {
+            /** Content Hash */
+            content_hash: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Locator */
+            locator: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Snapshot Id */
+            snapshot_id: string;
+            source_version: components["schemas"]["RecordVersion"];
+            /** Span Id */
+            span_id: string;
+            /** Text */
+            text: string;
+        };
+        /**
+         * PassageExcerptEnvelope
+         * @description Success envelope of the one citation passage read.
+         *
+         *     Attributes:
+         *         status: Always `complete`.
+         *         result: The stored excerpt the citation names, exactly as the index holds it.
+         */
+        PassageExcerptEnvelope: {
+            result: components["schemas"]["PassageExcerpt"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * PassageIndexDocument
+         * @description What one passage rebuild wrote, and the digests that prove the result equals the plan.
+         *
+         *     Attributes:
+         *         source_count: Authoritative source versions the rebuild indexed.
+         *         written: Chunks inserted because their boundary was not stored.
+         *         updated: Chunks whose stored text, offsets or locator were rewritten.
+         *         unchanged: Chunks whose stored row already matched the plan.
+         *         removed: Rows deleted because the current versions no longer produce their boundary.
+         *         expected_digest: Digest of the plan the rebuild wrote.
+         *         stored_digest: Digest of the rows read back after the commit.
+         *         current: True when both digests are equal.
+         */
+        PassageIndexDocument: {
+            /** Current */
+            current: boolean;
+            /** Expected Digest */
+            expected_digest: string;
+            /** Removed */
+            removed: number;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Source Count */
+            source_count: number;
+            /** Stored Digest */
+            stored_digest: string;
+            /** Unchanged */
+            unchanged: number;
+            /** Updated */
+            updated: number;
+            /** Written */
+            written: number;
+        };
+        /**
+         * PassageOrigin
+         * @description Where one retrieved passage came from (LKRES §4 "Retrieval order").
+         *
+         *     LKRES §4 fixes the order and the vocabulary in one sentence: "selected lesson pack -> eligible
+         *     shared/private library ... -> live research". A manifest names the origin so a reader can see
+         *     whether an answer rest on the lesson's pack or on material added later.
+         *
+         *     Attributes:
+         *         PACK: The selected lesson pack (LKRES §4 retrieval order step 1).
+         *         LIBRARY: The eligible shared or private library the learner's selection policy allows
+         *             (LKRES §4 retrieval order step 2).
+         *         RESEARCH: Material acquired by live research for this objective (LKRES §4 retrieval order
+         *             step 3).
+         * @enum {string}
+         */
+        PassageOrigin: "pack" | "library" | "research";
+        /**
+         * PlanActivitiesDocument
+         * @description One plan version's scheduled activities, in plan order, with their rubric references.
+         *
+         *     The document names the exact version it was read from, so a client can tell a draft's activities
+         *     from the approved version's and never has to guess which version it holds. It is an allowlist:
+         *     identity, versions and the stored activity fields — no plan Markdown, no narrative, no rubric
+         *     criteria, no prompt and no model output.
+         *
+         *     Attributes:
+         *         plan_id: `plan:<uuid7>` identifier of the plan the version belongs to.
+         *         plan_version: Exact record version whose activities these are.
+         *         schema_version: Wire contract version inherited from `StrictModel`; always `1`.
+         *         activities: One entry per scheduled activity, weeks in plan order and activities in the
+         *             order each week schedules them.
+         */
+        PlanActivitiesDocument: {
+            /**
+             * Activities
+             * @default []
+             */
+            activities: components["schemas"]["PlanActivityEntry"][];
+            /** Plan Id */
+            plan_id: string;
+            plan_version: components["schemas"]["RecordVersion"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+        };
+        /**
+         * PlanActivitiesEnvelope
+         * @description Success envelope of one plan version's activities read.
+         *
+         *     Attributes:
+         *         status: Always `complete`.
+         *         result: The plan identity and version with one entry per scheduled activity in plan order,
+         *             each carrying the rubric frozen for it when one exists.
+         */
+        PlanActivitiesEnvelope: {
+            result: components["schemas"]["PlanActivitiesDocument"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * PlanActivityEntry
+         * @description One scheduled activity as the activities read publishes it.
+         *
+         *     Every member is the stored activity field exactly as the plan carries it, plus the week that
+         *     schedules it and the rubric the plan generation froze for it. The rubric travels as its
+         *     identifier and version only: the criteria stay in the rubric record, which is what the lesson
+         *     and assessment paths read, so this document cannot become a second copy of the judging rules.
+         *
+         *     Attributes:
+         *         activity_id: `activity:<uuid7>` identifier of the scheduled activity.
+         *         week: One-based week of the plan that schedules it, as the plan orders weeks.
+         *         title: The stored activity title.
+         *         activity_type: The stored, unenumerated activity type string, for example `reading` or
+         *             `project`. It is never narrowed here, because a client decides what it can assess.
+         *         objective_ids: Objectives the activity advances, as the plan recorded them.
+         *         minutes: Exact estimated effort the plan schedules.
+         *         deliverable: The stored deliverable the learner produces.
+         *         rationale: The stored reason the activity is scheduled.
+         *         depends_on: Activities that must be done first, as the plan recorded them.
+         *         rubric_id: `rubric:<slug>` identifier of the rubric frozen for this activity, or `None`
+         *             when the plan generation froze none, which is the case for a reading activity.
+         *         rubric_version: Version of that rubric record, or `None` beside a `None` identifier.
+         */
+        PlanActivityEntry: {
+            /** Activity Id */
+            activity_id: string;
+            /** Activity Type */
+            activity_type: string;
+            /** Deliverable */
+            deliverable: string;
+            /**
+             * Depends On
+             * @default []
+             */
+            depends_on: string[];
+            /** Minutes */
+            minutes: number;
+            /** Objective Ids */
+            objective_ids: string[];
+            /** Rationale */
+            rationale: string;
+            /** Rubric Id */
+            rubric_id?: string | null;
+            /** Rubric Version */
+            rubric_version?: string | null;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Title */
+            title: string;
+            /** Week */
+            week: number;
+        };
+        /**
+         * PlanAppendix
+         * @description The three appendices every plan document and export carries (IDD §7.1; Engine Spec §12).
+         *
+         *     IDD §7.1 names them: "Appendix A is the book companion, B the self-contained AI tutor master
+         *     prompt, C sources and assumptions". Engine Spec §12 repeats the same three for the export, so
+         *     both projections share this vocabulary and neither can ship a document with an unnamed
+         *     appendix.
+         *
+         *     Attributes:
+         *         BOOK_COMPANION: Appendix A, the book companion with verification state (IDD §7.1).
+         *         MASTER_PROMPT: Appendix B, the copy-ready anonymised tutor prompt (IDD §7.1; Engine Spec
+         *             §12).
+         *         SOURCES_AND_ASSUMPTIONS: Appendix C, evidence, assumptions and provenance (IDD §7.1;
+         *             Engine Spec §12).
+         * @enum {string}
+         */
+        PlanAppendix: "book_companion" | "master_prompt" | "sources_and_assumptions";
+        /**
+         * PlanAppendixContent
+         * @description One rendered appendix of the plan document.
+         *
+         *     Attributes:
+         *         appendix: Which of the three named appendices this content is (IDD §7.1).
+         *         markdown: The appendix body derived from records.
+         */
+        PlanAppendixContent: {
+            appendix: components["schemas"]["PlanAppendix"];
+            /** Markdown */
+            markdown: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+        };
+        /**
+         * PlanApprovalEnvelope
+         * @description Success envelope of one activation.
+         *
+         *     Attributes:
+         *         operation: Registered operation that activated the version, `approve_plan`.
+         *         run_id: Operation run identifier of the attempt that committed the activation, or of the
+         *             original attempt on a replay.
+         *         status: Always `complete`.
+         *         result: The approved and superseded versions with the recorded acknowledgement.
+         */
+        PlanApprovalEnvelope: {
+            /** Operation */
+            operation: string;
+            result: components["schemas"]["PlanApprovalReceipt"];
+            /** Run Id */
+            run_id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * PlanApprovalReceipt
+         * @description What one activation committed: the two versions and the acknowledgement it recorded.
+         *
+         *     Attributes:
+         *         run_id: `run:<uuid7>` identifier of the approval's own run; on a replay, the first
+         *             attempt's.
+         *         plan_id: `plan:<uuid7>` identifier the activation approved.
+         *         plan_version: Approved version the journey now points at.
+         *         previous_version: Draft version the learner reviewed and this approval superseded.
+         *         acknowledge_uncovered: The acknowledgement the receipt recorded, so a replay proves it
+         *             returned the same decision.
+         *         replayed: True when this call returned a stored receipt instead of committing an activation.
+         */
+        PlanApprovalReceipt: {
+            /** Acknowledge Uncovered */
+            acknowledge_uncovered: boolean;
+            /** Plan Id */
+            plan_id: string;
+            plan_version: components["schemas"]["RecordVersion"];
+            previous_version: components["schemas"]["RecordVersion"];
+            /** Replayed */
+            replayed: boolean;
+            /** Run Id */
+            run_id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+        };
+        /**
+         * PlanApprovalState
+         * @description Approval state of one plan version (Engine Spec §3.4 "plan_proposed -> plan_approved").
+         *
+         *     Attributes:
+         *         PROPOSED: Generated and awaiting the learner's review; generation alone completes nothing
+         *             (PRD US-09).
+         *         APPROVED: Reviewed and approved; the latest approved version stays active until a revision
+         *             is approved (PRD US-09).
+         * @enum {string}
+         */
+        PlanApprovalState: "proposed" | "approved";
+        /**
+         * PlanCollection
+         * @description The plan versions visible in the caller's journey, in identifier order.
+         *
+         *     A journey may hold more than one plan lineage, so the read states each version's own plan
+         *     identifier rather than implying that one collection entry supersedes another. Which version is
+         *     active is stated by `approval_state` and by the journey, not recomputed here.
+         *
+         *     Attributes:
+         *         plans: One summary per current plan version the journey holds.
+         */
+        PlanCollection: {
+            /**
+             * Plans
+             * @default []
+             */
+            plans: components["schemas"]["PlanVersionSummary"][];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+        };
+        /**
+         * PlanCollectionEnvelope
+         * @description Success envelope of the plan collection read.
+         *
+         *     Attributes:
+         *         status: Always `complete`.
+         *         result: The current plan versions the journey holds, in identifier order.
+         */
+        PlanCollectionEnvelope: {
+            result: components["schemas"]["PlanCollection"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * PlanDocument
+         * @description The validated eight-section projection of one plan version (I2.05; plan §7.2).
+         *
+         *     plan §7.2 stores this beside the frozen `PlanVersion` rather than extending it: "It is separate
+         *     from `PlanVersion` so the frozen plan record is not extended". The web view and the export both
+         *     read it, so both render the same text for the same version.
+         *
+         *     Attributes:
+         *         plan_id: `plan:<uuid7>` plan the document projects.
+         *         plan_version: Exact plan version the document rendered, so a regenerated draft cannot be
+         *             shown under a version the learner approved.
+         *         markdown: The complete rendered document, including all eight sections and appendices.
+         *         sections: The eight named sections, in order (IDD §7.1; Engine Spec §12).
+         *         appendices: The three named appendices, in order (IDD §7.1).
+         *         content_hash: SHA-256 of `markdown`, so a reader or cache can detect a changed document.
+         */
+        PlanDocument: {
+            /** Appendices */
+            appendices: components["schemas"]["PlanAppendixContent"][];
+            /** Content Hash */
+            content_hash: string;
+            /** Markdown */
+            markdown: string;
+            /** Plan Id */
+            plan_id: string;
+            plan_version: components["schemas"]["RecordVersion"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Sections */
+            sections: components["schemas"]["PlanSectionContent"][];
+        };
+        /**
+         * PlanGenerationReceipt
+         * @description What one generation committed, without the plan document itself.
+         *
+         *     The receipt names the durable run, the plan it produced and its version, so a client can poll
+         *     the status route and read the draft from the version route. It carries counts and minutes rather
+         *     than content, because the draft's text is read from the version the receipt names.
+         *
+         *     Attributes:
+         *         run_id: `run:<uuid7>` identifier of the generation run; on a replay, the first attempt's.
+         *         plan_id: `plan:<uuid7>` identifier the generation committed.
+         *         plan_version: Version the generation assigned the draft.
+         *         week_count: Number of study weeks proposed.
+         *         activity_count: Number of scheduled activities proposed.
+         *         scheduled_minutes: Exact minutes the draft schedules.
+         *         replayed: True when this call returned a stored receipt instead of generating a draft.
+         */
+        PlanGenerationReceipt: {
+            /** Activity Count */
+            activity_count: number;
+            /** Plan Id */
+            plan_id: string;
+            plan_version: components["schemas"]["RecordVersion"];
+            /** Replayed */
+            replayed: boolean;
+            /** Run Id */
+            run_id: string;
+            /** Scheduled Minutes */
+            scheduled_minutes: number;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Week Count */
+            week_count: number;
+        };
+        /**
+         * PlanInputKind
+         * @description One frozen planning input (Engine Spec §5.2 step 1).
+         *
+         *     Engine Spec §5.2 starts planning with "Freeze reviewed job/profile/evidence/ontology versions
+         *     and constraints"; each member is one of those five words and the value is its snake-case form.
+         *     A plan version that records which versions it read can be re-validated later without guessing.
+         *
+         *     Attributes:
+         *         JOB: Reviewed job snapshot and requirement versions.
+         *         PROFILE: Reviewed candidate profile version.
+         *         EVIDENCE: Accepted evidence and skill-state projection version.
+         *         ONTOLOGY: Skill, concept and prerequisite graph version.
+         *         CONSTRAINTS: Journey constraints version.
+         * @enum {string}
+         */
+        PlanInputKind: "job" | "profile" | "evidence" | "ontology" | "constraints";
+        /**
+         * PlanInputVersion
+         * @description Version of one frozen planning input.
+         *
+         *     Attributes:
+         *         kind: Which input this version identifies.
+         *         version: Monotonic version of that input at the time the plan was generated. A stale
+         *             expected version is what `STALE_VERSION` (D-06) exists for at commit time; here the
+         *             value makes a regenerated draft auditable.
+         */
+        PlanInputVersion: {
+            kind: components["schemas"]["PlanInputKind"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            version: components["schemas"]["RecordVersion"];
+        };
+        /**
+         * PlanReadEnvelope
+         * @description Success envelope of one plan version read.
+         *
+         *     Attributes:
+         *         status: Always `complete`.
+         *         result: The version's summary and the document filed for it, when one is filed.
+         */
+        PlanReadEnvelope: {
+            result: components["schemas"]["PlanVersionRead"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * PlanRunStatusDocument
+         * @description One plan operation run as a status read reports it: identity, state and counts only.
+         *
+         *     It is what a client polls after a generation start, after a restart or while another request is
+         *     still working. The document is an allowlist: a run identifier, the registered operation, a
+         *     closed status, the attempt and checkpoint counts, the last committed stage, a closed error code,
+         *     two instants and two booleans. It never carries the plan document, a proposal, a pin payload, a
+         *     prompt, a provider message or the process that holds the lease, so a status read cannot leak
+         *     private preparation content or operational detail.
+         *
+         *     Attributes:
+         *         run_id: Durable run identifier.
+         *         operation: Registered operation name the run belongs to.
+         *         status: `needs_input`, `complete`, `partial` or `failed`.
+         *         attempt_count: Claims the run has taken.
+         *         stage: Last committed checkpoint stage, or `None` before the first step finished.
+         *         checkpoints: How many checkpoints the run holds.
+         *         error_code: Closed code a failed run ended with, or `None`.
+         *         started_at: Instant the run was pinned.
+         *         finished_at: Instant the run reached a terminal state, or `None` while it is in progress.
+         *         resumable: True while the run can still be claimed for another attempt.
+         *         result_available: True when the run committed its result, so a retry replays instead of
+         *             running again; the result itself is read from the plan routes.
+         */
+        PlanRunStatusDocument: {
+            /** Attempt Count */
+            attempt_count: number;
+            /** Checkpoints */
+            checkpoints: number;
+            error_code?: components["schemas"]["ErrorCode"] | null;
+            /** Finished At */
+            finished_at?: string | null;
+            /** Operation */
+            operation: string;
+            /** Result Available */
+            result_available: boolean;
+            /** Resumable */
+            resumable: boolean;
+            /** Run Id */
+            run_id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Stage */
+            stage?: string | null;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            status: components["schemas"]["OperationStatus"];
+        };
+        /**
+         * PlanSection
+         * @description The eight named sections of the curriculum document, in their frozen order.
+         *
+         *     IDD §7.1 requires the eight sections "in order" and Engine Spec §12 repeats the same order for
+         *     the export. The member order below *is* that order, and the projection validators require
+         *     exactly these eight, each once, in this sequence, so a document cannot silently drop, reorder
+         *     or invent a section.
+         *
+         *     Attributes:
+         *         PREPARATION_STRATEGY: (1) Preparation strategy (IDD §7.1; Engine Spec §12).
+         *         WEEKLY_ROADMAP: (2) Weekly roadmap (IDD §7.1; Engine Spec §12).
+         *         PORTFOLIO_PROJECT: (3) Main portfolio project (IDD §7.1; Engine Spec §12).
+         *         CERTIFICATION_STRATEGY: (4) Certification strategy (IDD §7.1; Engine Spec §12).
+         *         ESSENTIAL_RESOURCES: (5) Essential learning resources (IDD §7.1; Engine Spec §12).
+         *         INTERVIEW_PREPARATION: (6) Interview preparation (IDD §7.1; Engine Spec §12).
+         *         PROGRESS_TRACKING: (7) Progress tracking (IDD §7.1 "progress tracking").
+         *         PERSONALISED_PRIORITIES: (8) Personalised priorities (IDD §7.1; Engine Spec §12
+         *             "personalised focus").
+         * @enum {string}
+         */
+        PlanSection: "preparation_strategy" | "weekly_roadmap" | "portfolio_project" | "certification_strategy" | "essential_resources" | "interview_preparation" | "progress_tracking" | "personalised_priorities";
+        /**
+         * PlanSectionContent
+         * @description One rendered section of the plan document, with the planner's optional narrative.
+         *
+         *     Attributes:
+         *         section: Which of the eight named sections this content belongs to.
+         *         markdown: The section body derived from records: tables, checklists, lists and Mermaid
+         *             sources (IDD §7.1; Engine Spec §12).
+         *         narrative: The validated plain-text narrative for this section, or `None` when the planner
+         *             supplied none. I2.05 requires an absent narrative to be marked honestly rather than
+         *             filled with invented text.
+         */
+        PlanSectionContent: {
+            /** Markdown */
+            markdown: string;
+            /** Narrative */
+            narrative?: string | null;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            section: components["schemas"]["PlanSection"];
+        };
+        /**
+         * PlanStartEnvelope
+         * @description Success envelope of one generation start.
+         *
+         *     Attributes:
+         *         operation: Registered operation that produced the draft, `generate_plan`.
+         *         run_id: Operation run identifier of the attempt that committed the draft, or of the
+         *             original attempt on a replay.
+         *         status: Always `complete`; a client reads the failure envelope instead on a failure.
+         *         result: The run, the plan and its version, with the counts the draft schedules.
+         */
+        PlanStartEnvelope: {
+            /** Operation */
+            operation: string;
+            result: components["schemas"]["PlanGenerationReceipt"];
+            /** Run Id */
+            run_id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * PlanStatusEnvelope
+         * @description Success envelope of one run status read.
+         *
+         *     Attributes:
+         *         status: Always `complete`; the run's own state is `result.status`.
+         *         result: The allowlisted status document.
+         */
+        PlanStatusEnvelope: {
+            result: components["schemas"]["PlanRunStatusDocument"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * PlanVersionRead
+         * @description One plan version with the eight-section document rendered for it, when it is filed.
+         *
+         *     The document is read from storage and never re-rendered by a read, so a version shows exactly
+         *     the bytes it was committed with; `document` is `None` only when no document is filed for that
+         *     version, which a read reports honestly instead of projecting a different one.
+         *
+         *     Attributes:
+         *         plan: The version's summary.
+         *         document: The stored projection of this version, or `None` when none is filed.
+         */
+        PlanVersionRead: {
+            document?: components["schemas"]["PlanDocument"] | null;
+            plan: components["schemas"]["PlanVersionSummary"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+        };
+        /**
+         * PlanVersionSummary
+         * @description One plan version as a list or a read reports it, without the rendered document.
+         *
+         *     Every field is a version, an identifier, a count, a minute figure or a closed state, so a
+         *     summary can be listed without carrying the eight-section Markdown. Coverage is reported as the
+         *     plan recorded it: an uncovered objective travels with the reason the plan gave, and nothing here
+         *     recomputes or fills a reason in.
+         *
+         *     Attributes:
+         *         plan_id: `plan:<uuid7>` identifier of the plan this version belongs to.
+         *         version: Exact record version described.
+         *         approval_state: `proposed` for a draft awaiting the learner's decision, `approved` for the
+         *             version the journey works through.
+         *         input_versions: Frozen planning inputs, one version per kind, as the plan recorded them.
+         *         week_count: Number of study weeks in the plan.
+         *         activity_count: Number of scheduled activities across every week.
+         *         scheduled_minutes: Exact minutes the plan schedules, summed from its activities.
+         *         total_cap_minutes: The journey's hard total ceiling, when it declared one.
+         *         week_capacity_minutes: Effective capacity of each week, in plan order.
+         *         uncovered_objectives: Objectives the plan deliberately does not cover, with its reasons.
+         */
+        PlanVersionSummary: {
+            /** Activity Count */
+            activity_count: number;
+            approval_state: components["schemas"]["PlanApprovalState"];
+            /** Input Versions */
+            input_versions: components["schemas"]["PlanInputVersion"][];
+            /** Plan Id */
+            plan_id: string;
+            /** Scheduled Minutes */
+            scheduled_minutes: number;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Total Cap Minutes */
+            total_cap_minutes?: number | null;
+            /**
+             * Uncovered Objectives
+             * @default []
+             */
+            uncovered_objectives: components["schemas"]["UncoveredObjective"][];
+            version: components["schemas"]["RecordVersion"];
+            /** Week Capacity Minutes */
+            week_capacity_minutes: number[];
+            /** Week Count */
+            week_count: number;
+        };
         /**
          * PolicySection
          * @description Independent policy versions the engine's contracts were written against (plan section 5).
@@ -2436,6 +5857,30 @@ export interface components {
             schema_version: 1;
         };
         /**
+         * ProgressEnvelope
+         * @description Success envelope of the next-action read.
+         *
+         *     Attributes:
+         *         status: Always `complete`.
+         *         result: The recommendation report, pinned to the approved plan version and watermark it was
+         *             folded at. `next_action` is `None` when nothing in the plan is schedulable.
+         */
+        ProgressEnvelope: {
+            result: components["schemas"]["NextActionReport"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
          * PromptSection
          * @description Prompt asset facts.
          *
@@ -2452,6 +5897,134 @@ export interface components {
              * @constant
              */
             schema_version: 1;
+        };
+        /**
+         * ReadinessCoverage
+         * @description Requirement coverage in the readiness projection (IDD §7.3; I4.05).
+         *
+         *     IDD §7.3 describes coverage as demonstrated, partially evidenced or unassessed/weak, and I4.05
+         *     fixes the three report values: "per-requirement coverage `adequate`/`partial`/`missing`". An
+         *     unknown mapping is `missing`, never `adequate` (I4.05; T04).
+         *
+         *     Attributes:
+         *         ADEQUATE: Accepted evidence covers the requirement at its scope (IDD §7.3).
+         *         PARTIAL: Some evidence covers part of the requirement (IDD §7.3 "partially evidenced").
+         *         MISSING: Nothing supports the requirement, including an unknown mapping (I4.05; T04).
+         * @enum {string}
+         */
+        ReadinessCoverage: "adequate" | "partial" | "missing";
+        /**
+         * ReadinessEnvelope
+         * @description Success envelope of the readiness read.
+         *
+         *     Attributes:
+         *         status: Always `complete`.
+         *         result: The coverage report with one row per explicit requirement, the same next action the
+         *             progress read selects and the counts a dashboard shows.
+         */
+        ReadinessEnvelope: {
+            result: components["schemas"]["ReadinessReport"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * ReadinessItem
+         * @description Coverage of one employer requirement in the readiness report (I4.05; IDD §7.3).
+         *
+         *     IDD §7.3 requires every status to point at evidence or explain its absence, and I4.05 fixes the
+         *     denominator: the actual job requirements, split essential and desirable, with inferred topics
+         *     reported separately. A report therefore counts requirements, not skills, and an adequate row can
+         *     never be empty of evidence.
+         *
+         *     Attributes:
+         *         requirement_id: `requirement:<uuid7>` requirement this row covers.
+         *         priority: Essential, desirable or uncertain, as the reviewed requirement records it
+         *             (Engine Spec §5.2, §5.4; PRD US-02).
+         *         coverage: Closed coverage value (I4.05).
+         *         evidence_ids: Accepted evidence supporting `adequate` or `partial`, each once.
+         *         objective_ids: Objectives that address the requirement, each once (IDD §3.3 `ADDRESSES`).
+         *         reason: Why this coverage applies, one paragraph (IDD §7.3 "Each status points to evidence
+         *             or explains its absence").
+         *         needs_review: True when the evidence behind the row is disputed (IDD §5.2 row 5).
+         */
+        ReadinessItem: {
+            coverage: components["schemas"]["ReadinessCoverage"];
+            /**
+             * Evidence Ids
+             * @default []
+             */
+            evidence_ids: string[];
+            /**
+             * Needs Review
+             * @default false
+             */
+            needs_review: boolean;
+            /**
+             * Objective Ids
+             * @default []
+             */
+            objective_ids: string[];
+            priority: components["schemas"]["RequirementPriority"];
+            /** Reason */
+            reason: string;
+            /** Requirement Id */
+            requirement_id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+        };
+        /**
+         * ReadinessReport
+         * @description One derived readiness report for an approved plan version (PRD `ReadinessReport`; I4.05).
+         *
+         *     PRD lists "planVersionId, requirements coverage and recommendations", and IDD §7.3 adds the
+         *     authority rule: the narrative is model prose, "but cannot upgrade coverage without a valid
+         *     evidence record". The report has no identifier of its own — D-04 defines no `readiness:` prefix
+         *     — so it is keyed by its plan version, policy version and watermark in the projections table
+         *     §7.2), and it carries no percentage and no hiring probability at all (IDD §7.3).
+         *
+         *     Attributes:
+         *         plan_id: `plan:<uuid7>` approved plan the report covers.
+         *         plan_version: Exact approved plan version, so a regenerated draft cannot be reported on.
+         *         policy_version: Evidence policy version the coverage was computed under (plan §7.2).
+         *         watermark: Event watermark the projections were rebuilt to (Engine Spec §3.1).
+         *         items: One row per employer requirement, at least one, each requirement once.
+         *         next_action: The recommended next activity, or `None` when nothing is schedulable.
+         *         narration: Optional model-written commentary the learner reads beside the counts. It carries
+         *             no coverage value, so it can never upgrade a row (IDD §7.3).
+         */
+        ReadinessReport: {
+            /** Items */
+            items: components["schemas"]["ReadinessItem"][];
+            /** Narration */
+            narration?: string | null;
+            next_action?: components["schemas"]["NextAction"] | null;
+            /** Plan Id */
+            plan_id: string;
+            plan_version: components["schemas"]["RecordVersion"];
+            /** Policy Version */
+            policy_version: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Watermark */
+            watermark: number;
         };
         /**
          * RecommendationKind
@@ -2504,9 +6077,24 @@ export interface components {
          *         EVIDENCE: One `Evidence` record with its provenance.
          *         SOURCE: One immutable `CapturedSourceRecord`: a captured private text with its snapshot
          *             metadata. It is stored under D-04's `source` prefix and never gains a second version.
+         *         RUBRIC: One frozen `Rubric` of one activity, stored under its canonical `rubric:<slug>`
+         *             identifier (plan §7.1). A rubric change is a new record version, never an edit.
+         *         PACK: One immutable `LessonSourcePack` in the `pack:<uuid7>` identifier space (LKRES §3).
+         *             A refresh or selection change is a new pack version, so a citation can pin one.
+         *         SESSION: One resumable `StudySession` in the `session:<uuid7>` identifier space. Tutor turns
+         *             stay append-only `events`; this record holds the lesson pin, last-turn pointer and
+         *             draft, so no conversation table is needed (plan §7.2).
+         *         ATTEMPT: One immutable `Attempt` in the `attempt:<uuid7>` identifier space. A retry of the
+         *             same submission keeps its identifier; a new attempt is a new one (Engine Spec §4.5).
+         *         EVALUATION: One immutable `Evaluation` in the `evaluation:<uuid7>` identifier space,
+         *             judged against the rubric version the attempt names.
+         *         OBSERVATION: One typed, scoped `Observation` in the `observation:<uuid7>` identifier space,
+         *             carrying its evidence, attempt references and lifecycle status (IDD §5.3).
+         *         NOTE: One private `NotebookNote` in the `note:<uuid7>` identifier space. A note is never
+         *             assessment evidence and cannot be decoded as an `Evidence` record (LKRES §3, §8).
          * @enum {string}
          */
-        RecordType: "journey" | "profile" | "experience" | "requirement" | "gap" | "claim" | "objective" | "plan" | "activity" | "evidence" | "source";
+        RecordType: "journey" | "profile" | "experience" | "requirement" | "gap" | "claim" | "objective" | "plan" | "activity" | "evidence" | "source" | "rubric" | "pack" | "session" | "attempt" | "evaluation" | "observation" | "note";
         RecordVersion: number;
         /**
          * RegisterRequest
@@ -2609,27 +6197,364 @@ export interface components {
             version: components["schemas"]["RecordVersion"];
         };
         /**
-         * SessionEnvelope
-         * @description Success document of register, login and the session read.
+         * ResearchBudget
+         * @description Limits one bounded research run may spend (LKRES §9).
+         *
+         *     The defaults are the provisional per-run limits LKRES §9 states: "up to 3 public queries, 5
+         *     fetched sources and 3 missing topics per research run ... 10 search results per query, 2 MiB
+         *     extracted text per source, 30 seconds per fetch, subject to stricter provider/rights limits".
+         *     They are transcribed once here; a caller or an operator policy may narrow them, never widen them
+         *     silently. The operator's cumulative cost ceiling is set before live calls and belongs to the
+         *     provider configuration, not to one run record (LKRES §9).
          *
          *     Attributes:
-         *         result: The session view.
+         *         max_queries: Public-safe queries one run may issue.
+         *         max_fetched_sources: Sources one run may fetch and extract.
+         *         max_missing_topics: Missing topics one run may research.
+         *         max_results_per_query: Search results considered per query.
+         *         max_extracted_bytes_per_source: Extracted text bytes stored per source; 2 MiB.
+         *         max_fetch_seconds: Wall-clock limit of one fetch.
          */
-        SessionEnvelope: {
-            result: components["schemas"]["SessionResult"];
+        ResearchBudget: {
+            /**
+             * Max Extracted Bytes Per Source
+             * @default 2097152
+             */
+            max_extracted_bytes_per_source: number;
+            /**
+             * Max Fetch Seconds
+             * @default 30
+             */
+            max_fetch_seconds: number;
+            /**
+             * Max Fetched Sources
+             * @default 5
+             */
+            max_fetched_sources: number;
+            /**
+             * Max Missing Topics
+             * @default 3
+             */
+            max_missing_topics: number;
+            /**
+             * Max Queries
+             * @default 3
+             */
+            max_queries: number;
+            /**
+             * Max Results Per Query
+             * @default 10
+             */
+            max_results_per_query: number;
             /**
              * Schema Version
              * @default 1
              * @constant
              */
             schema_version: 1;
+        };
+        /**
+         * ResearchErrorState
+         * @description Recoverable state a bounded research run ended in (LKRES §9).
+         *
+         *     LKRES §9 names exactly these five recoverable states for a failed search, index or model call:
+         *     "return recoverable `limited`, `needs_input`, `budget_exhausted`, `provider_unavailable` or
+         *     `blocked` state".
+         *
+         *     Attributes:
+         *         LIMITED: The run produced partial coverage and says which facets are missing (LKRES §9).
+         *         NEEDS_INPUT: The run needs a learner decision, for example a source selection (LKRES §9).
+         *         BUDGET_EXHAUSTED: A query, fetch or cost budget was spent before coverage was reached (LKRES
+         *             §9).
+         *         PROVIDER_UNAVAILABLE: The search, extraction or index provider failed (LKRES §9; B1
+         *             `PROVIDER_UNAVAILABLE`).
+         *         BLOCKED: Research cannot deliver a responsible pack for this objective (LKRES §9).
+         * @enum {string}
+         */
+        ResearchErrorState: "limited" | "needs_input" | "budget_exhausted" | "provider_unavailable" | "blocked";
+        /**
+         * ResearchRun
+         * @description One bounded, public-safe research run for an objective (LKRES §3, §4, §9).
+         *
+         *     A run records what was asked, of which provider, within which budget, what it spent and what
+         *     coverage it started and ended with. LKRES §9 makes "unknown is not zero" a rule, and T30 is the
+         *     evidence for it: usage that nothing measured is `unknown=True` with no cost, so a zero token
+         *     count or a zero cost can never be mistaken for a free run.
+         *
+         *     Attributes:
+         *         id: `run:<uuid7>` identifier (D-04).
+         *         objective_id: Objective the run researched (LKRES §3 "objective/version").
+         *         objective_version: Version of that objective the coverage was computed against.
+         *         queries: Public-safe query strings, in the order they were issued. Empty is legitimate for a
+         *             run that researched nothing (LKRES §3, §4 step 3).
+         *         public_scope: The public-safe topic scope the queries are confined to. LKRES §4 step 3
+         *             forbids candidate names, CV excerpts, employer-private material, private notes and
+         *             submitted answers in a query, so the scope is recorded beside them.
+         *         provider: Search or extraction provider the run used, for provenance (LKRES §5).
+         *         budget: Limits this run was given (LKRES §9).
+         *         usage: Measured provider usage, or the unknown record when nothing was measured (LKRES §9;
+         *             T30). The default is `unknown_usage()`, never an all-zero record.
+         *         error_states: Recoverable states the run ended in, each once (LKRES §9).
+         *         coverage_before: Coverage of the objective before the run, when it was computed (LKRES §3
+         *             "coverage before/after").
+         *         coverage_after: Coverage of the objective after the run, when it was computed.
+         */
+        ResearchRun: {
+            budget?: components["schemas"]["ResearchBudget"];
+            coverage_after?: components["schemas"]["CoverageReport"] | null;
+            coverage_before?: components["schemas"]["CoverageReport"] | null;
             /**
-             * Status
-             * @default complete
+             * Error States
+             * @default []
+             */
+            error_states: components["schemas"]["ResearchErrorState"][];
+            /** Id */
+            id: string;
+            /** Objective Id */
+            objective_id: string;
+            objective_version: components["schemas"]["RecordVersion"];
+            /** Provider */
+            provider: string;
+            /** Public Scope */
+            public_scope: string;
+            /**
+             * Queries
+             * @default []
+             */
+            queries: string[];
+            /**
+             * Schema Version
+             * @default 1
              * @constant
              */
-            status: "complete";
+            schema_version: 1;
+            usage?: components["schemas"]["Usage"];
         };
+        /**
+         * ResponseExcerpt
+         * @description One exact range of a submitted response, with the text it addresses.
+         *
+         *     It is the assessment counterpart of `SourceSpan`: offsets are zero-based Unicode code-point
+         *     indices with an exclusive end, `start < end`, and the excerpt is exactly `response[start:end]`.
+         *     Construction proves the width, which catches a retyped passage immediately; `verify` proves the
+         *     content against the stored response, which is the check IDD §5.3 assigns to the application.
+         *
+         *     Attributes:
+         *         start: Code-point offset of the first excerpt character.
+         *         end: Exclusive code-point offset of the last excerpt character; strictly greater than
+         *             `start`.
+         *         excerpt: The exact response text; at construction it must be `end - start` code points
+         *             wide, and `verify` proves it is the slice at those offsets.
+         */
+        ResponseExcerpt: {
+            /** End */
+            end: number;
+            /** Excerpt */
+            excerpt: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Start */
+            start: number;
+        };
+        /**
+         * RetrievalManifest
+         * @description The exact retrieval one tutor turn was grounded on (LKRES §3, §4; plan §7.1).
+         *
+         *     LKRES §3 requires "each tutor turn records its exact retrieval manifest", and I3.04 adds what it
+         *     must name: "IDs, versions, ranking reasons and omissions". The manifest is stored with the turn
+         *     event rather than in a table of its own (plan §7.2), so it is the record a citation is validated
+         *     against (I3.07).
+         *
+         *     Attributes:
+         *         query: The retrieval query the manifest answers (Engine Spec §4.2 `retrieve_passages`).
+         *         budget: The allotment the ranking had to fit (LKRES §4; Engine Spec §4.4).
+         *         passages: Passages that were kept, in rank order.
+         *         omissions: Candidates that were left out, each with a stated reason.
+         *         retrieval_policy_version: Independent version of the ranking and selection policy, so a
+         *             rebuilt manifest can be compared with the one a turn used (LKRES §9 "cache keys include
+         *             scope, pack/version and retrieval policy").
+         */
+        RetrievalManifest: {
+            budget?: components["schemas"]["ContextBudget"];
+            /**
+             * Omissions
+             * @default []
+             */
+            omissions: components["schemas"]["RetrievalOmission"][];
+            /**
+             * Passages
+             * @default []
+             */
+            passages: components["schemas"]["ManifestPassage"][];
+            /** Query */
+            query: string;
+            /** Retrieval Policy Version */
+            retrieval_policy_version: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+        };
+        /**
+         * RetrievalOmission
+         * @description One candidate passage a turn left out, with the reason it was left out (LKRES §4; T24).
+         *
+         *     Attributes:
+         *         kind: Which of the four stated causes applies.
+         *         span_id: Passage that was left out, or `None` when the omission is about a whole source
+         *             snapshot rather than one of its passages.
+         *         snapshot_id: Snapshot that was left out, or `None` when the omission names a passage.
+         *         reason: One paragraph a reviewer can read, so the omission is inspectable (LKRES §4
+         *             "omissions"; T24 "no silent omission").
+         */
+        RetrievalOmission: {
+            kind: components["schemas"]["OmissionKind"];
+            /** Reason */
+            reason: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Snapshot Id */
+            snapshot_id?: string | null;
+            /** Span Id */
+            span_id?: string | null;
+        };
+        /**
+         * Rubric
+         * @description The frozen rubric of one activity, keyed by the activity the runtime bound.
+         *
+         *     Plan §7.1 makes the rubric a separate record keyed by `activity_id` rather than a field of
+         *     `Activity`, because the rubric is frozen before the learner submits work and a later activity
+         *     edit must not rewrite a collected judgement (IDD §7.2 "freeze each rubric before a learner
+         *     submits work"; PRD §5 rule 1). A version travels beside the identifier (D-04), and an `Attempt`
+         *     and an `Evaluation` both name the exact version they were judged against.
+         *
+         *     Attributes:
+         *         id: Canonical `rubric:<slug>` identifier of the rubric itself.
+         *         activity_id: `activity:<uuid7>` activity this rubric judges. One rubric per activity is the
+         *             invariant; `PlanGenerationResult` enforces it.
+         *         version: Independent rubric version string. PRD §5 rule 1 makes it part of an attempt's
+         *             immutable provenance, so a rubric change is a new version rather than an edit.
+         *         criteria: Visible criteria, at least one, each with a unique identifier.
+         */
+        Rubric: {
+            /** Activity Id */
+            activity_id: string;
+            /** Criteria */
+            criteria: components["schemas"]["RubricCriterion"][];
+            /** Id */
+            id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Version */
+            version: string;
+        };
+        /**
+         * RubricCriterion
+         * @description One visible criterion a submitted response is judged against (Engine Spec §3.1, IDD §7.3).
+         *
+         *     IDD §7.3 makes the rubric visible before an attempt and I4.02 judges each criterion on its own,
+         *     so a criterion is a small record with a stable identifier rather than a sentence in a prompt.
+         *     IDD §5.1 adds the evidence rule this model enforces: "A criterion judgement must point to the
+         *     actual response excerpt or artefact observation", so a criterion that states no observable
+         *     evidence could never be judged.
+         *
+         *     Attributes:
+         *         id: Canonical `rubric:<slug>` criterion identifier, unique inside its rubric.
+         *         statement: What the learner must show, in one paragraph, as the learner reads it.
+         *         observable_evidence: The observable evidence that satisfies the criterion — what the
+         *             assessor must be able to point at in the submitted work, not a restatement of intent.
+         *         required: Whether the criterion must be met for a full pass (IDD §7.3 "A required criterion
+         *             that is not met prevents a full pass").
+         *         critical: Whether failing the criterion fails the whole assessment regardless of the rest.
+         *             Engine Spec §3.1 lists "critical criteria" separately, and a critical criterion that is
+         *             not required would state a failure rule that can never apply.
+         */
+        RubricCriterion: {
+            /** Critical */
+            critical: boolean;
+            /** Id */
+            id: string;
+            /** Observable Evidence */
+            observable_evidence: string;
+            /** Required */
+            required: boolean;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Statement */
+            statement: string;
+        };
+        /**
+         * RubricOutcome
+         * @description Outcome of one rubric criterion or one assessment (IDD section 5.2).
+         * @enum {string}
+         */
+        RubricOutcome: "met" | "partially_met" | "not_met" | "insufficient_evidence";
+        /**
+         * SessionDraft
+         * @description An unfinished draft a session keeps across a reload or a dropped stream (S4-01; LKRES §8).
+         *
+         *     LKRES §8 requires a source addition to "preserve a saved draft", and Engine Spec §4.4 says
+         *     incomplete streamed tutor text must "save it as interrupted if retained" rather than be
+         *     committed. The draft therefore records who wrote it and whether a stream was cut short, so a
+         *     provisional tutor answer is never mistaken for a validated one.
+         *
+         *     Attributes:
+         *         role: Whether the draft is the learner's unsent message or provisional tutor text.
+         *         text: The draft exactly as it was saved.
+         *         interrupted: True when a tutor stream ended before its answer was validated (Engine Spec
+         *             §4.4). A learner draft is never interrupted, because nothing was streaming.
+         */
+        SessionDraft: {
+            /**
+             * Interrupted
+             * @default false
+             */
+            interrupted: boolean;
+            role: components["schemas"]["TurnRole"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Text */
+            text: string;
+        };
+        /**
+         * SessionLessonState
+         * @description How the session's pinned lesson version stands against the activity's newest stored lesson.
+         *
+         *     LKRES §3 fixes a lesson's pins for its whole life ("historical turns and assessments retain
+         *     original references"), so a session keeps reading the version it started on. This value states
+         *     the relation instead of acting on it: I3.06 reports a stale lesson version rather than silently
+         *     swapping in the newest one.
+         *
+         *     Attributes:
+         *         CURRENT: The pinned lesson version is the activity's newest stored version.
+         *         SUPERSEDED: A newer lesson version exists. The response carries both versions and the
+         *             pinned lesson's body, exercise and citations, so the learner can see what they were
+         *             working on (LKRES §3 "refresh or selection changes create a new pack revision").
+         * @enum {string}
+         */
+        SessionLessonState: "current" | "superseded";
         /**
          * SessionResult
          * @description The session view: what a client needs to act as itself and to prove an unsafe request.
@@ -2663,6 +6588,292 @@ export interface components {
              * @constant
              */
             schema_version: 1;
+        };
+        /**
+         * SessionResumption
+         * @description Why `start_session` returned the session it returned (I3.06; S4-01).
+         *
+         *     The member is the card's "the response says why it is resumable": a caller renders the saved
+         *     work when the member is not `NEW`, and knows that a `NEW` member means the learner's previous
+         *     session was finished rather than lost.
+         *
+         *     Attributes:
+         *         OPEN: The session's own record is still `active`, so nothing had to be recovered (I3.06
+         *             "resume the latest session for the same activity"; S4-01 "resume after reload").
+         *         UNRENDERED_TURN: A turn is committed for the session but the session record has not
+         *             recorded it yet, so this read returns it to be rendered again. This is the card's
+         *             complete-but-unrendered run: the journal row exists, the projection onto the session
+         *             record does not, and the session is still resumable (plan §7.2 keeps the pointer on the
+         *             session).
+         *         NEW: No session of the activity was resumable, so a new one was created (I3.06 "create a
+         *             new session only when none is resumable").
+         * @enum {string}
+         */
+        SessionResumption: "open" | "unrendered_turn" | "new";
+        /**
+         * SessionStartResult
+         * @description The session a start or resume returned, with everything the learner resumes with.
+         *
+         *     Attributes:
+         *         session: The stored session contract record, with its lesson and pack pins, status,
+         *             last-turn pointer and saved draft.
+         *         version: Optimistic record version of the stored session row.
+         *         activity: The scoped activity the session serves.
+         *         lesson: The lesson version the session pins, even when a newer one exists.
+         *         rubric: The activity's frozen rubric record, whose own version may be newer than the
+         *             lesson's rubric version pin.
+         *         resumed: True when an existing session was returned instead of a new one being created.
+         *         resumption: Why this session is the resumable one, or that none was.
+         *         lesson_state: Whether the pinned lesson version is the activity's newest stored one.
+         *         latest_lesson_version: Newest stored lesson version of the activity.
+         *         last_turn: The last completed turn of the session, or `None` before any turn.
+         */
+        SessionStartResult: {
+            activity: components["schemas"]["Activity"];
+            last_turn?: components["schemas"]["TutorTurn"] | null;
+            latest_lesson_version: components["schemas"]["RecordVersion"];
+            lesson: components["schemas"]["Lesson"];
+            lesson_state: components["schemas"]["SessionLessonState"];
+            /** Resumed */
+            resumed: boolean;
+            resumption: components["schemas"]["SessionResumption"];
+            rubric: components["schemas"]["Rubric"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            session: components["schemas"]["StudySession"];
+            version: components["schemas"]["RecordVersion"];
+        };
+        /**
+         * SessionTurnRef
+         * @description Pointer from a session to its last completed turn (plan §7.2; LKRES §3).
+         *
+         *     Plan §7.2 keeps tutor turns in the append-only `events` journal and stores only the pointer on
+         *     the session, so a session never duplicates a conversation table. The pointer names the event and
+         *     its index, which is what a reload needs to re-render the last turn.
+         *
+         *     Attributes:
+         *         event_id: `event:<uuid7>` identifier of the committed turn event.
+         *         index: One-based position of that turn in the session.
+         */
+        SessionTurnRef: {
+            /** Event Id */
+            event_id: string;
+            /** Index */
+            index: number;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+        };
+        /**
+         * SourceAccessState
+         * @description Whether a source's content could be read (Engine Spec §3.2, LKRES §5, §7).
+         *
+         *     Both members are named by a specification section; no paywall, robots or login state is
+         *     invented.
+         *
+         *     Attributes:
+         *         AVAILABLE: The content was retrieved and may be used within its reuse policy (Engine Spec
+         *             §3.2 `"access_status": "available"`).
+         *         UNAVAILABLE: The content could not be read, so no excerpt may be stored and no coverage
+         *             claimed (LKRES §5 `refresh_source` "unavailable status"; LKRES §7 "access unavailable").
+         * @enum {string}
+         */
+        SourceAccessState: "available" | "unavailable";
+        /**
+         * SourceAuthority
+         * @description Authority tier of one source, for ranking and not for trust (LKRES §4 step 6, §4.1).
+         *
+         *     LKRES §4 step 6 names the two tiers: prefer "primary official documentation, standards and
+         *     original research", and let "reputable secondary sources supplement rather than override primary
+         *     evidence". LKRES §4.1 adds that "an authority tier is not a guarantee of correctness", so this
+         *     is a ranking input, never a validity claim.
+         *
+         *     Attributes:
+         *         PRIMARY: Primary official documentation, a standard or original research (LKRES §4 step 6).
+         *         SECONDARY: A reputable secondary source, which supplements rather than overrides (LKRES §4
+         *             step 6).
+         * @enum {string}
+         */
+        SourceAuthority: "primary" | "secondary";
+        /**
+         * SourceCard
+         * @description What one evaluated source is on the pack's source panel (LKRES §3 `SourceEvaluation`).
+         *
+         *     The four states are the card vocabulary the card's UI reads. They are derived from facts the
+         *     preparation proved, never chosen for presentation: a card is `live` only because this run
+         *     discovered, fetched and selected it, and `limited` only because no excerpt may exist.
+         *
+         *     Attributes:
+         *         LIVE: Discovered by this preparation's live run and selected into the pack from indexed
+         *             evidence.
+         *         SELECTED: A captured library source the pack selects; the preparation did not discover it.
+         *         DISCOVERED: Discovered by search but contributing no coverage, so the card is offered and
+         *             not selected.
+         *         LIMITED: Discovered and evaluated, but metadata only: its rights, access state or content
+         *             hash refused an excerpt, so the card states the reason and cites nothing.
+         * @enum {string}
+         */
+        SourceCard: "live" | "selected" | "discovered" | "limited";
+        /**
+         * SourceEvaluation
+         * @description Reviewed assessment of one source snapshot (LKRES §3 `SourceEvaluation`).
+         *
+         *     It has no identifier of its own (D-04 defines no prefix, finding F-03): it is keyed by the
+         *     snapshot it reviews and embedded in the reviewed source-library record, which L1-02 owns. LKRES
+         *     §3 requires the authority, relevance, applicable version, evidence of the licence and access
+         *     review, the decision and the reasons; LKRES §4 step 6 is the review it records.
+         *
+         *     Attributes:
+         *         snapshot_id: `source:<uuid7>` snapshot this evaluation reviews.
+         *         authority: Primary or secondary tier (LKRES §4 step 6, §4.1).
+         *         relevance: Why the source is topically relevant, or not, to the objective it was found for.
+         *             A documented string: LKRES §4 step 6 names topical relevance but no section enumerates
+         *             relevance grades, and closing that vocabulary is L2's ranking work.
+         *         applicable_technology_ids: Canonical technologies and version families the source applies
+         *             to (LKRES §3 "applicable technology/version"; §4.1 version compatibility), or empty when
+         *             it applies independently of a version.
+         *         licence_review_evidence: What was checked about licence and access before the snapshot was
+         *             stored (LKRES §3 "evidence of licence/access review"; IDD §4.3 reuse policy). A
+         *             documented string, because no specification enumerates review outcomes beyond the
+         *             decision itself.
+         *         decision: Accepted, limited, rejected or pending review (LKRES §3 decision list).
+         *         reasons: Why the decision was made, at least one, so no source is rejected or accepted
+         *             without a recorded reason (LKRES §3 "decision and reasons").
+         */
+        SourceEvaluation: {
+            /**
+             * Applicable Technology Ids
+             * @default []
+             */
+            applicable_technology_ids: string[];
+            authority: components["schemas"]["SourceAuthority"];
+            decision: components["schemas"]["SourceEvaluationDecision"];
+            /** Licence Review Evidence */
+            licence_review_evidence: string;
+            /** Reasons */
+            reasons: string[];
+            /** Relevance */
+            relevance: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Snapshot Id */
+            snapshot_id: string;
+        };
+        /**
+         * SourceEvaluationDecision
+         * @description Reviewed decision about one source (LKRES §3 `SourceEvaluation`).
+         *
+         *     Attributes:
+         *         ACCEPTED: Usable as pack evidence within its reuse policy (LKRES §3 decision list).
+         *         LIMITED: Usable only with a stated limitation, for example one applicable version (LKRES §3
+         *             decision list).
+         *         REJECTED: Not usable; the reasons stay on the evaluation (LKRES §3 decision list).
+         *         PENDING_REVIEW: Decided by nobody yet, so it may not be used as evidence (LKRES §3 decision
+         *             list; the review vocabulary B2 shares for the graph).
+         * @enum {string}
+         */
+        SourceEvaluationDecision: "accepted" | "limited" | "rejected" | "pending_review";
+        /**
+         * SourceManifestEntry
+         * @description One source behind the export, described by metadata only (LKRES §8; Engine Spec §12).
+         *
+         *     LKRES §8 requires the manifest to be listed "by objective, title, publisher, URL,
+         *     version/fetched date, access/verification status and unresolved facets", and IDD §7.1 allows
+         *     "authorised excerpts" anywhere in the export. The entry therefore names the snapshot and its
+         *     reviewed state and carries no source text at all: a reader who needs the passage follows the
+         *     locator to the source, which keeps the export free of redistributed content.
+         *
+         *     Attributes:
+         *         snapshot_id: `source:<uuid7>` snapshot the entry describes.
+         *         version: Exact snapshot version the export cites (LKRES §3; §4.1).
+         *         title: Human-readable title (LKRES §8 "title").
+         *         publisher: Publisher or site name when known (LKRES §8 "publisher").
+         *         locator: Canonical URL or private file locator the snapshot was read from (LKRES §8 "URL").
+         *         fetched_at: Retrieval instant, so the export states how current the source is (LKRES §8
+         *             "version/fetched date").
+         *         access_state: Whether the content could be read (Engine Spec §3.2; LKRES §7).
+         *         reuse_policy: What may be stored and shown (IDD §4.3 "metadata-only where reuse is
+         *             unavailable").
+         *         review: The reviewed verification decision for the snapshot (LKRES §8 "verification
+         *             status"; §3 `SourceEvaluation`).
+         *         pack_ids: Packs that selected the snapshot, each once (LKRES §8 "objective links").
+         *         objective_ids: Objectives the snapshot was selected for, each once (LKRES §8).
+         *         unresolved_facets: Facets the source pack could not resolve, each once (LKRES §8
+         *             "unresolved facets").
+         */
+        SourceManifestEntry: {
+            access_state: components["schemas"]["SourceAccessState"];
+            /**
+             * Fetched At
+             * Format: date-time
+             */
+            fetched_at: string;
+            /** Locator */
+            locator: string;
+            /**
+             * Objective Ids
+             * @default []
+             */
+            objective_ids: string[];
+            /**
+             * Pack Ids
+             * @default []
+             */
+            pack_ids: string[];
+            /** Publisher */
+            publisher?: string | null;
+            reuse_policy: components["schemas"]["SourceReusePolicy"];
+            review: components["schemas"]["SourceEvaluationDecision"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Snapshot Id */
+            snapshot_id: string;
+            /** Title */
+            title: string;
+            /**
+             * Unresolved Facets
+             * @default []
+             */
+            unresolved_facets: string[];
+            version: components["schemas"]["RecordVersion"];
+        };
+        /**
+         * SourcePackRef
+         * @description Reference to one frozen source-pack version (LKRES §3 "active pack references", §5).
+         *
+         *     It exists because a notebook must pin the pack *version* it uses: LKRES §3 makes a lesson
+         *     reference a "frozen pack version", and D-04 never embeds a version inside an identifier, so the
+         *     version travels beside the `pack:<uuid7>` identifier rather than inside it.
+         *
+         *     Attributes:
+         *         pack_id: `pack:<uuid7>` identifier of the pack.
+         *         version: Exact pack version the reference pins.
+         */
+        SourcePackRef: {
+            /** Pack Id */
+            pack_id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            version: components["schemas"]["RecordVersion"];
         };
         /**
          * SourcePreviewResult
@@ -2706,6 +6917,89 @@ export interface components {
             schema_version: 1;
             /** Text */
             text: string;
+        };
+        /**
+         * SourceReusePolicy
+         * @description What may be stored and shown from a source (IDD §4.3, LKRES §4).
+         *
+         *     Attributes:
+         *         PERMITTED: Reuse is permitted, so full text and excerpts may be stored (LKRES §4 step 6,
+         *             "permitted reuse").
+         *         METADATA_ONLY: Rights or access do not allow storing content, so only metadata is kept and
+         *             no excerpt is invented (IDD §4.3 "Store metadata-only where reuse is unavailable";
+         *             LKRES §4 step 7 "metadata only").
+         * @enum {string}
+         */
+        SourceReusePolicy: "permitted" | "metadata_only";
+        /**
+         * SourceSnapshot
+         * @description One immutable retrieved source version with its access and reuse state.
+         *
+         *     Attributes:
+         *         id: Snapshot identifier (`source:<uuid7>`). D-04 keeps the identifier independent of
+         *             content, because normalisation and extraction changes legitimately change the hash; a
+         *             material change creates a new snapshot (LKRES §4.1).
+         *         version: Monotonic version of the source this snapshot captured. LKRES §3 lists `version`
+         *             beside `sourceId` and Engine Spec §3.1 calls the snapshot an "immutable version". D-04
+         *             never embeds a version inside an identifier, so it is a separate integer rather than a
+         *             fragment of `id` (plan §17.2; finding F-04).
+         *         kind: Record kind, for example `job_text` (Engine Spec §3.2) or `documentation` (IDD §3.2).
+         *             LKRES §3 and Engine Spec §3.1 name the field but no specification enumerates its values,
+         *             so it stays a non-empty string rather than an invented closed vocabulary: by plan §5 a
+         *             closed vocabulary is a contract version event, and E1 owns one. E1 will introduce it
+         *             here as a version bump, not as an incidental edit.
+         *         title: Human-readable title, shown on a citation (LKRES §3).
+         *         publisher: Publisher or site name when known (LKRES §3), otherwise `None`.
+         *         locator: Canonical URL or private file locator the snapshot was read from (LKRES §3;
+         *             Engine Spec §3.1 `locator`; finding F-04).
+         *         access_state: Whether the content could be read (Engine Spec §3.2, LKRES §5, §7).
+         *         reuse_policy: What may be stored and shown (IDD §4.3, LKRES §4).
+         *         extraction_status: Extraction state of the snapshot. LKRES §3 names the field but
+         *             enumerates no values, so this is a non-empty string, not an invented vocabulary: by
+         *             plan §5 a closed vocabulary is a contract version event, and E1 owns one. E1 will
+         *             introduce it here as a version bump, not as an incidental edit.
+         *         content_hash: Hash of the fetched content, used to detect a material change (LKRES §4.1;
+         *             D-04 records it beside the snapshot ID). No specification fixes an algorithm or
+         *             encoding, so this is an opaque non-empty string; E1 fixes the format.
+         *         fetched_at: Retrieval time; must carry a timezone, because refresh decisions compare it with
+         *             a freshness horizon (LKRES §3, §4.1).
+         *         applicability: What the content applies to, for example a target technology version
+         *             (LKRES §3, §4.1). Required, so version-sensitive material cannot be cited silently as
+         *             version-independent.
+         *         visibility: Whether the record is a shareable public document or a journey-private source.
+         */
+        SourceSnapshot: {
+            access_state: components["schemas"]["SourceAccessState"];
+            /** Applicability */
+            applicability: string;
+            /** Content Hash */
+            content_hash: string;
+            /** Extraction Status */
+            extraction_status: string;
+            /**
+             * Fetched At
+             * Format: date-time
+             */
+            fetched_at: string;
+            /** Id */
+            id: string;
+            /** Kind */
+            kind: string;
+            /** Locator */
+            locator: string;
+            /** Publisher */
+            publisher?: string | null;
+            reuse_policy: components["schemas"]["SourceReusePolicy"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Title */
+            title: string;
+            version: components["schemas"]["RecordVersion"];
+            visibility: components["schemas"]["SourceVisibility"];
         };
         /**
          * SourceVersionRef
@@ -2859,6 +7153,438 @@ export interface components {
             schema_version: 1;
         };
         /**
+         * StudySession
+         * @description One resumable study session for one activity (PRD `StudySession`; I3.06; plan §7.2).
+         *
+         *     PRD lists "id, activityId, messages and compact context summary, time/usage metadata" and
+         *     Engine Spec §3.1 adds the versions a session pins. The messages live in the append-only journal,
+         *     so this record carries the lesson and pack versions, the last-turn pointer and the saved draft,
+         *     which is exactly the set plan §7.2 keeps on the session record.
+         *
+         *     Attributes:
+         *         id: `session:<uuid7>` identifier (D-04).
+         *         activity_id: Activity the learner is working on (PRD `StudySession.activityId`).
+         *         lesson_version: Exact lesson version the session works through, so a stale lesson is
+         *             reported rather than silently replaced (I3.06; LKRES §3).
+         *         pack: The pack version the session is allowed to retrieve from (LKRES §3 "StudySession
+         *             references the lesson and current allowed pack version").
+         *         status: Whether the session still accepts turns and attempts.
+         *         last_turn: Pointer to the last completed turn, or `None` before the first turn.
+         *         draft: The saved draft, or `None` when nothing is pending.
+         */
+        StudySession: {
+            /** Activity Id */
+            activity_id: string;
+            draft?: components["schemas"]["SessionDraft"] | null;
+            /** Id */
+            id: string;
+            last_turn?: components["schemas"]["SessionTurnRef"] | null;
+            lesson_version: components["schemas"]["RecordVersion"];
+            pack: components["schemas"]["SourcePackRef"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            status: components["schemas"]["StudySessionStatus"];
+        };
+        /**
+         * StudySessionStatus
+         * @description Whether a study session still accepts turns and attempts (I3.06; S4-01).
+         *
+         *     S4-01 requires the notebook to "resume after reload", so a session is either open or finished
+         *     and never deleted; I3.06 resumes "the latest session for the same activity" and creates a new
+         *     one only when none is resumable. Two members are all those rules need, and neither states an
+         *     outcome about the learner.
+         *
+         *     Attributes:
+         *         ACTIVE: Open for further turns and attempts; the session a reload resumes (S4-01; I3.06).
+         *         COMPLETE: The activity's work in this session is finished, so a reload starts afresh.
+         * @enum {string}
+         */
+        StudySessionStatus: "active" | "complete";
+        /**
+         * TurnAcceptedEnvelope
+         * @description Success envelope of one accepted tutor turn.
+         *
+         *     Attributes:
+         *         status: Always `complete`; the operation's own state is `result.state` (`running`).
+         *         result: The operation handle the SSE and polling routes address.
+         */
+        TurnAcceptedEnvelope: {
+            result: components["schemas"]["TutorTurnAccepted"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * TurnOperationEnvelope
+         * @description Success envelope of one tutor-operation poll.
+         *
+         *     Attributes:
+         *         status: Always `complete`; the operation's own state is `result.state`.
+         *         result: The operation's closed state and the turn, draft or refusal it holds.
+         */
+        TurnOperationEnvelope: {
+            result: components["schemas"]["TutorOperationDocument"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * TurnOperationState
+         * @description Closed state of one tutor-turn operation (plan §6 polling fallback).
+         *
+         *     The streaming route has four observable endings. A client that cannot keep the stream open
+         *     polls until the state stops being `RUNNING`, then reads exactly one outcome branch.
+         *
+         *     Attributes:
+         *         RUNNING: The stream has not reached its terminal event; no turn is committed yet.
+         *         COMPLETE: The stream reached its validated result and the turn was committed.
+         *         INTERRUPTED: The stream ended or was closed by a disconnect before a validated result; the
+         *             text collected so far is an interrupted draft and no turn exists (ADR-010 decision 2).
+         *         FAILED: The runtime refused the turn with a typed error; nothing was committed.
+         * @enum {string}
+         */
+        TurnOperationState: "running" | "complete" | "interrupted" | "failed";
+        /**
+         * TurnRole
+         * @description Who produced one session turn (Engine Spec §4.2 `tutor_turn`; PRD US-11).
+         *
+         *     Engine Spec §4.2 names the two sides of a turn: the user's "turn" is an input and the Tutor's
+         *     is the cited answer. No third role is invented, because the system prompt is assembled per turn
+         *     rather than stored as dialogue (IDD §7.3 "The dynamic master prompt is assembled per turn").
+         *
+         *     Attributes:
+         *         LEARNER: The learner's message; it can never carry a citation or a retrieval manifest.
+         *         TUTOR: The tutor's validated answer, which records the manifest it was grounded on.
+         * @enum {string}
+         */
+        TurnRole: "learner" | "tutor";
+        /**
+         * TutorCompletedFrame
+         * @description The one terminal validated SSE frame of a successful tutor stream.
+         *
+         *     Attributes:
+         *         event: Closed SSE event name, `completed`.
+         *         turn: The committed validated tutor turn with its citations and exact manifest.
+         *         replayed: True when the turn key already committed the original turn.
+         *         context: The bounded-context report of a live turn, or `None` on a replay.
+         *         repairs: Citation repairs the live turn used, or `None` on a replay.
+         */
+        TutorCompletedFrame: {
+            context?: components["schemas"]["TutorContextDocument"] | null;
+            /**
+             * Event
+             * @default completed
+             * @constant
+             */
+            event: "completed";
+            /** Repairs */
+            repairs?: number | null;
+            /** Replayed */
+            replayed: boolean;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            turn: components["schemas"]["TutorTurn"];
+        };
+        /**
+         * TutorContextDocument
+         * @description How one turn spent its bounded context, in the same fields the runtime reports.
+         *
+         *     Attributes:
+         *         input_tokens: Estimated prompt tokens of the context block the model received.
+         *         budget_tokens: Hard ceiling this turn built to.
+         *         passage_tokens: Estimated tokens the retrieval manifest's kept passages consume.
+         *         evidence_tokens: Estimated tokens the evidence block consumes.
+         *         recent_turn_tokens: Estimated tokens the recent-turn block consumes.
+         *         limited: True when the manifest kept no passage, so the answer is not source-backed.
+         *         lesson_body_included: Whether the lesson body fitted.
+         *         dropped_turn_indexes: Indexes of turns left out to fit the history bound, oldest first.
+         *         dropped_evidence_ids: Evidence left out by the count or token bound, oldest first.
+         *         dropped_observation_ids: Observations left out by the count or token bound.
+         *         omission_statements: The stated reasons the context block carries for each omission.
+         */
+        TutorContextDocument: {
+            /** Budget Tokens */
+            budget_tokens: number;
+            /**
+             * Dropped Evidence Ids
+             * @default []
+             */
+            dropped_evidence_ids: string[];
+            /**
+             * Dropped Observation Ids
+             * @default []
+             */
+            dropped_observation_ids: string[];
+            /**
+             * Dropped Turn Indexes
+             * @default []
+             */
+            dropped_turn_indexes: number[];
+            /** Evidence Tokens */
+            evidence_tokens: number;
+            /** Input Tokens */
+            input_tokens: number;
+            /**
+             * Lesson Body Included
+             * @default true
+             */
+            lesson_body_included: boolean;
+            /** Limited */
+            limited: boolean;
+            /**
+             * Omission Statements
+             * @default []
+             */
+            omission_statements: string[];
+            /** Passage Tokens */
+            passage_tokens: number;
+            /** Recent Turn Tokens */
+            recent_turn_tokens: number;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+        };
+        /**
+         * TutorFailureFrame
+         * @description One terminal typed SSE frame of a refused tutor stream.
+         *
+         *     Attributes:
+         *         event: Closed SSE event name, `error`.
+         *         code: The typed refusal the central mapper assigns a status to.
+         *         message: The raising site's safe text; it names no provider value and no stack trace.
+         */
+        TutorFailureFrame: {
+            code: components["schemas"]["ErrorCode"];
+            /**
+             * Event
+             * @default error
+             * @constant
+             */
+            event: "error";
+            /** Message */
+            message: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+        };
+        /**
+         * TutorOperationDocument
+         * @description The polling fallback's answer for one tutor-turn operation.
+         *
+         *     The document reports the operation's closed state and, once the stream reaches its terminal
+         *     validated event, the same committed turn the SSE route emitted. A disconnected stream reports
+         *     `interrupted` with the draft it retained and no turn; a refused stream reports `failed` with the
+         *     typed code and no provider text.
+         *
+         *     Attributes:
+         *         run_id: `run:<uuid7>` identifier of the operation.
+         *         session_id: Session the turn belongs to.
+         *         state: Closed operation state.
+         *         turn: The committed validated tutor turn, present exactly when the state is `complete`.
+         *         replayed: True when the turn key already committed the original turn.
+         *         draft: The interrupted draft a disconnected stream retained, present exactly when the state
+         *             is `interrupted`.
+         *         error_code: The typed refusal, present exactly when the state is `failed`.
+         *         context: The bounded-context report of a live completed turn, or `None` on a replay.
+         *         repairs: Citation repairs the live turn used, or `None` on a replay.
+         */
+        TutorOperationDocument: {
+            context?: components["schemas"]["TutorContextDocument"] | null;
+            draft?: components["schemas"]["SessionDraft"] | null;
+            error_code?: components["schemas"]["ErrorCode"] | null;
+            /** Repairs */
+            repairs?: number | null;
+            /**
+             * Replayed
+             * @default false
+             */
+            replayed: boolean;
+            /** Run Id */
+            run_id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Session Id */
+            session_id: string;
+            state: components["schemas"]["TurnOperationState"];
+            turn?: components["schemas"]["TutorTurn"] | null;
+        };
+        /**
+         * TutorTextDeltaFrame
+         * @description One provisional SSE frame: a chunk of tutor answer text, never authoritative.
+         *
+         *     Attributes:
+         *         event: Closed SSE event name, `text_delta`.
+         *         ordinal: One-based position of the delta in its stream.
+         *         text: The provisional text itself.
+         */
+        TutorTextDeltaFrame: {
+            /**
+             * Event
+             * @default text_delta
+             * @constant
+             */
+            event: "text_delta";
+            /** Ordinal */
+            ordinal: number;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Text */
+            text: string;
+        };
+        /**
+         * TutorTurn
+         * @description One committed session turn with the retrieval it was grounded on (LKRES §3, §4; §7).
+         *
+         *     A turn is an append-only event payload (plan §7.2), so it is immutable and complete: a learner
+         *     turn carries no citation and no manifest, and a tutor turn carries the exact manifest its answer
+         *     was validated against. LKRES §7 keeps the two apart deliberately — "Citation checks happen
+         *     before committing final grounded response" — so an unvalidated provisional answer is never a
+         *     turn.
+         *
+         *     Attributes:
+         *         session_id: `session:<uuid7>` session the turn belongs to.
+         *         index: One-based position of the turn in the session.
+         *         role: Whether the learner or the tutor produced it.
+         *         text: The message exactly as it was committed.
+         *         assistance: Assistance metadata of the turn (Engine Spec §5.3; IDD §5.3 "a skip or revealed
+         *             answer updates activity state and assistance metadata, not mastery"). On a tutor turn it
+         *             records how much the answer gives away.
+         *         citations: Claim-to-passage citations of a tutor answer (LKRES §3, §7). A learner turn
+         *             carries none.
+         *         manifest: The retrieval manifest the tutor answer was grounded on (LKRES §3). A learner turn
+         *             carries none, and a tutor turn always carries one, even when it retrieved nothing.
+         */
+        TutorTurn: {
+            assistance: components["schemas"]["AssistanceLevel"];
+            /**
+             * Citations
+             * @default []
+             */
+            citations: components["schemas"]["Citation"][];
+            /** Index */
+            index: number;
+            manifest?: components["schemas"]["RetrievalManifest"] | null;
+            role: components["schemas"]["TurnRole"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Session Id */
+            session_id: string;
+            /** Text */
+            text: string;
+        };
+        /**
+         * TutorTurnAccepted
+         * @description The handle one accepted tutor turn returns before its stream is consumed.
+         *
+         *     Attributes:
+         *         run_id: `run:<uuid7>` identifier that addresses the operation from both read routes.
+         *         session_id: Session the turn belongs to.
+         *         state: Always `running`; the operation has not been consumed yet.
+         *         events_path: Path the SSE stream is read from.
+         *         status_path: Path the polling fallback is read from.
+         */
+        TutorTurnAccepted: {
+            /** Events Path */
+            events_path: string;
+            /** Run Id */
+            run_id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Session Id */
+            session_id: string;
+            /**
+             * State
+             * @default running
+             * @constant
+             */
+            state: "running";
+            /** Status Path */
+            status_path: string;
+        };
+        /**
+         * TutorTurnStreamFrame
+         * @description The published body of the `text/event-stream` response of the tutor turn stream.
+         *
+         *     The wire bytes are unchanged: what the route writes is already one of these three frame
+         *     documents in one SSE frame. This root model exists so the exported contract names the union a
+         *     client switches on, and so generated clients can type a provisional delta and each terminal
+         *     frame without a hand-written type. It is never constructed from the route's bytes, so it adds
+         *     no validation to the streaming path.
+         *
+         *     Attributes:
+         *         root: The frame; exactly one of `text_delta`, `completed` or `error`.
+         */
+        TutorTurnStreamFrame: components["schemas"]["TutorTextDeltaFrame"] | components["schemas"]["TutorCompletedFrame"] | components["schemas"]["TutorFailureFrame"];
+        /**
+         * UncoveredObjective
+         * @description One objective the plan does not cover, with the reason the learner is shown.
+         *
+         *     Attributes:
+         *         objective_id: Objective that no activity in this plan covers.
+         *         reason: Why it is deferred, so an incomplete plan is honest rather than silent
+         *             (Engine Spec §5.2; IDD §7.2 "declare a required objective deferred").
+         */
+        UncoveredObjective: {
+            /** Objective Id */
+            objective_id: string;
+            /** Reason */
+            reason: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+        };
+        /**
          * UpdateJourneyRequest
          * @description Body of `PATCH /api/v1/journeys/{journey_id}`: a full replacement plus the version read.
          *
@@ -2916,6 +7642,84 @@ export interface components {
             /** Unknown */
             unknown: boolean;
         };
+        /**
+         * Warning
+         * @description One non-fatal warning attached to an operation result.
+         *
+         *     The fields mirror the safe part of the error model (D-06, plan section 17.3): a stable code and
+         *     a message safe to show a learner. Payload text, prompts, source excerpts, provider detail and
+         *     another actor's identifiers never belong here. `code` stays a plain string because no
+         *     specification defines a closed warning catalogue yet; freezing an invented one would be worse
+         *     than leaving it open.
+         *
+         *     Attributes:
+         *         code: Machine-readable warning code chosen by the emitting operation.
+         *         message: Safe human-readable text containing no secrets and no other actor's content.
+         */
+        Warning: {
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+        };
+        /**
+         * SessionEnvelope
+         * @description Success document of register, login and the session read.
+         *
+         *     Attributes:
+         *         result: The session view.
+         */
+        roleward__api__routes__auth__SessionEnvelope: {
+            result: components["schemas"]["SessionResult"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * SessionEnvelope
+         * @description Success envelope of one session start or resume.
+         *
+         *     Attributes:
+         *         operation: Registered operation that produced the session, `start_session`.
+         *         status: Always `complete`.
+         *         result: The session, its lesson, rubric, draft and last completed turn.
+         */
+        roleward__api__routes__sessions__SessionEnvelope: {
+            /**
+             * Operation
+             * @default start_session
+             * @constant
+             */
+            operation: "start_session";
+            result: components["schemas"]["SessionStartResult"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
     };
     responses: never;
     parameters: never;
@@ -2925,6 +7729,107 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    deleteAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The account generation the learner last saw and the explicit confirmation. The account is the session's owner, never a value in this body, so no member can name another account. */
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * Confirmed
+                     * @constant
+                     */
+                    confirmed: true;
+                    expected_version: components["schemas"]["RecordVersion"];
+                    /**
+                     * Schema Version
+                     * @default 1
+                     * @constant
+                     */
+                    schema_version?: 1;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountDeletionEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The X-CSRF-Token header did not match the session; the session stays valid. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No account is visible to the caller. An account already removed and one that never existed are answered identically, and neither decodes a request body. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The journey changed since the version the request asserts, so the code is `STALE_VERSION` with both versions in its details and nothing was removed. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was removed. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was removed. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The body does not satisfy the deletion contract — a missing or false confirmation, a version that is not a positive integer, or an unknown member such as an owner or a journey — or storage refused a row and rolled the transaction back. Nothing was removed and the rejected value is never echoed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
     signIn: {
         parameters: {
             query?: never;
@@ -2944,7 +7849,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SessionEnvelope"];
+                    "application/json": components["schemas"]["roleward__api__routes__auth__SessionEnvelope"];
                 };
             };
             /** @description The submitted credentials match no account. */
@@ -3024,7 +7929,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SessionEnvelope"];
+                    "application/json": components["schemas"]["roleward__api__routes__auth__SessionEnvelope"];
                 };
             };
             /** @description The address already has an account; nothing was written. */
@@ -3062,7 +7967,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SessionEnvelope"];
+                    "application/json": components["schemas"]["roleward__api__routes__auth__SessionEnvelope"];
                 };
             };
             /** @description No valid session was presented, in the standard failure envelope. */
@@ -3276,6 +8181,109 @@ export interface operations {
             };
         };
     };
+    deleteJourney: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        /** @description The journey version the learner last saw and the explicit confirmation. The journey itself is the one the path and the session bound, and no member names an owner, a journey, an account or a replay key. */
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * Confirmed
+                     * @constant
+                     */
+                    confirmed: true;
+                    expected_version: components["schemas"]["RecordVersion"];
+                    /**
+                     * Schema Version
+                     * @default 1
+                     * @constant
+                     */
+                    schema_version?: 1;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JourneyDeletionEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The X-CSRF-Token header did not match the session; the session stays valid. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey with that identifier is visible to the caller. An identifier of another account and an unknown identifier are answered identically, and neither decodes a request body. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The journey changed since the version the request asserts, so the code is `STALE_VERSION` with both versions in its details and nothing was removed. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was removed. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was removed. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The body does not satisfy the deletion contract — a missing or false confirmation, a version that is not a positive integer, or an unknown member such as an owner or a journey — or storage refused a row and rolled the transaction back. Nothing was removed and the rejected value is never echoed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
     updateJourney: {
         parameters: {
             query?: never;
@@ -3339,6 +8347,241 @@ export interface operations {
                 };
             };
             /** @description The body, path, header or derived constraints do not satisfy the journey contract, or the account already has an active journey; nothing was written. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    materialiseActivityLesson: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                activity_id: string;
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        /** @description The exact pack version the lesson must pin and whether the learner explicitly accepted a limited pack. No member names an owner, a journey, an activity, a lesson version or a model instruction. */
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * Accept Limited Pack
+                     * @default false
+                     */
+                    accept_limited_pack?: boolean;
+                    pack: components["schemas"]["SourcePackRef"];
+                    /**
+                     * Schema Version
+                     * @default 1
+                     * @constant
+                     */
+                    schema_version?: 1;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LessonEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The X-CSRF-Token header did not match the session; the session stays valid. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, activity, session, lesson, pack or run with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The session or lesson moved on from the version the request states, so the code is `STALE_VERSION` with both versions in its details, or a key already committed a different request; nothing was written either way. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was written. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The body, path or header does not satisfy the request contract, or the request cannot be applied to this session. An unknown member, a duplicate reference, an over-bound message and an objective the lesson does not teach are refused here. Nothing was written and the rejected value is never echoed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The tutor's proposal and its single permitted repair both failed validation, so no turn was committed and the typed `INVALID_MODEL_OUTPUT` code stays readable. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The model gateway could not answer within the pinned attempt; nothing was committed. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    prepareActivitySourcePack: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                activity_id: string;
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        /** @description The approved plan version and objective the pack serves, at most three public domain hints, and the learner's explicit research-again request. No member names an owner, a journey, an activity, a budget or a model instruction. */
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * Domain Hints
+                     * @default []
+                     */
+                    domain_hints?: string[];
+                    /** Objective Id */
+                    objective_id: string;
+                    /** Plan Id */
+                    plan_id: string;
+                    plan_version: components["schemas"]["RecordVersion"];
+                    /**
+                     * Research Again
+                     * @default false
+                     */
+                    research_again?: boolean;
+                    /**
+                     * Schema Version
+                     * @default 1
+                     * @constant
+                     */
+                    schema_version?: 1;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PackEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The X-CSRF-Token header did not match the session; the session stays valid. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, activity, notebook, plan version, source version or preview with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The notebook moved on from the version the request states, so the code is `STALE_VERSION` with both versions in its details, or a key already committed a different request; nothing was written either way. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was written. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The body, path or header does not satisfy the request contract, or the request cannot be applied to this notebook. An unknown member, a repeated or contradictory source, a revision that changes nothing, a hash that does not describe the preview and an objective the pack cannot serve are all refused here. Nothing was written and the rejected value is never echoed. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -3622,6 +8865,550 @@ export interface operations {
                 };
             };
             /** @description The path does not satisfy the identifier grammar, the run is not a completed analysis of the operation this route reads, or a stored document no longer decodes; the URL and query never carry source text. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    submitJourneyAttempt: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        /** @description The answer and the exact lesson and rubric versions the learner saw. The replay key travels in the `Idempotency-Key` header, and no member names an owner, a journey, an attempt, a run or a replay key. */
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Activity Id */
+                    activity_id: string;
+                    assistance: components["schemas"]["AssistanceLevel"];
+                    lesson_version: components["schemas"]["RecordVersion"];
+                    /** Response */
+                    response: string;
+                    /** Rubric Id */
+                    rubric_id: string;
+                    /** Rubric Version */
+                    rubric_version: string;
+                    /**
+                     * Schema Version
+                     * @default 1
+                     * @constant
+                     */
+                    schema_version?: 1;
+                    /** Session Id */
+                    session_id?: string | null;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AttemptSubmissionEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The X-CSRF-Token header did not match the session; the session stays valid. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, attempt or judgement with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The lesson, rubric or review version moved on from the version the request states, so the code is `STALE_VERSION` with both versions in its details, or the idempotency key already committed a different request; nothing was written either way. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was written. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The body, path or header does not satisfy the request contract, or the request cannot be applied to this attempt or knowledge state: an unknown member, a version that is not a positive integer, an unrecorded assistance level, an answer over the engine's ceiling or a review that disputes nothing. Nothing was written and the rejected value is never echoed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    assessJourneyAttempt: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                attempt_id: string;
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        /** @description An empty JSON object: the attempt is named by the path and the replay key by the `Idempotency-Key` header. The rubric and its version are read from the stored attempt, never supplied again. */
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * Schema Version
+                     * @default 1
+                     * @constant
+                     */
+                    schema_version?: 1;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AttemptAssessmentEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The X-CSRF-Token header did not match the session; the session stays valid. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, attempt or judgement with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The lesson, rubric or review version moved on from the version the request states, so the code is `STALE_VERSION` with both versions in its details, or the idempotency key already committed a different request; nothing was written either way. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was written. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The body, path or header does not satisfy the request contract, or the request cannot be applied to this attempt or knowledge state: an unknown member, a version that is not a positive integer, an unrecorded assistance level, an answer over the engine's ceiling or a review that disputes nothing. Nothing was written and the rejected value is never echoed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The assessor's proposal and its single permitted repair both failed validation against the frozen rubric, the stored response or the closed outcome vocabulary; no judgement was written. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The model gateway could not answer within the pinned attempt; the attempt stays saved and a retry can assess it again. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    readJourneyAttemptFeedback: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                attempt_id: string;
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AttemptFeedbackEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, attempt or judgement with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The path does not satisfy the identifier grammar, or a stored record no longer decodes as its contract; no content is returned. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    reviewJourneyEvaluation: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                evaluation_id: string;
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        /** @description The closed review kind, one bounded rationale, the materiality claim and the review-note version the caller asserts. The judgement is named by the path and the replay key travels in the `Idempotency-Key` header; no member names an owner, a journey or a judgement. */
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Expected Version */
+                    expected_version: number;
+                    kind: components["schemas"]["EvaluationReviewKind"];
+                    /** Material */
+                    material: boolean;
+                    /** Rationale */
+                    rationale: string;
+                    /**
+                     * Schema Version
+                     * @default 1
+                     * @constant
+                     */
+                    schema_version?: 1;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvaluationReviewEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The X-CSRF-Token header did not match the session; the session stays valid. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, attempt or judgement with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The lesson, rubric or review version moved on from the version the request states, so the code is `STALE_VERSION` with both versions in its details, or the idempotency key already committed a different request; nothing was written either way. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was written. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The body, path or header does not satisfy the request contract, or the request cannot be applied to this attempt or knowledge state: an unknown member, a version that is not a positive integer, an unrecorded assistance level, an answer over the engine's ceiling or a review that disputes nothing. Nothing was written and the rejected value is never echoed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    downloadJourneyExport: {
+        parameters: {
+            query?: {
+                plan_version?: number | null;
+            };
+            header?: never;
+            path: {
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The complete stored `obsidian.md` note, served as UTF-8 Markdown with an attachment filename that carries only its approved plan version. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /** @example # Preparation journey */
+                    "text/markdown": string;
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, approved plan version or filed export with that identifier is visible to the caller. A download before any render is filed answers `NOT_FOUND` rather than an empty file, and an identifier of another account or journey is answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The body, path or query does not satisfy the export contract — an unknown member, a version that is not a positive integer, submitted answer text that the transport does not offer, a version still in draft, or an export over its byte budget. Nothing is returned and no truncated file can look complete. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    renderJourneyExport: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        /** @description The approved plan version to render, or an empty object for the journey's active version. The replay key travels in the `Idempotency-Key` header; `include_submitted_answers` is not offered and is refused if a caller sends it. */
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * Include Submitted Answers
+                     * @default false
+                     * @constant
+                     */
+                    include_submitted_answers?: false;
+                    plan_version?: components["schemas"]["RecordVersion"] | null;
+                    /**
+                     * Schema Version
+                     * @default 1
+                     * @constant
+                     */
+                    schema_version?: 1;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportRenderEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The X-CSRF-Token header did not match the session; the session stays valid. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, approved plan version or filed export with that identifier is visible to the caller. A download before any render is filed answers `NOT_FOUND` rather than an empty file, and an identifier of another account or journey is answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The plan or the document projected for it moved on from the version the request states, so the code is `STALE_VERSION` with both versions in its details, or the idempotency key already committed a different request; nothing was rendered or written either way. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was written. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The body, path or query does not satisfy the export contract — an unknown member, a version that is not a positive integer, submitted answer text that the transport does not offer, a version still in draft, or an export over its byte budget. Nothing is returned and no truncated file can look complete. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -4066,6 +9853,1276 @@ export interface operations {
             };
         };
     };
+    readJourneyNotebook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotebookEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, activity, notebook, plan version, source version or preview with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The path does not satisfy the identifier grammar, or a stored notebook, pack or source no longer decodes; no content is returned. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    updateJourneyNotebookSelection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        /** @description The complete selection after the revision, the version it replaces and the reason the learner reads. No member names an owner or a journey. */
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * Excluded Snapshot Ids
+                     * @default []
+                     */
+                    excluded_snapshot_ids?: string[];
+                    expected_notebook_version?: components["schemas"]["RecordVersion"] | null;
+                    /** Plan Id */
+                    plan_id: string;
+                    plan_version: components["schemas"]["RecordVersion"];
+                    /** Reason */
+                    reason: string;
+                    /**
+                     * Schema Version
+                     * @default 1
+                     * @constant
+                     */
+                    schema_version?: 1;
+                    /**
+                     * Selected Snapshot Ids
+                     * @default []
+                     */
+                    selected_snapshot_ids?: string[];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotebookSelectionEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The X-CSRF-Token header did not match the session; the session stays valid. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, activity, notebook, plan version, source version or preview with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The notebook moved on from the version the request states, so the code is `STALE_VERSION` with both versions in its details, or a key already committed a different request; nothing was written either way. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was written. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The body, path or header does not satisfy the request contract, or the request cannot be applied to this notebook. An unknown member, a repeated or contradictory source, a revision that changes nothing, a hash that does not describe the preview and an objective the pack cannot serve are all refused here. Nothing was written and the rejected value is never echoed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    confirmNotebookSource: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        /** @description The preview handle and the previewed hash the learner echoes. The replay key travels in the `Idempotency-Key` header, and no member carries text. */
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Content Hash */
+                    content_hash: string;
+                    /** Preview Id */
+                    preview_id: string;
+                    /**
+                     * Schema Version
+                     * @default 1
+                     * @constant
+                     */
+                    schema_version?: 1;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotebookSourceEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The X-CSRF-Token header did not match the session; the session stays valid. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, activity, notebook, plan version, source version or preview with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The notebook moved on from the version the request states, so the code is `STALE_VERSION` with both versions in its details, or a key already committed a different request; nothing was written either way. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was written. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The body, path or header does not satisfy the request contract, or the request cannot be applied to this notebook. An unknown member, a repeated or contradictory source, a revision that changes nothing, a hash that does not describe the preview and an objective the pack cannot serve are all refused here. Nothing was written and the rejected value is never echoed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    previewNotebookPdfSource: {
+        parameters: {
+            query: {
+                /** @description Private upload locator the text came from, for example an upload handle. */
+                locator: string;
+                /** @description Display title the previewed snapshot will record. */
+                title: string;
+                /** @description What the material applies to. */
+                applicability: string;
+                /** @description Publisher or site name when it is known. */
+                publisher?: string;
+            };
+            header?: never;
+            path: {
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        /** @description The uploaded PDF bytes. The descriptive metadata travels in the query string, which the access log never records. */
+        requestBody: {
+            content: {
+                "application/pdf": string;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotebookPreviewEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The X-CSRF-Token header did not match the session; the session stays valid. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, activity, notebook, plan version, source version or preview with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was written. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The body, path or header does not satisfy the request contract, or the request cannot be applied to this notebook. An unknown member, a repeated or contradictory source, a revision that changes nothing, a hash that does not describe the preview and an objective the pack cannot serve are all refused here. Nothing was written and the rejected value is never echoed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The URL acquisition port could not turn the locator into permitted text, or the PDF preview port refused the document. The typed code and its safe text are rendered in the shared failure envelope and nothing was stored. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    previewNotebookTextSource: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        /** @description The pasted or edited text and the descriptive metadata the snapshot will record. The preview stores nothing until a confirmation names its handle and hash. */
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Applicability */
+                    applicability: string;
+                    /** Locator */
+                    locator: string;
+                    /** Publisher */
+                    publisher?: string | null;
+                    /**
+                     * Schema Version
+                     * @default 1
+                     * @constant
+                     */
+                    schema_version?: 1;
+                    /** Text */
+                    text: string;
+                    /** Title */
+                    title: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotebookPreviewEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The X-CSRF-Token header did not match the session; the session stays valid. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, activity, notebook, plan version, source version or preview with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was written. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The body, path or header does not satisfy the request contract, or the request cannot be applied to this notebook. An unknown member, a repeated or contradictory source, a revision that changes nothing, a hash that does not describe the preview and an objective the pack cannot serve are all refused here. Nothing was written and the rejected value is never echoed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    previewNotebookUrlSource: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        /** @description One locator the fixture acquisition port resolves, with the descriptive metadata the snapshot will record. A refused locator is the port's typed refusal and stores nothing. */
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Applicability */
+                    applicability: string;
+                    /** Publisher */
+                    publisher?: string | null;
+                    /**
+                     * Schema Version
+                     * @default 1
+                     * @constant
+                     */
+                    schema_version?: 1;
+                    /** Title */
+                    title: string;
+                    /** Url */
+                    url: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotebookPreviewEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The X-CSRF-Token header did not match the session; the session stays valid. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, activity, notebook, plan version, source version or preview with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was written. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The body, path or header does not satisfy the request contract, or the request cannot be applied to this notebook. An unknown member, a repeated or contradictory source, a revision that changes nothing, a hash that does not describe the preview and an objective the pack cannot serve are all refused here. Nothing was written and the rejected value is never echoed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The URL acquisition port could not turn the locator into permitted text, or the PDF preview port refused the document. The typed code and its safe text are rendered in the shared failure envelope and nothing was stored. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    readJourneyPassage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                span_id: string;
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PassageExcerptEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey with that identifier is visible to the caller, or no passage with that span is stored for this owner and journey. Another owner's passage, another journey's passage and an unknown span are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The span does not satisfy the identifier grammar, or the stored passage no longer describes a row whose hash matches its text; no excerpt is returned. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    listJourneyPlans: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanCollectionEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, plan version or run with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The path does not satisfy the identifier grammar, or a stored plan, document or run no longer decodes; no content is returned. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    generateJourneyPlan: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        /** @description The journey version the caller planned from. The replay key travels in the `Idempotency-Key` header, and no member names an owner, a journey, a plan or a run. */
+        requestBody: {
+            content: {
+                "application/json": {
+                    expected_journey_version: components["schemas"]["RecordVersion"];
+                    /**
+                     * Schema Version
+                     * @default 1
+                     * @constant
+                     */
+                    schema_version?: 1;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanStartEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The X-CSRF-Token header did not match the session; the session stays valid. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, plan version or run with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The journey or the reviewed draft moved on from the version the request states, so the code is `STALE_VERSION` with both versions in its details, or the idempotency key already committed a different request; nothing was written either way. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was written. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The body, path or header does not satisfy the request contract, or the request cannot be applied to this plan: an unknown member, a version that is not a positive integer, a path and body that disagree, a version that is not a draft, or an unacknowledged essential omission. Nothing was written and the rejected value is never echoed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The pinned budget cannot serve the attempt, so the run was refused before any model call and its closed `BUDGET_EXCEEDED` code stays readable from the status route. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The planner's proposal and its single permitted repair both failed validation. The failed run keeps its pinned inputs and its closed `INVALID_MODEL_OUTPUT` code, and a retry opens a fresh run under the same key. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The model gateway could not answer within the pinned attempt. The failed run keeps its pinned inputs and a retry can start again. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    readJourneyPlanStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanStatusEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, plan version or run with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The path does not satisfy the identifier grammar, or a stored plan, document or run no longer decodes; no content is returned. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    readJourneyPlanVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                plan_version: number;
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanReadEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, plan version or run with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The path does not satisfy the identifier grammar, or a stored plan, document or run no longer decodes; no content is returned. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    readJourneyPlanActivities: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                plan_version: number;
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanActivitiesEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, plan version or run with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The path does not satisfy the identifier grammar, or a stored plan, document or run no longer decodes; no content is returned. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    approveJourneyPlan: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                plan_version: number;
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        /** @description The draft version the learner reviewed — the same value the path names — and whether they acknowledged the plan's uncovered essential objectives. The replay key travels in the `Idempotency-Key` header, and no member names an owner or a journey. */
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * Acknowledge Uncovered
+                     * @default false
+                     */
+                    acknowledge_uncovered?: boolean;
+                    expected_version: components["schemas"]["RecordVersion"];
+                    /**
+                     * Schema Version
+                     * @default 1
+                     * @constant
+                     */
+                    schema_version?: 1;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanApprovalEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The X-CSRF-Token header did not match the session; the session stays valid. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, plan version or run with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The journey or the reviewed draft moved on from the version the request states, so the code is `STALE_VERSION` with both versions in its details, or the idempotency key already committed a different request; nothing was written either way. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was written. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The body, path or header does not satisfy the request contract, or the request cannot be applied to this plan: an unknown member, a version that is not a positive integer, a path and body that disagree, a version that is not a draft, or an unacknowledged essential omission. Nothing was written and the rejected value is never echoed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    readJourneyProgress: {
+        parameters: {
+            query?: {
+                plan_version?: number | null;
+            };
+            header?: never;
+            path: {
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProgressEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, approved plan version or record with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description Storage already holds this view at a newer journal watermark, so the code is `STALE_VERSION` with both versions in its details and the older fold is not written over the newer one. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The query does not satisfy the contract — a version that is not a positive integer — or the request cannot be reported on this plan: a version still in draft, or a job that states no explicit requirement. No view is returned and the rejected value is never echoed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    readJourneyReadiness: {
+        parameters: {
+            query?: {
+                plan_version?: number | null;
+            };
+            header?: never;
+            path: {
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadinessEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, approved plan version or record with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description Storage already holds this view at a newer journal watermark, so the code is `STALE_VERSION` with both versions in its details and the older fold is not written over the newer one. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The query does not satisfy the contract — a version that is not a positive integer — or the request cannot be reported on this plan: a version still in draft, or a job that states no explicit requirement. No view is returned and the rejected value is never echoed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    startOrResumeJourneySession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        /** @description The activity, exact lesson version and pack version the session starts on. No member names an owner or a journey. */
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Activity Id */
+                    activity_id: string;
+                    lesson_version: components["schemas"]["RecordVersion"];
+                    pack: components["schemas"]["SourcePackRef"];
+                    /**
+                     * Schema Version
+                     * @default 1
+                     * @constant
+                     */
+                    schema_version?: 1;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["roleward__api__routes__sessions__SessionEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The X-CSRF-Token header did not match the session; the session stays valid. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, activity, session, lesson, pack or run with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The session or lesson moved on from the version the request states, so the code is `STALE_VERSION` with both versions in its details, or a key already committed a different request; nothing was written either way. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was written. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The body, path or header does not satisfy the request contract, or the request cannot be applied to this session. An unknown member, a duplicate reference, an over-bound message and an objective the lesson does not teach are refused here. Nothing was written and the rejected value is never echoed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
     meta_api_v1_meta_get: {
         parameters: {
             query?: never;
@@ -4082,6 +11139,331 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MetaResponse"];
+                };
+            };
+        };
+    };
+    readTutorTurnOperation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TurnOperationEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, activity, session, lesson, pack or run with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The path does not satisfy the identifier grammar, or a stored lesson, session, operation or turn no longer decodes; no content is returned. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    streamTutorTurnOperation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Provisional `text_delta` frames followed by exactly one terminal `completed` frame, or one terminal typed `error` frame. Each frame's data is one JSON document of the published `TutorTurnStreamFrame` union. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": components["schemas"]["TutorTurnStreamFrame"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, activity, session, lesson, pack or run with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The path does not satisfy the identifier grammar, or a stored lesson, session, operation or turn no longer decodes; no content is returned. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    recordSessionExposure: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        /** @description The exact lesson version and objective the learner saw, the closed exposure kind and the source and resource references involved. The replay key travels in the `Idempotency-Key` header. */
+        requestBody: {
+            content: {
+                "application/json": {
+                    kind: components["schemas"]["ExposureKind"];
+                    lesson_version: components["schemas"]["RecordVersion"];
+                    /** Objective Id */
+                    objective_id: string;
+                    /**
+                     * Resource Ids
+                     * @default []
+                     */
+                    resource_ids?: string[];
+                    /**
+                     * Schema Version
+                     * @default 1
+                     * @constant
+                     */
+                    schema_version?: 1;
+                    /**
+                     * Source Ids
+                     * @default []
+                     */
+                    source_ids?: string[];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExposureEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The X-CSRF-Token header did not match the session; the session stays valid. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, activity, session, lesson, pack or run with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The session or lesson moved on from the version the request states, so the code is `STALE_VERSION` with both versions in its details, or a key already committed a different request; nothing was written either way. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was written. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The body, path or header does not satisfy the request contract, or the request cannot be applied to this session. An unknown member, a duplicate reference, an over-bound message and an objective the lesson does not teach are refused here. Nothing was written and the rejected value is never echoed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    startSessionTutorTurn: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        /** @description The turn index the learner expects, the message and the assistance requested. The replay key travels in the `Idempotency-Key` header, and no member carries an answer, a citation or a manifest. */
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Expected Turn Index */
+                    expected_turn_index: number;
+                    /** Message */
+                    message: string;
+                    /** @default unassisted */
+                    requested_assistance?: components["schemas"]["AssistanceLevel"];
+                    /**
+                     * Schema Version
+                     * @default 1
+                     * @constant
+                     */
+                    schema_version?: 1;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TurnAcceptedEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The X-CSRF-Token header did not match the session; the session stays valid. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, activity, session, lesson, pack or run with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The session or lesson moved on from the version the request states, so the code is `STALE_VERSION` with both versions in its details, or a key already committed a different request; nothing was written either way. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was written. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The body, path or header does not satisfy the request contract, or the request cannot be applied to this session. An unknown member, a duplicate reference, an over-bound message and an objective the lesson does not teach are refused here. Nothing was written and the rejected value is never echoed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The pinned turn budget cannot hold the mandatory context without dropping contradicted evidence or a required record, so the run was refused before any model call. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
                 };
             };
         };

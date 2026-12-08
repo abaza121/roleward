@@ -17,6 +17,14 @@
   inset-block-start: 0.5rem;
   inset-inline-start: 0.5rem;
   z-index: 1;
+  /*
+   * The skip link is a full 44px tall target like every other control, even though it is only on
+   * screen once focused: a reader who reaches for it with a thumb should not have to aim.
+   */
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  min-block-size: 2.75rem;
   padding: 0.5rem 0.75rem;
   border: 2px solid var(--roleward-focus);
   border-radius: var(--roleward-radius);
@@ -99,21 +107,19 @@
   }
 }
 
-.nav {
-  align-self: start;
-}
-
-.navList {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
+/*
+ * The navigation landmark and its drawer live in `PrimaryNavigation.module.css`; this module styles
+ * only the destination entry the rail hands that component, because the entry is a link the shell's
+ * session-aware list builds.
+ *
+ * A destination is a whole-width block at least 2.75rem (44 CSS pixels) tall, so the target is the
+ * visible box itself. Nothing is enlarged with an overlay: the padding *is* the target.
+ */
 .navLink {
-  display: block;
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  min-block-size: 2.75rem;
   padding: 0.375rem 0.5rem;
   border-inline-start: 3px solid transparent;
   border-radius: 0.25rem;

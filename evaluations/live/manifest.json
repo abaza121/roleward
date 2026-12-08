@@ -1,0 +1,28 @@
+{
+  "set_version": 1,
+  "description": "Labelled held-back planner, lesson, tutor and assessor cases for the prompt-optimisation harness. Every case is synthetic, drawn from the frozen i2-i4 seed corpus, and its expectations are literals a deterministic scorer reads, never a model judgement.",
+  "corpus": "i2-i4",
+  "variants": [
+    {
+      "version": "v1",
+      "label": "baseline-v1",
+      "description": "The committed v1 prompt assets for the planner, the lesson materialiser, the tutor and the assessor, unchanged, as the run's comparison baseline."
+    },
+    {
+      "version": "v2",
+      "label": "candidate-v2",
+      "description": "The candidate prompt set: the same four tasks with the output contract stated before the context and the citation rule repeated before the closing output block. The four v2 version directories under backend/roleward/prompts/tasks/ carry the authored assets, and each asset's change record states its one-paragraph rationale for why the change is expected to score better on this labelled set."
+    }
+  ],
+  "cases": [
+    "cases/planner-schedule.json",
+    "cases/planner-schema.json",
+    "cases/lesson-schema.json",
+    "cases/lesson-references.json",
+    "cases/lesson-citations.json",
+    "cases/tutor-schema.json",
+    "cases/tutor-citations.json",
+    "cases/assessor-schema.json",
+    "cases/assessor-criteria.json"
+  ]
+}

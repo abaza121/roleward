@@ -1,0 +1,242 @@
+{
+  "$defs": {
+    "ContextBudget": {
+      "additionalProperties": false,
+      "description": "The per-turn context allotment one retrieval manifest was built against (LKRES §4).\n\nThe defaults transcribe the illustrative split IDD §7.3 and Engine Spec §4.4 publish for one\nturn: instructions 700, candidate summary 500, job goal 400, knowledge 400 graph/concept and 800\npassages, evidence 800, lesson and rubric 1,000 and 1,500 recent conversation, 6,100 in total.\nOnly the parts retrieval can spend are modelled, and the total covers them because LKRES §4\nallocates the knowledge share \"expandable by dropping optional history\". Output allowance is\nseparate, exactly as Engine Spec §4.4 says.\n\nAttributes:\n    input_tokens: Total prompt-token target for one turn (Engine Spec §4.4 \"tutor input 6,100\n        tokens target\"; LKRES §4 \"Context size target remains 6,100 input tokens\").\n    passage_tokens: Share reserved for retrieved source passages (IDD §7.3 \"source passages\n        800\"; LKRES §4 \"800 passage tokens\").\n    graph_concept_tokens: Share reserved for graph and concept context (IDD §7.3 \"knowledge\n        context 400\"; LKRES §4 \"400 graph/concept\").\n    rubric_tokens: Share reserved for the lesson rubric, which is never truncated (IDD §7.3\n        \"lesson/rubric 1,000\"; LKRES §4 \"mandatory rubric/evidence\").\n    evidence_tokens: Share reserved for relevant learner evidence (IDD §7.3 \"evidence 800\").\n    output_tokens: Separate completion allowance (Engine Spec §4.4 \"1,500 output tokens\").",
+      "properties": {
+        "evidence_tokens": {
+          "default": 800,
+          "minimum": 1,
+          "title": "Evidence Tokens",
+          "type": "integer"
+        },
+        "graph_concept_tokens": {
+          "default": 400,
+          "minimum": 1,
+          "title": "Graph Concept Tokens",
+          "type": "integer"
+        },
+        "input_tokens": {
+          "default": 6100,
+          "minimum": 1,
+          "title": "Input Tokens",
+          "type": "integer"
+        },
+        "output_tokens": {
+          "default": 1500,
+          "minimum": 1,
+          "title": "Output Tokens",
+          "type": "integer"
+        },
+        "passage_tokens": {
+          "default": 800,
+          "minimum": 1,
+          "title": "Passage Tokens",
+          "type": "integer"
+        },
+        "rubric_tokens": {
+          "default": 1000,
+          "minimum": 1,
+          "title": "Rubric Tokens",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        }
+      },
+      "title": "ContextBudget",
+      "type": "object"
+    },
+    "ManifestPassage": {
+      "additionalProperties": false,
+      "description": "One passage a turn retrieved, with the version and rank it was retrieved at.\n\nAttributes:\n    span_id: `span:<uuid7>` passage the turn may cite (LKRES §3 \"source span ID\").\n    snapshot_id: `source:<uuid7>` snapshot the passage belongs to.\n    snapshot_version: Exact snapshot version the passage was read from, so a later refresh\n        cannot change what an answer rested on (LKRES §3, §4.1).\n    pack_id: `pack:<uuid7>` pack the passage was selected under.\n    pack_version: Exact pack version, because \"refresh or selection changes create a new pack\n        revision\" and a turn names the version it used (LKRES §3).\n    origin: Where the passage came from in the LKRES §4 retrieval order.\n    rank: One-based position in the ranking; a manifest ranks every passage it kept.\n    tokens: Exact token share the passage consumed, in whole tokens.\n    reason: Why the passage was retrieved, in rank terms (LKRES §4 \"ranking reasons\"; I3.04).",
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/PassageOrigin"
+        },
+        "pack_id": {
+          "pattern": "^pack:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Pack Id",
+          "type": "string"
+        },
+        "pack_version": {
+          "$ref": "#/$defs/RecordVersion"
+        },
+        "rank": {
+          "minimum": 1,
+          "title": "Rank",
+          "type": "integer"
+        },
+        "reason": {
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "snapshot_id": {
+          "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Snapshot Id",
+          "type": "string"
+        },
+        "snapshot_version": {
+          "$ref": "#/$defs/RecordVersion"
+        },
+        "span_id": {
+          "pattern": "^span:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Span Id",
+          "type": "string"
+        },
+        "tokens": {
+          "minimum": 1,
+          "title": "Tokens",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "span_id",
+        "snapshot_id",
+        "snapshot_version",
+        "pack_id",
+        "pack_version",
+        "origin",
+        "rank",
+        "tokens",
+        "reason"
+      ],
+      "title": "ManifestPassage",
+      "type": "object"
+    },
+    "OmissionKind": {
+      "description": "Why one candidate passage is absent from a retrieval manifest (LKRES §4, §9; T24).\n\nLKRES §4 requires \"per-turn context manifests with source IDs/versions, ranking, omissions and\nbudget\" and T24 forbids silently omitting a mandatory record, so an omission always names one\nof these reasons instead of disappearing. The members are the four causes the specification\nstates: the budget, an exclusion, an inapplicable version and a duplicate.\n\nAttributes:\n    TOKEN_BUDGET: The passage did not fit the turn's passage allotment (LKRES §4 \"enforce ...\n        budget\"; Engine Spec §4.4).\n    SCOPE_EXCLUDED: The learner deselected the source, and \"explicitly deselected sources stay\n        excluded\" (LKRES §6).\n    VERSION_INAPPLICABLE: The source does not apply to the target version (LKRES §4\n        \"enforce version applicability\"; §4.1).\n    DUPLICATE: The same passage or an equivalent one was already ranked (LKRES §4 \"dedup\").",
+      "enum": [
+        "token_budget",
+        "scope_excluded",
+        "version_inapplicable",
+        "duplicate"
+      ],
+      "title": "OmissionKind",
+      "type": "string"
+    },
+    "PassageOrigin": {
+      "description": "Where one retrieved passage came from (LKRES §4 \"Retrieval order\").\n\nLKRES §4 fixes the order and the vocabulary in one sentence: \"selected lesson pack -> eligible\nshared/private library ... -> live research\". A manifest names the origin so a reader can see\nwhether an answer rest on the lesson's pack or on material added later.\n\nAttributes:\n    PACK: The selected lesson pack (LKRES §4 retrieval order step 1).\n    LIBRARY: The eligible shared or private library the learner's selection policy allows\n        (LKRES §4 retrieval order step 2).\n    RESEARCH: Material acquired by live research for this objective (LKRES §4 retrieval order\n        step 3).",
+      "enum": [
+        "pack",
+        "library",
+        "research"
+      ],
+      "title": "PassageOrigin",
+      "type": "string"
+    },
+    "RecordVersion": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "RetrievalOmission": {
+      "additionalProperties": false,
+      "description": "One candidate passage a turn left out, with the reason it was left out (LKRES §4; T24).\n\nAttributes:\n    kind: Which of the four stated causes applies.\n    span_id: Passage that was left out, or `None` when the omission is about a whole source\n        snapshot rather than one of its passages.\n    snapshot_id: Snapshot that was left out, or `None` when the omission names a passage.\n    reason: One paragraph a reviewer can read, so the omission is inspectable (LKRES §4\n        \"omissions\"; T24 \"no silent omission\").",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/OmissionKind"
+        },
+        "reason": {
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "snapshot_id": {
+          "anyOf": [
+            {
+              "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Snapshot Id"
+        },
+        "span_id": {
+          "anyOf": [
+            {
+              "pattern": "^span:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Span Id"
+        }
+      },
+      "required": [
+        "kind",
+        "reason"
+      ],
+      "title": "RetrievalOmission",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The exact retrieval one tutor turn was grounded on (LKRES §3, §4; plan §7.1).\n\nLKRES §3 requires \"each tutor turn records its exact retrieval manifest\", and I3.04 adds what it\nmust name: \"IDs, versions, ranking reasons and omissions\". The manifest is stored with the turn\nevent rather than in a table of its own (plan §7.2), so it is the record a citation is validated\nagainst (I3.07).\n\nAttributes:\n    query: The retrieval query the manifest answers (Engine Spec §4.2 `retrieve_passages`).\n    budget: The allotment the ranking had to fit (LKRES §4; Engine Spec §4.4).\n    passages: Passages that were kept, in rank order.\n    omissions: Candidates that were left out, each with a stated reason.\n    retrieval_policy_version: Independent version of the ranking and selection policy, so a\n        rebuilt manifest can be compared with the one a turn used (LKRES §9 \"cache keys include\n        scope, pack/version and retrieval policy\").",
+  "properties": {
+    "budget": {
+      "$ref": "#/$defs/ContextBudget"
+    },
+    "omissions": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/RetrievalOmission"
+      },
+      "title": "Omissions",
+      "type": "array"
+    },
+    "passages": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ManifestPassage"
+      },
+      "title": "Passages",
+      "type": "array"
+    },
+    "query": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "title": "Query",
+      "type": "string"
+    },
+    "retrieval_policy_version": {
+      "minLength": 1,
+      "title": "Retrieval Policy Version",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "query",
+    "retrieval_policy_version"
+  ],
+  "title": "RetrievalManifest",
+  "type": "object"
+}

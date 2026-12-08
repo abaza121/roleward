@@ -1,0 +1,458 @@
+/*
+ * Styles for the notebook and tutor page and the regions it renders.
+ *
+ * Every colour, radius and font comes from the shell's design tokens, so the page inherits the
+ * application's palette instead of redefining one. No state is carried by colour alone: every badge
+ * and status line also holds its published token and a sentence, and the provisional block is
+ * distinguished by its label as well as by its border. Focus is always visible, the layout is one
+ * column that widens on large screens, and nothing here animates, so no reduced-motion branch is
+ * needed.
+ */
+
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--roleward-space-block);
+  max-width: 48rem;
+  padding-block: var(--roleward-space-block);
+}
+
+.header {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.title {
+  margin-block: 0;
+  font-size: 1.5rem;
+}
+
+.lede {
+  margin-block: 0;
+  max-width: 42rem;
+  line-height: 1.6;
+  color: var(--roleward-text-muted);
+}
+
+.region {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface);
+}
+
+.regionHeader {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.regionTitle {
+  margin-block: 0;
+  font-size: 1.15rem;
+}
+
+.regionLede {
+  margin-block: 0;
+  max-width: 40rem;
+  line-height: 1.55;
+  color: var(--roleward-text-muted);
+}
+
+.subregion {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding-block-start: 0.5rem;
+  border-block-start: 1px solid var(--roleward-border);
+}
+
+.subtitle {
+  margin-block: 0;
+  font-size: 1rem;
+}
+
+.notice {
+  margin-block: 0;
+  max-width: 42rem;
+  line-height: 1.55;
+  color: var(--roleward-text-muted);
+}
+
+.statusLine {
+  margin-block: 0;
+  max-width: 42rem;
+  line-height: 1.55;
+}
+
+.hint {
+  margin-block: 0;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  color: var(--roleward-text-muted);
+}
+
+.mono {
+  font-family: var(--roleward-font-mono);
+  overflow-wrap: anywhere;
+}
+
+.facts {
+  display: grid;
+  gap: 0.25rem 1rem;
+  margin-block: 0;
+}
+
+@media (min-width: 34rem) {
+  .facts {
+    grid-template-columns: minmax(11rem, max-content) 1fr;
+    align-items: baseline;
+  }
+}
+
+.fact {
+  display: contents;
+}
+
+.factTerm {
+  font-weight: 600;
+}
+
+.factValue {
+  margin-block: 0;
+  overflow-wrap: anywhere;
+}
+
+.badge {
+  display: inline-block;
+  padding-inline: 0.4rem;
+  padding-block: 0.05rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+  font-family: var(--roleward-font-mono);
+  font-size: 0.9rem;
+}
+
+.button {
+  box-sizing: border-box;
+  align-self: flex-start;
+  /* The button is its own 44px target, so a thumb reaches it without an overlay. */
+  min-block-size: var(--roleward-target-min);
+  padding-inline: 0.9rem;
+  padding-block: 0.45rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+  color: var(--roleward-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.button:hover {
+  background-color: var(--roleward-surface);
+}
+
+.button:disabled {
+  cursor: not-allowed;
+  color: var(--roleward-text-muted);
+}
+
+.button:focus-visible {
+  outline: 2px solid var(--roleward-focus);
+  outline-offset: 2px;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+/* The assessment action is a plain link, so it reads as a link rather than as a second button. */
+.assessmentLink {
+  color: var(--roleward-focus);
+  font-weight: 600;
+  text-underline-offset: 0.15em;
+}
+
+.assessmentLink:hover {
+  text-decoration-thickness: 2px;
+}
+
+.assessmentLink:focus-visible {
+  outline: 2px solid var(--roleward-focus);
+  outline-offset: 2px;
+  border-radius: var(--roleward-radius);
+}
+
+.criteria {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-block: 0;
+  padding-inline-start: 0;
+  list-style: none;
+}
+
+.criterion {
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+  list-style: none;
+}
+
+.criterionTitle {
+  margin-block: 0 0.35rem;
+  font-size: 0.95rem;
+  line-height: 1.5;
+}
+
+.criterionFlags {
+  margin-block: 0 0.35rem;
+}
+
+.citations {
+  margin-block-start: 0.5rem;
+}
+
+.citationList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-block: 0;
+  padding-inline-start: 0;
+  list-style: none;
+}
+
+.citationItem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+  list-style: none;
+}
+
+.citationText {
+  font-size: 0.9rem;
+  color: var(--roleward-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.transcript {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-block: 0;
+  padding-inline-start: 0;
+  list-style: none;
+}
+
+.transcriptItem {
+  list-style: none;
+}
+
+.turn {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+}
+
+.turnRole {
+  margin-block: 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--roleward-text-muted);
+}
+
+.learnerText {
+  margin-block: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.draft {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.75rem 1rem;
+  border: 2px dashed var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+}
+
+.refused {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  border: 2px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+}
+
+.pending {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+}
+
+.provisional {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.6rem 0.8rem;
+  border-inline-start: 4px solid var(--roleward-focus);
+  background-color: var(--roleward-surface);
+}
+
+.provisionalLabel {
+  margin-block: 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--roleward-text-muted);
+}
+
+.provisionalText {
+  margin-block: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.composer {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding-block-start: 0.75rem;
+  border-block-start: 1px solid var(--roleward-border);
+}
+
+.textarea {
+  width: 100%;
+  padding: 0.5rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface);
+  color: var(--roleward-text);
+  font: inherit;
+  resize: vertical;
+}
+
+.textarea:focus-visible {
+  outline: 2px solid var(--roleward-focus);
+  outline-offset: 2px;
+}
+
+.limited {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 1rem 1.25rem;
+  border: 2px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+}
+
+.blocked {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 1rem 1.25rem;
+  border: 2px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+}
+
+.inspectorBody {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.excerpt {
+  margin-block: 0;
+  padding: 0.75rem 1rem;
+  border-inline-start: 4px solid var(--roleward-focus);
+  background-color: var(--roleward-surface-muted);
+}
+
+.excerptText {
+  margin-block: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.unavailable {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  border: 2px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+}
+
+/*
+ * The plan's scheduled activities. Each activity is one card in the read's own order, so a reading
+ * activity and an assessable one are told apart by their badges and sentences rather than by
+ * position or colour alone.
+ */
+.activityList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-block: 0;
+  padding-inline-start: 0;
+  list-style: none;
+}
+
+.activity {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+  list-style: none;
+}
+
+.activityHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+/*
+ * The extra mode panels. Each is one bordered block inside the "Other ways to work" region, so the
+ * worked example and the mock interview are told apart by their headings and sentences rather than
+ * by colour or position. Nothing here animates, so no reduced-motion branch is needed.
+ */
+.modePanel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+}
+
+/* The countdown is a number as well as a state word, so its ticking is never the only signal. */
+.countdown {
+  font-family: var(--roleward-font-mono);
+  font-variant-numeric: tabular-nums;
+}
