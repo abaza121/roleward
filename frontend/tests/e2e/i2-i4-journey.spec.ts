@@ -1006,9 +1006,14 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
   await expect(page.getByRole("heading", { name: "Pasted job advert" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Pasted experience" })).toBeVisible();
 
-  // Step 2b: run the three analyses from the review page and read their polling states.
+  // Step 2b: run the three analyses from the review page and read their polling states. Both saved
+  // inputs are activated here, advert first, because the review reveals its start control only after
+  // the learner has chosen the snapshots the analysis reads. The newest saved entry is already
+  // rendered selected, so the option is clicked to commit the choice rather than checked.
   await page.goto("/app/journey/review");
   await expect(page.getByRole("heading", { level: 1, name: "Review the analysis" })).toBeVisible();
+  await page.getByRole("radio", { name: /^Pasted job advert/u }).click();
+  await page.getByRole("radio", { name: /^Pasted experience/u }).click();
   const progress = page.getByRole("region", { name: "Analysis progress" });
   await page.getByRole("button", { name: "Start the analyses" }).click();
   await expect(progress).toBeVisible();
