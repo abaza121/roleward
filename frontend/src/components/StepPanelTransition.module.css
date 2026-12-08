@@ -1,0 +1,61 @@
+/*
+ * Presentation of one panel of a guided flow.
+ *
+ * The motion is presentation only: the panel is inserted and usable on the frame it renders, and the
+ * animation touches opacity and a 4 px offset, nothing that affects layout or focus. The duration and
+ * the offset are the component's own custom properties, so a later card bends one value instead of
+ * every rule.
+ *
+ * The animation lives inside the `no-preference` query, so a reader who asks for reduced motion gets
+ * the panel immediately. The wrapper also reports that preference through `data-motion`, which keeps
+ * the two paths legible in the DOM and testable without a layout engine.
+ */
+.root {
+  --step-panel-duration: 180ms;
+  --step-panel-shift: 4px;
+
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+/* Going back travels the other way, so the same fade reads as a reversal rather than more forward. */
+.root[data-direction="back"] {
+  --step-panel-shift: -4px;
+}
+
+.panel {
+  min-width: 0;
+  /* A long identifier in a panel wraps rather than widening the page at 375 px. */
+  overflow-wrap: break-word;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .root[data-motion="full"] .panel {
+    animation: step-panel-in var(--step-panel-duration) ease-out both;
+  }
+}
+
+@keyframes step-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--step-panel-shift));
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/*
+ * The optional announcement of the logical step change. The paragraph is always in the document so
+ * the live region exists before there is anything to say; while it is empty it has no text and no
+ * height, so it costs the layout nothing.
+ */
+.status {
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--roleward-text-muted);
+}
