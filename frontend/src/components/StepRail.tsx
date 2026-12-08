@@ -75,7 +75,8 @@ export type StepRailProps = {
  * or tick with the state words, and an `aria-labelledby` from each item to its own label and state —
  * so no state of a step is told apart from another by colour alone. Nothing scrolls sideways at
  * 375 px: the list wraps, labels break rather than widen the page, and the compact label keeps the
- * rows short.
+ * rows short. The narrower variant is also named in the markup as `data-compact`, so a stylesheet or
+ * a test can tell which of the two label sets is on screen without measuring text.
  * @param props Steps, the active and completed identifiers, and the rail's own name.
  * @returns A labelled navigation landmark holding the ordered step list.
  */
@@ -92,7 +93,7 @@ export function StepRail({
   const editLabel = editActionLabel ?? defaultEditLabel;
 
   return (
-    <nav className={styles.rail} aria-label={label}>
+    <nav className={styles.rail} aria-label={label} data-compact={compact ? "true" : "false"}>
       <ol className={styles.list}>
         {steps.map((step, index) => {
           const state = stepState(step.id, activeStepId, completed);
