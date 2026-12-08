@@ -23,6 +23,7 @@ import {
 } from "../../test/apiStubs";
 import type { ApiStub, StubbedRequest } from "../../test/apiStubs";
 import { renderRoute } from "../../test/renderRoute";
+import { deriveReviewInputSteps, reviewInputStepSentence } from "./reviewInputSteps";
 
 /**
  * Page tests for the review step, mounted on the real route table.
@@ -66,6 +67,9 @@ const JOB_INPUT_ID = "source:0190f3a0-1000-7000-8000-abcdefabcdef";
 
 /** Saved experience text the page analyses. */
 const CANDIDATE_INPUT_ID = "source:0190f3a0-2000-7000-8000-abcdefabcdef";
+
+/** Older saved job advert, so a test can prove which saved snapshot an activation names. */
+const OLDER_JOB_INPUT_ID = "source:0190f3a0-1100-7000-8000-abcdefabcdef";
 
 /** Run identifier the job start receipt names. */
 const JOB_RUN_ID = "run:0190f3a0-3000-7000-8000-abcdefabcdef";
@@ -334,6 +338,22 @@ function candidateInput(): InputMetadata {
     title: "Pasted experience",
     content_hash: "2".repeat(64),
     byte_count: 84,
+  });
+}
+
+/**
+ * Builds a second saved advert, older than the default one.
+ *
+ * Its title and version both differ from the default entry, so a start body naming it proves the
+ * activated snapshot travelled and the newest saved one did not.
+ * @returns The older job input metadata.
+ */
+function olderJobInput(): InputMetadata {
+  return inputMetadata({
+    input_id: OLDER_JOB_INPUT_ID,
+    title: "Older pasted job advert",
+    created_at: "2026-12-01T09:00:00Z",
+    version: 3,
   });
 }
 
@@ -870,6 +890,33 @@ function serve(answers: Answers = {}): Recorder {
 }
 
 /**
+ * Activates the newest saved advert and then the newest saved experience, as a learner does.
+ *
+ * The review opens its experience step only after an advert activation and reveals its start control
+ * only after an experience activation, so every test that starts an analysis performs both
+ * activations here instead of reaching for a control the page has not offered yet. A click on a radio
+ * is the event a pointer, Space and Enter all send, so the same helper covers the pointer and the
+ * keyboard path jsdom can represent.
+ * @returns The start control the second activation reveals.
+ */
+async function chooseTheSavedInputs(): Promise<HTMLElement> {
+  fireEvent.click(await screen.findByRole("radio", { name: /Pasted job advert/u }));
+  fireEvent.click(await screen.findByRole("radio", { name: /Pasted experience/u }));
+  return screen.findByRole("button", { name: "Start the analyses" });
+}
+
+/**
+ * Waits for the page to show its saved-input section, which is where a review begins.
+ *
+ * The page reveals its start control only after both saved inputs are activated, so a test that only
+ * needs to know the journey and its saved inputs loaded waits for this heading instead.
+ * @returns The saved-input section's heading.
+ */
+async function findInputsStep(): Promise<HTMLElement> {
+  return screen.findByRole("heading", { level: 2, name: "Inputs for this analysis" });
+}
+
+/**
  * Waits for the page's own progress region to announce a sentence.
  * @param pattern Text the announcement must contain.
  */
@@ -960,12 +1007,12 @@ describe("AnalysisReviewPage", () => {
 
     // Act: start the chain from the protected page.
     await screen.findByRole("heading", { level: 1, name: "Review the analysis" });
-    await screen.findByRole("button", { name: "Start the analyses" });
+    await findInputsStep();
     const progress = screen.getByRole("region", { name: "Analysis progress" });
     expect(within(progress).getByRole("status").textContent).toContain(
       "No analysis has been started.",
     );
-    fireEvent.click(screen.getByRole("button", { name: "Start the analyses" }));
+    fireEvent.click(await chooseTheSavedInputs());
 
     // Assert: both result panels render the documents the routes returned.
     const requirements = await screen.findByRole("region", { name: "Requirements" });
@@ -1056,7 +1103,7 @@ describe("AnalysisReviewPage", () => {
     renderRoute("/app/journey/review");
 
     // Act: start once and let the page stop at the persisted needs-input state.
-    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+    fireEvent.click(await chooseTheSavedInputs());
     await screen.findByText("The job advert analysis needs input");
 
     // Assert: the stage and resumability are stated, nothing downstream started, no result read.
@@ -1097,7 +1144,7 @@ describe("AnalysisReviewPage", () => {
     renderRoute("/app/journey/review");
 
     // Act
-    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+    fireEvent.click(await chooseTheSavedInputs());
     const alert = await screen.findByRole("alert");
 
     // Assert: the code is shown as text, the alert holds focus and a retry is offered.
@@ -1128,7 +1175,7 @@ describe("AnalysisReviewPage", () => {
     renderRoute("/app/journey/review");
 
     // Act: two activations while the first request is still in flight.
-    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+    fireEvent.click(await chooseTheSavedInputs());
     fireEvent.click(screen.getByRole("button", { name: "Analysing" }));
     await waitFor(() => {
       expect(recorder.starts).toHaveLength(1);
@@ -1155,7 +1202,7 @@ describe("AnalysisReviewPage", () => {
     renderRoute("/app/journey/review");
 
     // Act
-    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+    fireEvent.click(await chooseTheSavedInputs());
     const alert = await screen.findByRole("alert", undefined, { timeout: 4000 });
 
     // Assert: the page asked at most the fixed number of times and says what it knows.
@@ -1183,7 +1230,7 @@ describe("AnalysisReviewPage", () => {
     renderRoute("/app/journey/review");
 
     // Act
-    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+    fireEvent.click(await chooseTheSavedInputs());
     const mappings = await screen.findByRole("region", { name: "Candidate mappings" });
     expect(await within(mappings).findByText(/SOURCE_UNAVAILABLE/)).toBeDefined();
     fireEvent.click(within(mappings).getByRole("button", { name: "Try again" }));
@@ -1200,7 +1247,7 @@ describe("AnalysisReviewPage", () => {
     // Arrange: a complete run with two reviewable mappings, so both controls are on the page.
     serve();
     renderRoute("/app/journey/review");
-    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+    fireEvent.click(await chooseTheSavedInputs());
     await screen.findByRole("region", { name: "Candidate mappings" });
 
     // Act
@@ -1267,7 +1314,7 @@ describe("AnalysisReviewPage", () => {
         ),
     });
     renderRoute("/app/journey/review");
-    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+    fireEvent.click(await chooseTheSavedInputs());
     await screen.findByRole("region", { name: "Candidate mappings" });
 
     // Assert: opening the page does not read or write a decision by itself.
@@ -1341,7 +1388,7 @@ describe("AnalysisReviewPage", () => {
       },
     });
     renderRoute("/app/journey/review");
-    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+    fireEvent.click(await chooseTheSavedInputs());
     await screen.findByRole("region", { name: "Candidate mappings" });
     fireEvent.click(screen.getByRole("button", { name: `Review this mapping for ${SKILL_ID}` }));
     const form = await screen.findByRole("region", { name: "Your review of this mapping" });
@@ -1384,7 +1431,7 @@ describe("AnalysisReviewPage", () => {
     const note = "Synthetic correction in my own words.";
     const recorder = serve();
     renderRoute("/app/journey/review");
-    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+    fireEvent.click(await chooseTheSavedInputs());
     await screen.findByRole("region", { name: "Candidate mappings" });
     fireEvent.click(screen.getByRole("button", { name: `Review this mapping for ${SELF_SKILL_ID}` }));
     const form = await screen.findByRole("region", { name: "Your review of this mapping" });
@@ -1427,7 +1474,7 @@ describe("AnalysisReviewPage", () => {
     const note = "Synthetic first decision on a fresh account.";
     const recorder = serve();
     renderRoute("/app/journey/review");
-    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+    fireEvent.click(await chooseTheSavedInputs());
     await screen.findByRole("region", { name: "Candidate mappings" });
 
     // Act: open a mapping whose saved review reports no profile and send the first decision.
@@ -1487,7 +1534,7 @@ describe("AnalysisReviewPage", () => {
         ),
     });
     renderRoute("/app/journey/review");
-    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+    fireEvent.click(await chooseTheSavedInputs());
     await screen.findByRole("region", { name: "Candidate mappings" });
     fireEvent.click(screen.getByRole("button", { name: `Review this mapping for ${SKILL_ID}` }));
     const form = await screen.findByRole("region", { name: "Your review of this mapping" });
@@ -1526,7 +1573,7 @@ describe("AnalysisReviewPage", () => {
       },
     });
     renderRoute("/app/journey/review");
-    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+    fireEvent.click(await chooseTheSavedInputs());
     await screen.findByRole("region", { name: "Candidate mappings" });
     fireEvent.click(screen.getByRole("button", { name: `Review this mapping for ${SKILL_ID}` }));
 
@@ -1562,7 +1609,7 @@ describe("AnalysisReviewPage", () => {
     renderRoute("/app/journey/review");
 
     // Act
-    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+    fireEvent.click(await chooseTheSavedInputs());
     const requirements = await screen.findByRole("region", { name: "Requirements" });
     await within(requirements).findByText(/This analysis is partial/);
 
@@ -1629,7 +1676,7 @@ describe("AnalysisReviewPage", () => {
     renderRoute("/app/journey/review");
 
     // Act: start the review from the protected page.
-    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+    fireEvent.click(await chooseTheSavedInputs());
     const progress = await progressRegionShowing("The advert is waiting for the model.");
 
     // Assert: exactly one operation start carries both saved snapshots, the session token and one
@@ -1684,7 +1731,7 @@ describe("AnalysisReviewPage", () => {
     renderRoute("/app/journey/review");
 
     // Act
-    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+    fireEvent.click(await chooseTheSavedInputs());
     const progress = await progressRegionShowing("The advert is waiting for the model.");
 
     // Assert: the three published stages are listed in order, each from its own step.
@@ -1734,7 +1781,7 @@ describe("AnalysisReviewPage", () => {
     renderRoute("/app/journey/review");
 
     // Act
-    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+    fireEvent.click(await chooseTheSavedInputs());
     const progress = await progressRegionShowing("Your experience failed.");
     const alert = await screen.findByRole("alert");
 
@@ -1808,7 +1855,7 @@ describe("AnalysisReviewPage", () => {
     renderRoute("/app/journey/review");
 
     // Act
-    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+    fireEvent.click(await chooseTheSavedInputs());
 
     // Assert: the finished advert step is read from the requirements route at its child run, and
     // its panel renders while the rest of the operation is still running.
@@ -1857,7 +1904,7 @@ describe("AnalysisReviewPage", () => {
     renderRoute("/app/journey/review");
 
     // Act: the mount reattach read answers with that other operation.
-    await screen.findByRole("button", { name: "Start the analyses" });
+    await findInputsStep();
     await waitFor(() => {
       expect(foreign.operations.filter((request) => request.url === LATEST_REVIEW_PATH)).toHaveLength(
         1,
@@ -1930,7 +1977,7 @@ describe("AnalysisReviewPage", () => {
     renderRoute("/app/journey/review");
 
     // Act: two activations while the first request is still in flight.
-    const start = await screen.findByRole("button", { name: "Start the analyses" });
+    const start = await chooseTheSavedInputs();
     fireEvent.click(start);
     fireEvent.click(screen.getByRole("button", { name: "Analysing" }));
 
@@ -1959,7 +2006,7 @@ describe("AnalysisReviewPage", () => {
     // holds no review operation for the selection on screen.
     const recorder = serve();
     renderRoute("/app/journey/review");
-    await screen.findByRole("button", { name: "Start the analyses" });
+    await findInputsStep();
     await waitFor(() => {
       expect(recorder.operations.some((request) => request.url === LATEST_REVIEW_PATH)).toBe(true);
     });
@@ -1973,7 +2020,18 @@ describe("AnalysisReviewPage", () => {
     // Assert: the page states that nothing has started, so the absence adopted nothing.
     const region = screen.getByRole("region", { name: "Analysis progress" });
     expect(within(region).getByRole("status").textContent).toBe("No analysis has been started.");
-    expect(screen.getByRole("button", { name: "Start the analyses" })).toBeDefined();
+
+    // Act: choose both saved inputs, which offers the start control without starting anything.
+    const start = await chooseTheSavedInputs();
+
+    // Assert: the activation opened the analysis step and one collection read remains the only
+    // request, so choosing a saved input is not a dispatch.
+    expect(start).toBeDefined();
+    expect(
+      recorder.operations.filter((request) => request.url === LATEST_REVIEW_PATH),
+    ).toHaveLength(1);
+    expect(recorder.operations.some((request) => request.url === OPERATIONS_PATH)).toBe(false);
+    expect(recorder.starts).toHaveLength(0);
   });
 
   it("test_a_missing_additive_route_keeps_the_existing_serial_chain", async () => {
@@ -1982,7 +2040,7 @@ describe("AnalysisReviewPage", () => {
     renderRoute("/app/journey/review");
 
     // Act: start the review, which probes the additive route once before falling back.
-    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+    fireEvent.click(await chooseTheSavedInputs());
     await screen.findByRole("region", { name: "Candidate mappings" });
 
     // Assert: the three serial starts ran in the same order, over the same routes, with the same
@@ -2039,7 +2097,7 @@ describe("AnalysisReviewPage", () => {
     renderRoute("/app/journey/review");
 
     // Act: start the review and wait for the first announced milestone.
-    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+    fireEvent.click(await chooseTheSavedInputs());
     const progress = await progressRegionShowing("The advert is waiting for the model.");
     const status = within(progress).getByRole("status");
     expect(progress.getAttribute("aria-busy")).toBe("true");
@@ -2075,5 +2133,263 @@ describe("AnalysisReviewPage", () => {
     expect(declarations).not.toMatch(/transition/iu);
     expect(declarations).not.toMatch(/@keyframes/iu);
     observer.disconnect();
+  });
+
+  it("opens each saved-input step from an activation and starts nothing until the start control", async () => {
+    // Arrange: one saved advert and one saved experience, and a build with no additive route.
+    const recorder = serve();
+    renderRoute("/app/journey/review");
+    await findInputsStep();
+
+    // Assert: only the advert step is offered, and nothing has been dispatched.
+    expect(screen.getByText(/Step 1 of 3/u)).toBeDefined();
+    expect(screen.queryByRole("radio", { name: /Pasted experience/u })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Start the analyses" })).toBeNull();
+    expect(recorder.starts).toHaveLength(0);
+    expect(recorder.operations.filter((request) => request.method === "POST")).toHaveLength(0);
+
+    // Act: focus the saved advert without activating it, which is what moving through the form is.
+    const advert = screen.getByRole<HTMLInputElement>("radio", { name: /Pasted job advert/u });
+    advert.focus();
+    fireEvent.focus(advert);
+
+    // Assert: focus alone opened nothing and committed nothing.
+    expect(document.activeElement).toBe(advert);
+    expect(screen.queryByRole("radio", { name: /Pasted experience/u })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Start the analyses" })).toBeNull();
+
+    // Act: activate it, which is the click event a pointer, Space and Enter all send on a radio.
+    fireEvent.click(advert);
+
+    // Assert: Experience opened, the advert's choice is stated, and still nothing was dispatched.
+    expect(await screen.findByRole("radio", { name: /Pasted experience/u })).toBeDefined();
+    expect(screen.getByText(/Job advert: Pasted job advert \(version 1/u)).toBeDefined();
+    expect(screen.getByRole("button", { name: "Change the job advert" })).toBeDefined();
+    expect(screen.getByText(/Step 2 of 3/u)).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Start the analyses" })).toBeNull();
+    expect(recorder.starts).toHaveLength(0);
+
+    // Act: activate the saved experience, which is the step that reveals the existing start action.
+    fireEvent.click(screen.getByRole("radio", { name: /Pasted experience/u }));
+
+    // Assert: the analysis step holds the start control, and choosing the inputs started nothing.
+    const start = await screen.findByRole("button", { name: "Start the analyses" });
+    expect(screen.getByText(/Step 3 of 3/u)).toBeDefined();
+    expect(screen.getByText(/Nothing is analysed until you activate the start control/u)).toBeDefined();
+    expect(recorder.starts).toHaveLength(0);
+    expect(recorder.operations.filter((request) => request.method === "POST")).toHaveLength(0);
+
+    // Act: the one deliberate start.
+    fireEvent.click(start);
+
+    // Assert: the start ran the same three analyses it ran before this step existed.
+    await screen.findByRole("region", { name: "Candidate mappings" });
+    expect(recorder.starts.map(kindOf)).toEqual(["job", "candidate", "gaps"]);
+  });
+
+  it("keeps each saved choice when its step is reopened and offers the next action again", async () => {
+    // Arrange: both saved inputs are activated, which opens the analysis step without starting it.
+    const recorder = serve();
+    renderRoute("/app/journey/review");
+    fireEvent.click(await screen.findByRole("radio", { name: /Pasted job advert/u }));
+    fireEvent.click(await screen.findByRole("radio", { name: /Pasted experience/u }));
+    await screen.findByRole("button", { name: "Start the analyses" });
+
+    // Act: reopen the experience step.
+    fireEvent.click(screen.getByRole("button", { name: "Change the experience" }));
+
+    // Assert: the step returns with its saved choice still selected and the start control withdrawn.
+    const experience = await screen.findByRole<HTMLInputElement>("radio", {
+      name: /Pasted experience/u,
+    });
+    expect(experience.checked).toBe(true);
+    expect(screen.getByText(/Step 2 of 3/u)).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Start the analyses" })).toBeNull();
+
+    // Act: activate the same saved experience again, which re-exposes the action that follows it.
+    fireEvent.click(experience);
+
+    // Assert: the analysis step is open again with the same two choices.
+    expect(await screen.findByRole("button", { name: "Start the analyses" })).toBeDefined();
+    expect(screen.getByText(/Step 3 of 3/u)).toBeDefined();
+
+    // Act: reopen the advert step from there.
+    fireEvent.click(screen.getByRole("button", { name: "Change the job advert" }));
+
+    // Assert: the advert step shows the same saved advert checked, keeps the experience summary and
+    // does not offer the start control from a step that is not the analysis step.
+    const advert = await screen.findByRole<HTMLInputElement>("radio", { name: /Pasted job advert/u });
+    expect(advert.checked).toBe(true);
+    expect(screen.getByRole("button", { name: "Change the experience" })).toBeDefined();
+    expect(screen.getByText(/Step 1 of 3/u)).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Start the analyses" })).toBeNull();
+
+    // Act: activate the still-checked advert, which opens Experience again.
+    fireEvent.click(advert);
+
+    // Assert: Experience is open with its saved choice retained, and nothing was ever dispatched.
+    expect(await screen.findByRole("radio", { name: /Pasted experience/u })).toBeDefined();
+    expect(screen.getByText(/Step 2 of 3/u)).toBeDefined();
+    expect(recorder.starts).toHaveLength(0);
+    expect(recorder.operations.filter((request) => request.method === "POST")).toHaveLength(0);
+  });
+
+  it("names the saved snapshots the learner activated rather than the newest saved ones", async () => {
+    // Arrange: two saved adverts, with the older one in front of the newest the page defaults to.
+    const recorder = serve({
+      inputs: () =>
+        jsonResponse(
+          200,
+          successBody({
+            schema_version: 1,
+            inputs: [olderJobInput(), jobInput(), candidateInput()],
+          }),
+        ),
+    });
+    renderRoute("/app/journey/review");
+
+    // Act: activate the older advert and then the saved experience, then start explicitly.
+    fireEvent.click(await screen.findByRole("radio", { name: /Older pasted job advert/u }));
+    fireEvent.click(await screen.findByRole("radio", { name: /Pasted experience/u }));
+    const start = await screen.findByRole("button", { name: "Start the analyses" });
+    expect(recorder.starts).toHaveLength(0);
+    fireEvent.click(start);
+
+    // Assert: the start bodies name the activated advert and the unchanged saved experience, and no
+    // third saved source was minted for the choice.
+    await screen.findByRole("region", { name: "Candidate mappings" });
+    expect(recorder.starts.map(kindOf)).toEqual(["job", "candidate", "gaps"]);
+    expect(stringMember(recorder.starts[0], "source_id")).toBe(OLDER_JOB_INPUT_ID);
+    expect(stringMember(recorder.starts[1], "source_id")).toBe(CANDIDATE_INPUT_ID);
+  });
+
+  it("never opens a later step from a default, a focus or a reopened one", async () => {
+    // Arrange: the journey lists both saved inputs, so the page shows the newest of each by default.
+    const recorder = serve();
+    renderRoute("/app/journey/review");
+    await findInputsStep();
+
+    // Assert: the default is shown as checked, and it is not a choice: no step advanced.
+    const advert = screen.getByRole<HTMLInputElement>("radio", { name: /Pasted job advert/u });
+    expect(advert.checked).toBe(true);
+    expect(screen.queryByRole("button", { name: "Start the analyses" })).toBeNull();
+
+    // Act: activate the advert, reopen it, and activate it again, which never touches Experience.
+    fireEvent.click(advert);
+    fireEvent.click(await screen.findByRole("button", { name: "Change the job advert" }));
+    fireEvent.click(await screen.findByRole("radio", { name: /Pasted job advert/u }));
+
+    // Assert: Experience is open, and the analysis step is still not reachable from this step.
+    expect(await screen.findByRole("radio", { name: /Pasted experience/u })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Start the analyses" })).toBeNull();
+
+    // Act: reopen the advert step and stop there, which is where Back leaves the page.
+    fireEvent.click(screen.getByRole("button", { name: "Change the job advert" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Assert: the page dispatched no analysis and recorded no POST for any step it opened.
+    expect(recorder.starts).toHaveLength(0);
+    expect(recorder.operations.filter((request) => request.method === "POST")).toHaveLength(0);
+  });
+
+  describe("deriveReviewInputSteps", () => {
+    /** The saved identifiers the derivation's cases share. */
+    const saved = {
+      savedAdvertIds: [JOB_INPUT_ID, OLDER_JOB_INPUT_ID],
+      savedExperienceIds: [CANDIDATE_INPUT_ID],
+    };
+
+    it("opens only the advert step before any activation", () => {
+      // Act: no activation happened, although the page asks to open Experience.
+      const steps = deriveReviewInputSteps({
+        ...saved,
+        activatedAdvertId: null,
+        activatedExperienceId: null,
+        openStepId: "experience",
+      });
+
+      // Assert: the request is ignored and nothing is committed.
+      expect(steps.current).toBe("advert");
+      expect(steps.currentPosition).toBe(1);
+      expect(steps.advertCommitted).toBe(false);
+      expect(steps.experienceCommitted).toBe(false);
+      expect(steps.steps.map((step) => step.state)).toEqual(["current", "upcoming", "upcoming"]);
+    });
+
+    it("commits an activation only while the journey still lists it", () => {
+      // Arrange: one activation names a saved advert, one names an identifier the list never carried
+      // and one is blank, which is what an empty or restored value looks like.
+      const listed = deriveReviewInputSteps({
+        ...saved,
+        activatedAdvertId: OLDER_JOB_INPUT_ID,
+        activatedExperienceId: null,
+        openStepId: "experience",
+      });
+      const unlisted = deriveReviewInputSteps({
+        ...saved,
+        activatedAdvertId: "source:0190f3a0-ffff-7000-8000-abcdefabcdef",
+        activatedExperienceId: null,
+        openStepId: "experience",
+      });
+      const blank = deriveReviewInputSteps({
+        ...saved,
+        activatedAdvertId: "",
+        activatedExperienceId: null,
+        openStepId: "experience",
+      });
+
+      // Assert: only the listed activation opens Experience.
+      expect(listed.current).toBe("experience");
+      expect(listed.advertCommitted).toBe(true);
+      expect(listed.steps.map((step) => step.state)).toEqual(["complete", "current", "upcoming"]);
+      for (const selection of [unlisted, blank]) {
+        expect(selection.current).toBe("advert");
+        expect(selection.advertCommitted).toBe(false);
+        expect(selection.experienceCommitted).toBe(false);
+      }
+    });
+
+    it("never opens the analysis step without both activated inputs", () => {
+      // Act: an advert is activated while the experience activation carries a value the list lacks.
+      const steps = deriveReviewInputSteps({
+        ...saved,
+        activatedAdvertId: JOB_INPUT_ID,
+        activatedExperienceId: "",
+        openStepId: "analysis",
+      });
+
+      // Assert: the analysis step stays ahead of the learner, so no start can come from it.
+      expect(steps.current).toBe("experience");
+      expect(steps.experienceCommitted).toBe(false);
+      expect(steps.steps.map((step) => step.state)).toEqual(["complete", "current", "upcoming"]);
+      expect(reviewInputStepSentence(steps)).toBe(
+        "Step 2 of 3: choose the saved experience the analysis reads.",
+      );
+    });
+
+    it("honours a reopened step up to the furthest committed one", () => {
+      // Arrange: both saved inputs are chosen and the learner reopens the advert step.
+      const reopened = deriveReviewInputSteps({
+        ...saved,
+        activatedAdvertId: JOB_INPUT_ID,
+        activatedExperienceId: CANDIDATE_INPUT_ID,
+        openStepId: "advert",
+      });
+
+      // Assert: the advert step is open, the experience behind it stays complete, and both commits
+      // survive, so the action after the reopened step is still available.
+      expect(reopened.current).toBe("advert");
+      expect(reopened.advertCommitted).toBe(true);
+      expect(reopened.experienceCommitted).toBe(true);
+      expect(reopened.steps.map((step) => step.position)).toEqual([1, 2, 3]);
+      expect(reopened.steps.map((step) => step.state)).toEqual(["current", "complete", "upcoming"]);
+      expect(reopened.steps.map((step) => step.label)).toEqual([
+        "Job advert",
+        "Experience",
+        "Analysis",
+      ]);
+    });
   });
 });

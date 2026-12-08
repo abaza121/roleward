@@ -71,8 +71,18 @@
  * target carries the identifier and version that read reported, and the identifier stays stable
  * while the same decision is retried because it is part of the decision's replay key.
  *
+ * **The saved inputs are chosen in order.** The page walks three saved-input steps — advert,
+ * experience, analysis — and only a deliberate activation commits one. Activating a saved advert
+ * opens Experience, activating a saved experience reveals the existing start control, and reopening
+ * either step keeps its selection and re-exposes the action that follows it. The newest saved input
+ * stays the default the start bodies name, but a default, a re-render, a focus or Back never
+ * advances a step, and an activated identifier the journey no longer lists commits nothing, so no
+ * start can name a source the server does not hold. The order is the pure derivation in
+ * `reviewInputSteps.ts`, which the page renders rather than restating.
+ *
  * **No auto-submit and no stored draft.** Every request is caused by a deliberate activation;
- * mounting, refreshing or resuming only reads what the server holds. The chosen inputs live in this
+ * mounting, refreshing or resuming only reads what the server holds. Choosing a saved input is not
+ * starting an analysis: the start control is the one dispatch. The chosen inputs live in this
  * component's state, and no draft, token or selection is written to storage or to the URL.
  */
 import { useQuery } from "@tanstack/react-query";
@@ -107,6 +117,8 @@ import { GapMappings } from "./GapMappings";
 import type { CandidateMappingEntry } from "./GapMappings";
 import { RequirementsPanel } from "./RequirementsPanel";
 import type { ReviewableRequirement } from "./RequirementsPanel";
+import { deriveReviewInputSteps, reviewInputStepSentence } from "./reviewInputSteps";
+import type { ReviewInputStepId } from "./reviewInputSteps";
 import { useReviewProgress } from "./useReviewProgress";
 import type { ReviewProgressState } from "./useReviewProgress";
 import { uuid7 } from "./uuid7";
@@ -994,8 +1006,13 @@ export function AnalysisReviewPage(): JSX.Element {
     kind: "idle",
   });
   const [gapResult, setGapResult] = useState<ReadState<GapsDocument>>({ kind: "idle" });
+  // The saved inputs the learner activated, and the step they last opened. The two identifiers are
+  // written by an activation and by nothing else — not by the default newest entry, a re-render, a
+  // focus or Back — so the derivation below can only ever advance on a deliberate choice. Neither
+  // value reaches storage or the URL, and neither starts an analysis on its own.
   const [chosenJobId, setChosenJobId] = useState<string | null>(null);
   const [chosenCandidateId, setChosenCandidateId] = useState<string | null>(null);
+  const [openStepId, setOpenStepId] = useState<ReviewInputStepId>("advert");
   // The review side: which mapping is open, the saved review that read returned, and the profile a
   // first correction creates. The identifier is minted once per page session, never stored, and in
   // the version 7 layout the `profile:` grammar binds to time; a read that reports a reviewed
@@ -1079,6 +1096,47 @@ export function AnalysisReviewPage(): JSX.Element {
 
   const jobInput = chosenInput(jobInputs, chosenJobId);
   const candidateInput = chosenInput(candidateInputs, chosenCandidateId);
+
+  // The saved-input progression the page renders, derived from the activations alone. The analysis
+  // inputs above still fall back to the newest saved entry, so a start body, a replay key and the
+  // reattach comparison keep naming the same snapshots they did before this step existed; the steps
+  // and the start action, however, follow only what the learner activated.
+  const inputSteps = deriveReviewInputSteps({
+    savedAdvertIds: jobInputs.map((input) => input.input_id),
+    savedExperienceIds: candidateInputs.map((input) => input.input_id),
+    activatedAdvertId: chosenJobId,
+    activatedExperienceId: chosenCandidateId,
+    openStepId,
+  });
+
+  /**
+   * Records the saved advert the learner activated, which opens the experience step.
+   *
+   * The identifier is stored as activated, so the derivation may open Experience; the analysis body
+   * keeps reading the newest saved entry until both steps commit, so a half-made choice is never sent.
+   * An identifier the saved list does not carry opens nothing, because the derivation checks the list
+   * before it advances.
+   * @param inputId `source:<uuid7>` identifier of the activated saved advert.
+   * @returns Nothing; the next render shows the step the derivation allows.
+   */
+  const activateAdvert = (inputId: string): void => {
+    setChosenJobId(inputId);
+    setOpenStepId("experience");
+  };
+
+  /**
+   * Records the saved experience the learner activated, which opens the analysis step.
+   *
+   * The analysis step states that both saved inputs are chosen and holds the explicit start control;
+   * this handler starts nothing itself, so an analysis still runs only when that control is activated.
+   * @param inputId `source:<uuid7>` identifier of the activated saved experience text.
+   * @returns Nothing; the next render shows the analysis step with its start control.
+   */
+  const activateExperience = (inputId: string): void => {
+    setChosenCandidateId(inputId);
+    setOpenStepId("analysis");
+  };
+
   const stopped = stoppedStage(runs);
   const stoppedRun = stopped === null ? null : runs[stopped];
   const failed = stoppedRun !== null && stoppedRun.kind === "failed" ? stoppedRun : null;
@@ -1610,6 +1668,11 @@ export function AnalysisReviewPage(): JSX.Element {
     if (journeyId === null || csrfToken === null || jobInput === null || candidateInput === null) {
       return;
     }
+    // Nothing starts until both activated inputs are saved sources the journey still lists. A stale
+    // or restored value therefore cannot become a request, even from a retry control.
+    if (!inputSteps.experienceCommitted) {
+      return;
+    }
     clearResults();
     if (durableMode) {
       const outcome = await reviewProgress.start();
@@ -1976,7 +2039,12 @@ export function AnalysisReviewPage(): JSX.Element {
                 disabled={busy}
                 id={`${prefix}-${props.group}-${input.input_id}`}
                 name={`${prefix}-${props.group}`}
+                // Both handlers are the same activation. `onChange` is what a radio group reports for
+                // a new selection, including arrow-key traversal; `onClick` is what a pointer, Space or
+                // Enter sends, and it is the only one of the two a browser fires when the option that
+                // is already checked is activated again after the learner reopened the step.
                 onChange={() => props.onChoose(input.input_id)}
+                onClick={() => props.onChoose(input.input_id)}
                 type="radio"
               />
               <label htmlFor={`${prefix}-${props.group}-${input.input_id}`}>
@@ -1987,6 +2055,40 @@ export function AnalysisReviewPage(): JSX.Element {
         </ul>
       )}
     </fieldset>
+  );
+
+  /**
+   * Renders one committed saved input as a summary with the control that reopens its step.
+   *
+   * The summary states the title, version and save time the saved-input list published, so the learner
+   * can see which snapshot an analysis would read without opening the step again. Reopening the step
+   * keeps that choice selected, so the action that follows the step is available again rather than
+   * reset.
+   * @param props Step label, the chosen input and the reopening control's own wording.
+   * @returns The summary row for one committed step.
+   */
+  const chosenInputSummary = (props: {
+    readonly label: string;
+    readonly input: InputMetadata;
+    readonly changeLabel: string;
+    readonly onReopen: () => void;
+  }): JSX.Element => (
+    <div className={fieldStyles.group}>
+      <p>
+        {props.label}: {props.input.title} (version {props.input.version}, saved{" "}
+        {props.input.created_at})
+      </p>
+      <p>
+        <button
+          className={fieldStyles.secondaryButton}
+          disabled={busy}
+          onClick={props.onReopen}
+          type="button"
+        >
+          {props.changeLabel}
+        </button>
+      </p>
+    </div>
   );
 
   /**
@@ -2098,54 +2200,82 @@ export function AnalysisReviewPage(): JSX.Element {
             Inputs for this analysis
           </h2>
           <p className={fieldStyles.lede}>
-            The analysis reads saved inputs only and never the text on this page. Choose which saved
-            job advert and experience text it reads; both choices stay selected if an analysis needs
-            to be tried again.
+            The analysis reads saved inputs only and never the text on this page. Choose the saved
+            job advert first, then the saved experience text it should read; both choices stay
+            selected if an analysis needs to be tried again, and nothing is analysed until you
+            activate the start control.
           </p>
-          {inputChoice({
-            group: "job",
-            legend: "Job advert",
-            noun: "job advert",
-            entries: jobInputs,
-            chosen: jobInput,
-            onChoose: setChosenJobId,
-          })}
-          {inputChoice({
-            group: "candidate",
-            legend: "Experience",
-            noun: "experience text",
-            entries: candidateInputs,
-            chosen: candidateInput,
-            onChoose: setChosenCandidateId,
-          })}
-          <p>
-            <button
-              className={fieldStyles.button}
-              disabled={busy || started}
-              onClick={() => {
-                void startReview();
-              }}
-              type="button"
-            >
-              {busy ? "Analysing" : started ? "Analyses started" : "Start the analyses"}
-            </button>
+          <p className={fieldStyles.status} role="status">
+            {reviewInputStepSentence(inputSteps)}
           </p>
-          <p className={fieldStyles.hint}>
-            {started
-              ? durableMode
-                ? "The review operation was started with these snapshots. A stage that stops short " +
-                  "offers its own retry, and a refused retry changes nothing, so a completed stage is " +
-                  "never analysed twice."
-                : "The analyses were started with these inputs. A run that stops short offers a " +
-                  "retry that keeps its recorded replay key, so a completed stage is not analysed " +
-                  "twice."
-              : durableMode
-                ? "One review operation analyses the advert and your experience, then the gap " +
-                  "analysis over the two committed results. It keeps running if you close the page, " +
-                  "and reopening this page reads the same operation."
-                : "The job advert analysis runs first, then your experience, then the gap " +
-                  "analysis over the two completed runs."}
-          </p>
+          {inputSteps.current === "advert"
+            ? inputChoice({
+                group: "job",
+                legend: "Job advert",
+                noun: "job advert",
+                entries: jobInputs,
+                chosen: jobInput,
+                onChoose: activateAdvert,
+              })
+            : chosenInputSummary({
+                label: "Job advert",
+                input: jobInput,
+                changeLabel: "Change the job advert",
+                onReopen: () => {
+                  setOpenStepId("advert");
+                },
+              })}
+          {inputSteps.advertCommitted
+            ? inputSteps.current === "experience"
+              ? inputChoice({
+                  group: "candidate",
+                  legend: "Experience",
+                  noun: "experience text",
+                  entries: candidateInputs,
+                  chosen: candidateInput,
+                  onChoose: activateExperience,
+                })
+              : chosenInputSummary({
+                  label: "Experience",
+                  input: candidateInput,
+                  changeLabel: "Change the experience",
+                  onReopen: () => {
+                    setOpenStepId("experience");
+                  },
+                })
+            : null}
+          {inputSteps.current === "analysis" ? (
+            <>
+              <p>
+                <button
+                  className={fieldStyles.button}
+                  disabled={busy || started}
+                  onClick={() => {
+                    void startReview();
+                  }}
+                  type="button"
+                >
+                  {busy ? "Analysing" : started ? "Analyses started" : "Start the analyses"}
+                </button>
+              </p>
+              <p className={fieldStyles.hint}>
+                {started
+                  ? durableMode
+                    ? "The review operation was started with these snapshots. A stage that stops short " +
+                      "offers its own retry, and a refused retry changes nothing, so a completed stage is " +
+                      "never analysed twice."
+                    : "The analyses were started with these inputs. A run that stops short offers a " +
+                      "retry that keeps its recorded replay key, so a completed stage is not analysed " +
+                      "twice."
+                  : durableMode
+                    ? "One review operation analyses the advert and your experience, then the gap " +
+                      "analysis over the two committed results. It keeps running if you close the page, " +
+                      "and reopening this page reads the same operation."
+                    : "The job advert analysis runs first, then your experience, then the gap " +
+                      "analysis over the two completed runs."}
+              </p>
+            </>
+          ) : null}
         </section>
         {durableMode ? (
           durableProgress()
