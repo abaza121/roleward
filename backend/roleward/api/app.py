@@ -158,6 +158,11 @@ from roleward.api.analysis import (
     TaskPinnedGateway,
     build_analysis_service,
 )
+from roleward.api.analysis_timing import (
+    ANALYSIS_TIMING_PROFILE_ATTRIBUTE,
+    AnalysisTimingProfile,
+    load_timing_profile,
+)
 from roleward.api.analysis_worker import (
     ANALYSIS_WORKER_LOGGER_NAME,
     AnalysisWorker,
@@ -502,6 +507,20 @@ ANALYSIS_WORKER_SKIPPED_EVENT: Final[str] = "analysis_worker_skipped"
 ANALYSIS_WORKER_SKIPPED_REASON: Final[str] = "the database holds no migrated schema"
 
 _ANALYSIS_WORKER_LOGGER: Final[logging.Logger] = logging.getLogger(ANALYSIS_WORKER_LOGGER_NAME)
+
+#: Logger the one start-up record about the optional analysis timing profile is written to (UX-12).
+TIMING_PROFILE_LOGGER_NAME: Final[str] = "roleward.api.analysis_timing"
+
+#: Event of the record a start writes when the configured timing profile was loaded and is used.
+TIMING_PROFILE_LOADED_EVENT: Final[str] = "analysis_timing_profile_loaded"
+
+#: Event of the record a start writes when a configured timing profile was refused.
+#:
+#: It carries the closed refusal reason and nothing else: no path, no document, no value and no
+#: model identifier, so a start-up log cannot disclose the configuration it reports on.
+TIMING_PROFILE_REFUSED_EVENT: Final[str] = "analysis_timing_profile_refused"
+
+_TIMING_PROFILE_LOGGER: Final[logging.Logger] = logging.getLogger(TIMING_PROFILE_LOGGER_NAME)
 
 
 def _definition_comparison_copy(value: object) -> object:
@@ -3567,6 +3586,8 @@ class _MountedSurfaces:
     plan runner and the notebook, session and export surfaces admit against. `goal_catalog` is the
     one loaded catalogue the I5 handlers were built over and the catalogue service projects from,
     and `i5_handlers` is the mapping the application threads into the engine composition.
+    `analysis_timing_profile` is the one optional estimate table this process read at startup, or
+    `None` when no profile was configured or the configured one was refused.
     """
 
     plan: PlanSurface
@@ -3585,6 +3606,7 @@ class _MountedSurfaces:
     facade: OperationFacade
     operations: OwnerOperationLedger
     analysis_gateway: ModelGateway | None
+    analysis_timing_profile: AnalysisTimingProfile | None
 
 
 #: Prompt version each task pins in a live deployment.
@@ -3671,6 +3693,43 @@ def _goal_layer_stores(engine: Engine, *, clock: Callable[[], datetime]) -> I2I4
         profiles=SqliteSkillProfileStore(engine),
         goals=SqliteGoalStore(engine, clock=clock),
     )
+
+
+def _load_analysis_timing_profile(
+    settings: Settings, *, clock: Callable[[], datetime]
+) -> AnalysisTimingProfile | None:
+    """Read the configured timing profile once, or compose no profile at all.
+
+    Composition calls this at startup, before any request is served, so the estimate has exactly one
+    source for the life of the process and no request path opens a file. The configured value is an
+    optional operator path: unset or empty means the feature is off, and nothing is read.
+
+    Args:
+        settings: Validated, frozen settings; `analysis_timing_file` is the one member read here.
+        clock: Injected instant source the profile's age is measured against, so a test can pin it.
+
+    Returns:
+        The loaded, immutable profile, or `None` when no path is configured or the configured
+        document was refused. Every refusal is recorded as one closed reason beside this return, and
+        the process keeps running: a bad file degrades the countdown, never the request path.
+    """
+    configured = settings.analysis_timing_file
+    if configured is None:
+        # The documented default. No file is opened, so a deployment that never configured a profile
+        # cannot be slowed or broken by one.
+        return None
+    loaded = load_timing_profile(configured, now=clock())
+    if loaded.profile is None:
+        _TIMING_PROFILE_LOGGER.warning(
+            TIMING_PROFILE_REFUSED_EVENT,
+            extra={"reason": None if loaded.refusal is None else loaded.refusal.value},
+        )
+        return None
+    _TIMING_PROFILE_LOGGER.info(
+        TIMING_PROFILE_LOADED_EVENT,
+        extra={"fingerprints": loaded.profile.covered_fingerprints},
+    )
+    return loaded.profile
 
 
 def _compose_i5_handlers(
@@ -3848,6 +3907,8 @@ def _compose_surfaces(
         # task-pinned scripted adapters, which read the reviewed catalog and must not be built
         # before the database is migrated.
         analysis_gateway=gateway if settings.llm_mode is LlmMode.LIVE else None,
+        # The optional estimate table is read once here, at composition, and never per request.
+        analysis_timing_profile=_load_analysis_timing_profile(settings, clock=clock),
     )
 
 
@@ -3873,7 +3934,10 @@ def create_app(settings: Settings) -> FastAPI:
         engine. Building it opens no database connection, creates no telemetry file or directory and
         makes no external call; the lifespan it carries records the committed reviewed catalog and
         the reviewed graph and template documents once when the process starts serving, and skips
-        that write on an unmigrated database.
+        that write on an unmigrated database. The one file it may read is the optional analysis
+        timing profile, and only when `ROLEWARD_ANALYSIS_TIMING_PATH` names one: it is read once at
+        this point so the estimate has a single source, nothing is created or written, and a
+        document it cannot use is recorded as one closed reason instead of stopping the process.
 
     Raises:
         MissingFixtureError: If the packaged prompt manifest is absent. That is a broken build, and
@@ -3937,6 +4001,14 @@ def create_app(settings: Settings) -> FastAPI:
     # or an operator can read the family counters without reaching a private collaborator.
     application.state.operation_ledger = surfaces.operations
     setattr(application.state, ANALYSIS_GATEWAY_ATTRIBUTE, surfaces.analysis_gateway)
+    # One immutable estimate table, or `None`, composed from settings before the first request. A
+    # status route reads it from here, so no request opens the configured file and no refusal can
+    # surface as a request-time error.
+    setattr(
+        application.state,
+        ANALYSIS_TIMING_PROFILE_ATTRIBUTE,
+        surfaces.analysis_timing_profile,
+    )
     setattr(application.state, PLAN_SURFACE_ATTRIBUTE, surfaces.plan)
     setattr(application.state, NOTEBOOK_SURFACE_ATTRIBUTE, surfaces.notebook)
     setattr(application.state, NOTEBOOK_ADMISSION_ATTRIBUTE, surfaces.notebook_admission)

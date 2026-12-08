@@ -72,16 +72,63 @@ The estimate is optional metadata
 unknown group. Nothing in this module lets the value influence a stage, a dispatch, an ordering or a
 completion: the module holds no queue, no worker and no store, and it returns figures a caller may
 display or ignore.
+
+The published profile is optional, versioned and read at startup only
+---------------------------------------------------------------------
+`profile_document` renders one report's *published* groups as the single file format this module
+reads, and `load_timing_profile` is its only reader. Composition calls it once, with the configured
+`ROLEWARD_ANALYSIS_TIMING_PATH` and the startup instant, and publishes one immutable
+`AnalysisTimingProfile`; no request opens the file, so no request can fail because of it.
+
+The document is one JSON object with exactly five keys, and a version 1 build refuses anything else:
+
+* `format` is `roleward.analysis-timing-profile`, so a calibration receipt or another JSON file can
+  never pass for a profile.
+* `version` is `1`. A document stating another version is refused rather than partially understood,
+  because a later version may mean something this build cannot see.
+* `generated_at` is the aware instant the calibration ran. It may be neither in the future nor older
+  than `MAXIMUM_PROFILE_AGE_DAYS`, because an estimate describes traffic that has happened.
+* `thresholds_status` is the review status of the gate set that published it, so a reader can see
+  whether the figures were promoted or are still the experimental candidate set.
+* `groups` holds one entry per published fingerprint, with exactly the keys `receipt_document`
+  states for a group. Only a `published` entry whose gates already passed — twenty training samples,
+  ten held-out samples, a held-out error within 35% and a late share at most 65% — is accepted, so
+  an estimate cannot be hand-written into the file past the calibration that justified it.
+
+`ROLEWARD_ANALYSIS_TIMING_PATH` unset or empty means no profile and therefore no estimate anywhere:
+the status document publishes no deadline and the countdown keeps its neutral display. To stop
+publishing an estimate, unset or empty the value and restart — that is also the rollback. Nothing
+stored changes, no schema migrates and no request path reads the file, so disabling the estimate
+cannot fail a request; the previous file stays on disk, unused, until an operator removes it.
+
+A profile is refused wholesale rather than partially, with one closed `ProfileRefusal` reason that
+names no path, value or byte of the file: a missing, unreadable, oversized, unparseable, wrongly
+versioned, malformed or stale document yields no profile, so the surface behaves exactly as it does
+with the setting unset. Composition records that one reason once at startup and nothing else.
+
+What a request may see
+----------------------
+A request sees `profile_estimate(profile, fingerprint)` and nothing else: the expected duration in
+seconds for one fingerprint, or `None`. It never sees the file path, the document, a model
+identifier, a prompt pin, an observation row, a provider payload or a secret. Matching is exact
+equality of the *actual* execution fingerprint — operation kind, execution mode, the resolved model,
+the policy and prompt pins, the output schema version and, for a review, the strategy — so a changed
+pin, model or strategy finds no entry and no estimate rather than a plausible-looking number
+measured under other conditions.
 """
 
 from __future__ import annotations
 
+import json
+import math
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from enum import StrEnum
-from typing import Final
+from pathlib import Path
+from types import MappingProxyType
+from typing import Final, cast
 
 from roleward.engine.runtime.analysis_split import Strategy
 
@@ -102,6 +149,66 @@ MAXIMUM_LATE_SHARE: Final[float] = 0.65
 SPLIT_RULE: Final[str] = (
     "sort each group by (admitted_at, observation_id); the newest minimum_held_out_samples are "
     "held out and every older observation is training"
+)
+
+#: Marker a timing profile document states, so a receipt or another JSON file never passes for one.
+TIMING_PROFILE_FORMAT: Final[str] = "roleward.analysis-timing-profile"
+
+#: The one profile format version this build reads; another version is refused, not reinterpreted.
+TIMING_PROFILE_VERSION: Final[int] = 1
+
+#: Longest age a profile may state before it stops describing current traffic, in whole days.
+MAXIMUM_PROFILE_AGE_DAYS: Final[int] = 90
+
+#: Largest profile document this build reads, in bytes.
+#:
+#: The file is operator-authored and holds published groups only, so it is small; the bound keeps a
+#: mistaken path to something huge from being read into the process at startup.
+MAXIMUM_PROFILE_BYTES: Final[int] = 256 * 1024
+
+#: Most fingerprints one profile may publish, so a mistaken path cannot load an unbounded table.
+MAXIMUM_PROFILE_GROUPS: Final[int] = 64
+
+#: Longest expected duration a profile may publish, in seconds.
+#:
+#: Six hours is far above any observed analysis and far below a figure that could only come from a
+#: unit mistake, so a millisecond value is refused rather than displayed as an eleven-day countdown.
+MAXIMUM_EXPECTED_SECONDS: Final[float] = 6.0 * 60.0 * 60.0
+
+#: Application state attribute the one composed profile is published on (UX-12).
+#:
+#: A status route reads the profile this process loaded at startup rather than opening a file per
+#: request, so the estimate has one source and a request cannot fail on unreadable configuration.
+ANALYSIS_TIMING_PROFILE_ATTRIBUTE: Final[str] = "analysis_timing_profile"
+
+#: Exactly the keys one profile group states, matching `_group_document`.
+#:
+#: A field a later format adds is refused by this build instead of silently ignored, which is what
+#: keeps the version number meaningful.
+PROFILE_GROUP_KEYS: Final[frozenset[str]] = frozenset(
+    {
+        "operation_kind",
+        "execution_mode",
+        "model",
+        "policy_version",
+        "prompt_versions",
+        "output_schema_version",
+        "review_strategy",
+        "training_count",
+        "held_out_count",
+        "unfinished_count",
+        "expected_seconds",
+        "held_out_median_absolute_error_seconds",
+        "held_out_median_absolute_error_ratio",
+        "late_share",
+        "published",
+        "rejection",
+    }
+)
+
+#: Exactly the keys the profile document itself states.
+PROFILE_DOCUMENT_KEYS: Final[frozenset[str]] = frozenset(
+    {"format", "version", "generated_at", "thresholds_status", "groups"}
 )
 
 
@@ -209,6 +316,40 @@ SELECTION_BIAS: Final[tuple[SelectionBias, ...]] = (
     SelectionBias.MALFORMED_EXCLUDED,
     SelectionBias.NEWEST_IS_HELD_OUT,
 )
+
+
+class ProfileRefusal(StrEnum):
+    """Closed reasons a configured timing profile produced no profile, in check order.
+
+    Every reason is a fact about configuration, never about a learner or a request, and the message
+    that carries one names no path, no value and no byte of the file, so a startup record can state
+    why the estimate is absent without echoing an operator's filesystem.
+
+    Attributes:
+        MISSING_FILE: The configured path names no file — a profile that was never installed, or one
+            an operator removed without unsetting the variable. The surface is the same as leaving
+            the setting unset.
+        UNREADABLE: The path exists but cannot be read as a file — a directory, a permission bit or
+            a device.
+        OVERSIZED: The document is larger than `MAXIMUM_PROFILE_BYTES`, so it is not one of these.
+        UNPARSEABLE: The bytes are not UTF-8 JSON.
+        WRONG_FORMAT: The document is not a JSON object or does not state the profile format marker,
+            so another JSON file never passes for a profile.
+        WRONG_VERSION: The document states a format version this build does not read.
+        MALFORMED: A key, a type, a value, a gate figure or a fingerprint is not the shape version 1
+            defines, including a duplicate fingerprint and an estimate its gates did not publish.
+        STALE: The generation instant is in the future or older than `MAXIMUM_PROFILE_AGE_DAYS`, so
+            the figures do not describe current traffic.
+    """
+
+    MISSING_FILE = "missing_file"
+    UNREADABLE = "unreadable"
+    OVERSIZED = "oversized"
+    UNPARSEABLE = "unparseable"
+    WRONG_FORMAT = "wrong_format"
+    WRONG_VERSION = "wrong_version"
+    MALFORMED = "malformed"
+    STALE = "stale"
 
 
 class TimingCalibrationError(ValueError):
@@ -418,6 +559,68 @@ class TimingCalibrationReport:
 
 
 @dataclass(frozen=True, slots=True)
+class AnalysisTimingProfile:
+    """One startup's published estimates, keyed by the exact fingerprint they were measured on.
+
+    A request sees `estimate_for` and the two provenance members below. It never sees the file the
+    profile came from, the document, a model identifier, a prompt pin or an observation row: the
+    estimate table is private to this class, and the count of covered fingerprints is the only
+    aggregate a startup record may quote.
+
+    Attributes:
+        generated_at: Aware instant the calibration that produced these figures ran.
+        thresholds_status: Review status of the gate set that published them, so a reader can see
+            whether the figures are still the experimental candidate set.
+    """
+
+    generated_at: datetime
+    thresholds_status: ThresholdStatus
+    _estimates: Mapping[TimingFingerprint, float] = field(repr=False)
+
+    def __post_init__(self) -> None:
+        """Freeze the estimate table, so no holder can add, change or drop an entry."""
+        object.__setattr__(self, "_estimates", MappingProxyType(dict(self._estimates)))
+
+    def estimate_for(self, fingerprint: TimingFingerprint) -> float | None:
+        """Return the expected duration published for one exact fingerprint, or `None`.
+
+        Args:
+            fingerprint: The operation's actual execution fingerprint — kind, execution mode,
+                resolved model, policy and prompt pins, output schema version and review strategy.
+
+        Returns:
+            The expected duration in seconds, or `None` when this profile published none for that
+            fingerprint. Matching is exact equality of every member, so a changed pin, model or
+            strategy finds no entry instead of a figure measured under other conditions.
+        """
+        return self._estimates.get(fingerprint)
+
+    @property
+    def covered_fingerprints(self) -> int:
+        """Return how many fingerprints this profile published, for one startup record.
+
+        Returns:
+            The number of entries. The identities themselves stay private: no request needs one,
+            and a model identifier is exactly what a request must never see.
+        """
+        return len(self._estimates)
+
+
+@dataclass(frozen=True, slots=True)
+class TimingProfileLoad:
+    """The outcome of one composition-time read: a usable profile, or why there is none.
+
+    Attributes:
+        profile: The loaded profile, or `None` when the configured file could not provide one.
+        refusal: The closed reason no profile was loaded, or `None` when one was. Composition
+            records it once at startup and keeps no path, value or document beside it.
+    """
+
+    profile: AnalysisTimingProfile | None
+    refusal: ProfileRefusal | None
+
+
+@dataclass(frozen=True, slots=True)
 class _Sample:
     """One finished, well-formed observation reduced to what the split and the gates read.
 
@@ -556,6 +759,106 @@ def receipt_document(report: TimingCalibrationReport) -> Mapping[str, object]:
         "groups": [_group_document(group) for group in report.groups],
         "selection_bias": [bias.value for bias in report.selection_bias],
     }
+
+
+def profile_document(
+    report: TimingCalibrationReport, *, generated_at: datetime
+) -> Mapping[str, object]:
+    """Render one report's published groups as the versioned profile file an operator installs.
+
+    Args:
+        report: Report `calibrate_timing` produced over vetted observations.
+        generated_at: Aware instant this document is generated at, which the loader later bounds.
+
+    Returns:
+        The version 1 profile document: the format marker and version, the generation instant, the
+        gate set's status and one entry per *published* group, each stating the fingerprint, its
+        sample counts, both gate figures and the expected duration. A group that published nothing
+        is absent, so a rejected figure can never reach a file by being written out.
+
+    Raises:
+        TimingCalibrationError: If `generated_at` carries no timezone, which would make the age the
+            loader measures from it ambiguous.
+    """
+    if not _is_aware(generated_at):
+        raise TimingCalibrationError("generated_at must be a timezone-aware instant")
+    return {
+        "format": TIMING_PROFILE_FORMAT,
+        "version": TIMING_PROFILE_VERSION,
+        "generated_at": generated_at.isoformat(),
+        "thresholds_status": report.thresholds.status.value,
+        "groups": [_group_document(group) for group in report.groups if group.published],
+    }
+
+
+def load_timing_profile(path: str | Path, *, now: datetime) -> TimingProfileLoad:
+    """Read one configured timing profile at composition time, refusing anything unusable.
+
+    This is the only reader of the profile file. It is called once, at startup, with the operator's
+    configured path and the startup instant; no request calls it, so an unreadable or stale document
+    degrades the estimate and can never fail a request.
+
+    Args:
+        path: File the operator named through `ROLEWARD_ANALYSIS_TIMING_PATH`.
+        now: Aware instant the process starts at, which decides whether the document is stale.
+
+    Returns:
+        A load holding the profile, or a load holding one closed `ProfileRefusal` reason and no
+        profile. Every file, encoding, format, version, shape and staleness problem is a refusal
+        rather than a raise: fail closed is the whole contract.
+
+    Raises:
+        TimingCalibrationError: If `now` carries no timezone, which would make the age comparison
+            ambiguous. That is a composition defect, not a configuration problem.
+    """
+    if not _is_aware(now):
+        raise TimingCalibrationError("now must be a timezone-aware instant")
+    target = Path(path)
+    try:
+        with target.open("rb") as handle:
+            # One byte beyond the bound is enough to know the document is too large, so a mistaken
+            # path to a database or a log never loads into the process.
+            payload = handle.read(MAXIMUM_PROFILE_BYTES + 1)
+    except FileNotFoundError:
+        return TimingProfileLoad(profile=None, refusal=ProfileRefusal.MISSING_FILE)
+    except OSError:
+        return TimingProfileLoad(profile=None, refusal=ProfileRefusal.UNREADABLE)
+    except ValueError:
+        # A path holding a NUL byte cannot be opened at all and raises `ValueError` rather than an
+        # `OSError`. Settings refuses that value, so this clause only fires when the loader is
+        # called directly — and it still refuses rather than raising, because the contract is fail
+        # closed.
+        return TimingProfileLoad(profile=None, refusal=ProfileRefusal.UNREADABLE)
+    if len(payload) > MAXIMUM_PROFILE_BYTES:
+        return TimingProfileLoad(profile=None, refusal=ProfileRefusal.OVERSIZED)
+    try:
+        document: object = json.loads(payload)
+    except UnicodeDecodeError:
+        return TimingProfileLoad(profile=None, refusal=ProfileRefusal.UNPARSEABLE)
+    except json.JSONDecodeError:
+        return TimingProfileLoad(profile=None, refusal=ProfileRefusal.UNPARSEABLE)
+    parsed = _profile_from(document, now=now)
+    if isinstance(parsed, ProfileRefusal):
+        return TimingProfileLoad(profile=None, refusal=parsed)
+    return TimingProfileLoad(profile=parsed, refusal=None)
+
+
+def profile_estimate(
+    profile: AnalysisTimingProfile | None, fingerprint: TimingFingerprint
+) -> float | None:
+    """Return the expected duration one composed profile publishes for a fingerprint, or `None`.
+
+    Args:
+        profile: Profile the application composed at startup, or `None` when the setting is unset,
+            empty or was refused.
+        fingerprint: The waiting operation's actual execution fingerprint.
+
+    Returns:
+        The expected duration in seconds, or `None` when there is no profile, no entry for that
+        fingerprint, or an entry whose pins do not match. A caller therefore needs no branch of its
+        own: "no estimate anywhere" is one answer, not two.
+    """
+    return None if profile is None else profile.estimate_for(fingerprint)
 
 
 def _group_document(group: TimingEstimateGroup) -> Mapping[str, object]:
@@ -772,3 +1075,281 @@ def _rounded(value: float | None) -> float | None:
         The value to six decimal places, or `None`.
     """
     return None if value is None else round(value, 6)
+
+
+def _profile_from(document: object, *, now: datetime) -> AnalysisTimingProfile | ProfileRefusal:
+    """Parse one decoded profile document into a profile, or name why it is refused.
+
+    The checks run from the document's identity outwards — shape, format marker, version, age, gate
+    status, then each group — so a document that is wrong in several ways reports the fact a reader
+    acts on first rather than a defect inside a document that is not a current profile at all.
+
+    Args:
+        document: Value `json.loads` produced from the configured file.
+        now: Aware startup instant the age bound is measured from.
+
+    Returns:
+        The profile when the whole document matches version 1, otherwise the closed refusal reason.
+        A document with zero groups is valid and predicts nothing, which is the same surface a
+        deployment gets from leaving the setting unset.
+    """
+    mapping = _mapping(document)
+    if mapping is None:
+        return ProfileRefusal.WRONG_FORMAT
+    if frozenset(mapping) != PROFILE_DOCUMENT_KEYS:
+        return ProfileRefusal.MALFORMED
+    if mapping["format"] != TIMING_PROFILE_FORMAT:
+        return ProfileRefusal.WRONG_FORMAT
+    if _integer(mapping["version"]) != TIMING_PROFILE_VERSION:
+        return ProfileRefusal.WRONG_VERSION
+    generated_at = _instant(mapping["generated_at"])
+    if generated_at is None:
+        return ProfileRefusal.MALFORMED
+    # A figure describes waits that have already happened, so a document from the future or from
+    # before the age bound is refused whatever it holds rather than published as current.
+    if generated_at > now or now - generated_at > timedelta(days=MAXIMUM_PROFILE_AGE_DAYS):
+        return ProfileRefusal.STALE
+    thresholds_status = _enum_value(ThresholdStatus, mapping["thresholds_status"])
+    if thresholds_status is None:
+        return ProfileRefusal.MALFORMED
+    groups = _sequence(mapping["groups"])
+    if groups is None or len(groups) > MAXIMUM_PROFILE_GROUPS:
+        return ProfileRefusal.MALFORMED
+    estimates: dict[TimingFingerprint, float] = {}
+    for group in groups:
+        entry = _profile_entry(group)
+        if entry is None:
+            return ProfileRefusal.MALFORMED
+        fingerprint, expected_seconds = entry
+        if fingerprint in estimates:
+            # Two entries for one fingerprint would make the lookup ambiguous, so the document is
+            # refused rather than resolved by whichever entry happened to come first.
+            return ProfileRefusal.MALFORMED
+        estimates[fingerprint] = expected_seconds
+    return AnalysisTimingProfile(
+        generated_at=generated_at,
+        thresholds_status=thresholds_status,
+        _estimates=estimates,
+    )
+
+
+def _profile_entry(value: object) -> tuple[TimingFingerprint, float] | None:
+    """Parse one group entry into the fingerprint and duration it publishes, or `None`.
+
+    An entry has to state the gates the calibration already applied, not merely a duration: only a
+    `published` group whose sample counts and held-out figures satisfy the candidate bounds is
+    accepted, so an estimate cannot be hand-written past the calibration that justified it.
+
+    Args:
+        value: One member of the document's `groups` list.
+
+    Returns:
+        The fingerprint and its expected duration, or `None` when the entry is not a group version 1
+        accepts as eligible.
+    """
+    group = _mapping(value)
+    if group is None or frozenset(group) != PROFILE_GROUP_KEYS:
+        return None
+    fingerprint = _fingerprint(group)
+    if fingerprint is None:
+        return None
+    if group["published"] is not True or group["rejection"] is not None:
+        return None
+    training_count = _integer(group["training_count"])
+    held_out_count = _integer(group["held_out_count"])
+    unfinished_count = _integer(group["unfinished_count"])
+    if training_count is None or training_count < MINIMUM_TRAINING_SAMPLES:
+        return None
+    if held_out_count is None or held_out_count < MINIMUM_HELD_OUT_SAMPLES:
+        return None
+    if unfinished_count is None or unfinished_count < 0:
+        return None
+    raw_error_seconds = group["held_out_median_absolute_error_seconds"]
+    if raw_error_seconds is not None:
+        error_seconds = _number(raw_error_seconds)
+        if error_seconds is None or error_seconds < 0.0:
+            return None
+    error_ratio = _number(group["held_out_median_absolute_error_ratio"])
+    late_share = _number(group["late_share"])
+    if error_ratio is None or not 0.0 <= error_ratio <= MAXIMUM_MEDIAN_ABSOLUTE_ERROR_RATIO:
+        return None
+    if late_share is None or not 0.0 <= late_share <= MAXIMUM_LATE_SHARE:
+        return None
+    expected_seconds = _number(group["expected_seconds"])
+    if expected_seconds is None or not 0.0 < expected_seconds <= MAXIMUM_EXPECTED_SECONDS:
+        return None
+    return fingerprint, expected_seconds
+
+
+def _fingerprint(group: Mapping[str, object]) -> TimingFingerprint | None:
+    """Parse the fingerprint members one group entry states, or `None` when they are incomplete.
+
+    Args:
+        group: Group entry whose keys already match `PROFILE_GROUP_KEYS`.
+
+    Returns:
+        The fingerprint, or `None` for a blank model or policy, an empty or blank prompt-version
+        list, a non-positive output schema version, or a strategy that contradicts the operation
+        kind. Values are kept exactly as stated and never folded: the lookup is exact equality
+        against a run's real fingerprint, so normalising here would match a different run.
+    """
+    kind = _enum_value(TimingOperationKind, group["operation_kind"])
+    execution_mode = _enum_value(ExecutionMode, group["execution_mode"])
+    model = _non_blank_text(group["model"])
+    policy_version = _non_blank_text(group["policy_version"])
+    output_schema_version = _integer(group["output_schema_version"])
+    raw_versions = _sequence(group["prompt_versions"])
+    if (
+        kind is None
+        or execution_mode is None
+        or model is None
+        or policy_version is None
+        or output_schema_version is None
+        or output_schema_version < 1
+        or not raw_versions
+    ):
+        return None
+    prompt_versions: list[str] = []
+    for raw_version in raw_versions:
+        prompt_version = _non_blank_text(raw_version)
+        if prompt_version is None:
+            return None
+        prompt_versions.append(prompt_version)
+    raw_strategy = group["review_strategy"]
+    review_strategy: Strategy | None
+    if kind is TimingOperationKind.JOB:
+        # A job has no children, so a job entry naming a strategy describes a run that cannot exist.
+        if raw_strategy is not None:
+            return None
+        review_strategy = None
+    else:
+        declared = _enum_value(Strategy, raw_strategy)
+        if declared is None:
+            return None
+        review_strategy = declared
+    return TimingFingerprint(
+        kind=kind,
+        execution_mode=execution_mode,
+        model=model,
+        pins=PromptPins(
+            policy_version=policy_version,
+            prompt_versions=tuple(prompt_versions),
+            output_schema_version=output_schema_version,
+        ),
+        review_strategy=review_strategy,
+    )
+
+
+def _enum_value[EnumT: StrEnum](enum_type: type[EnumT], value: object) -> EnumT | None:
+    """Parse one closed value from a decoded document, or `None` when it is not a member.
+
+    Args:
+        enum_type: Closed enum the document has to name a member of.
+        value: Decoded value, which JSON may have made a number, a list or `null`.
+
+    Returns:
+        The matching member, or `None` when the value is not a string the enum defines.
+    """
+    if not isinstance(value, str):
+        return None
+    try:
+        return enum_type(value)
+    except ValueError:
+        return None
+
+
+def _mapping(value: object) -> dict[str, object] | None:
+    """Narrow one decoded value to a JSON object with text keys, or `None`.
+
+    Args:
+        value: Value decoded from JSON, which is a `dict` only for an object.
+
+    Returns:
+        The same object viewed as a `str`-keyed mapping, or `None` when the value is not an object.
+        A JSON object's keys are always text, so the cast states the fact `json` already guarantees
+        rather than legitimising an unchecked shape.
+    """
+    if not isinstance(value, dict):
+        return None
+    return cast("dict[str, object]", value)
+
+
+def _sequence(value: object) -> list[object] | None:
+    """Narrow one decoded value to a JSON array, or `None` when it is anything else.
+
+    Args:
+        value: Value decoded from JSON.
+
+    Returns:
+        The same array viewed as a list of opaque members, or `None` when the value is not an array.
+    """
+    if not isinstance(value, list):
+        return None
+    return cast("list[object]", value)
+
+
+def _non_blank_text(value: object) -> str | None:
+    """Return one decoded value as the text it states, or `None` when it is blank or not text.
+
+    Args:
+        value: Value decoded from JSON.
+
+    Returns:
+        The text unchanged when it holds a non-space character, otherwise `None`. The value is never
+        trimmed: a fingerprint is compared exactly, so altering it here would match another run.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return value
+
+
+def _integer(value: object) -> int | None:
+    """Return one decoded value as an integer, or `None` for anything else.
+
+    Args:
+        value: Value decoded from JSON.
+
+    Returns:
+        The integer, or `None`. `bool` is refused deliberately: it is an `int` subclass, and a
+        boolean where a count belongs is a different format, not a count of zero or one. A float is
+        refused too, so a decoded `1.5` never silently becomes a count of one.
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def _number(value: object) -> float | None:
+    """Return one decoded value as a finite float, or `None` when it is not a usable number.
+
+    Args:
+        value: Value decoded from JSON, which may be an integer, a float, a boolean or another
+            type entirely.
+
+    Returns:
+        The value as a float, or `None` for a non-number and for a non-finite one. Python's JSON
+        reader accepts `NaN` and `Infinity`, so finiteness is checked here rather than assumed.
+    """
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def _instant(value: object) -> datetime | None:
+    """Parse one decoded value as an ISO-8601 instant that carries a timezone, or `None`.
+
+    Args:
+        value: Value decoded from JSON, expected as the text `datetime.isoformat()` writes.
+
+    Returns:
+        The aware instant, or `None` for a non-text value, an unparseable one or a naive one whose
+        age would be ambiguous.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if _is_aware(parsed) else None
