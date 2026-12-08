@@ -678,7 +678,7 @@ function gapsDocument(): Schemas["AnalyseGapsResult"] {
 function gapAnalysisOf(gapId: string): Schemas["GapAnalysis"] {
   const finding = findingOf(gapId);
   return {
-    schema_version: 2,
+    schema_version: 3,
     id: finding.gap_id,
     requirement: finding.requirement,
     skill_id: finding.skill_id,
