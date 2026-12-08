@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import styles from "./IntakeFields.module.css";
 import { IntakeFields } from "./IntakeFields";
 import type { ExperienceIntakeResult, IntakeDraft, JobIntakeResult } from "./IntakeFields";
 import type { PdfPreviewDocument, PreviewConfirmation } from "./PdfPreview";
@@ -13,6 +14,11 @@ import type { PdfPreviewDocument, PreviewConfirmation } from "./PdfPreview";
  * refusal keeps every entered value and offers the paste fallback, the preview saves nothing until
  * an explicit confirmation, editing drops the page hint, service text is escaped, and no draft
  * survives an actor change or reaches browser storage.
+ *
+ * The saved confirmation is proved the two ways jsdom can prove motion: the rendered element is
+ * checked for its emphasis class and for its identity across renders, so a re-render cannot replay a
+ * one-shot animation, and the stylesheet is read from disk to show that every animation is declared
+ * inside `prefers-reduced-motion: no-preference` and that the flash never hides the sentence.
  *
  * jsdom cannot move focus with Tab, and this workspace has no `user-event` dependency, so keyboard
  * evidence here is limited to native element semantics plus the focus moves the component performs
@@ -177,6 +183,102 @@ function descriptionOf(control: HTMLElement): string {
     .filter((id) => id !== "")
     .map((id) => document.getElementById(id)?.textContent ?? "")
     .join(" ");
+}
+
+/** The one member of Node's file-system module the stylesheet check calls. */
+const NODE_FILE_SYSTEM = "node:fs";
+
+/**
+ * Reads the module stylesheet these controls are written to.
+ *
+ * The file is read from the test process rather than imported: a CSS-module import resolves to an
+ * object of hashed class names, and the rules that decide whether an animation exists at all are
+ * declarations, not names. The path is built from the running test file, so the suite assumes no
+ * working directory.
+ * @returns The stylesheet text, or `null` when the file is not beside this test.
+ */
+async function readStylesheet(): Promise<string | null> {
+  const loaded: unknown = await import(NODE_FILE_SYSTEM);
+  if (
+    typeof loaded !== "object" ||
+    loaded === null ||
+    typeof (loaded as Record<string, unknown>).readFileSync !== "function"
+  ) {
+    return null;
+  }
+  const reader = loaded as { readFileSync: (path: string, encoding: "utf8") => string };
+  const testPath = expect.getState().testPath;
+  if (testPath === undefined) {
+    return null;
+  }
+  const directory = testPath.split(/[\\/]/u).slice(0, -1).join("/");
+  try {
+    return reader.readFileSync(`${directory}/IntakeFields.module.css`, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Removes block comments from a stylesheet.
+ *
+ * A comment sits between one rule and the next, so leaving it in would make a declaration's selector
+ * begin with the prose that explains it and no lookup by class name would match.
+ * @param css Stylesheet text.
+ * @returns The same text without its block comments.
+ */
+function withoutComments(css: string): string {
+  return css.replace(/\/\*[\s\S]*?\*\//gu, "");
+}
+
+/**
+ * Splits a stylesheet into one entry per declaration block.
+ * @param css Stylesheet text, already stripped of comments.
+ * @returns One entry per innermost block, with its selector, declarations and offset.
+ */
+function blocksOf(css: string): readonly { selector: string; body: string; index: number }[] {
+  return [...css.matchAll(/([^{}]+)\{([^{}]*)\}/gu)].map((match) => ({
+    selector: (match[1] ?? "").trim(),
+    body: match[2] ?? "",
+    index: match.index ?? 0,
+  }));
+}
+
+/** The stack of class names one rendered element carries. */
+function classesOf(element: Element): readonly string[] {
+  return element.className.split(" ").filter((name) => name !== "");
+}
+
+/**
+ * Reads the body of one `@keyframes` at-rule, braces balanced.
+ *
+ * A plain slice from one at-rule to the next would include the rules written between them, so the
+ * closing brace is found by counting nesting instead of assuming what follows.
+ * @param css Stylesheet text, already stripped of comments.
+ * @param name Animation name the at-rule declares.
+ * @returns The declarations inside the at-rule, or `null` when it is absent or unbalanced.
+ */
+function keyframesBody(css: string, name: string): string | null {
+  const start = css.indexOf(`@keyframes ${name}`);
+  if (start === -1) {
+    return null;
+  }
+  const open = css.indexOf("{", start);
+  if (open === -1) {
+    return null;
+  }
+  let depth = 0;
+  for (let index = open; index < css.length; index += 1) {
+    if (css[index] === "{") {
+      depth += 1;
+    } else if (css[index] === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        return css.slice(open + 1, index);
+      }
+    }
+  }
+  return null;
 }
 
 beforeEach(() => {
@@ -622,5 +724,137 @@ describe("IntakeFields", () => {
     expect(screen.getByLabelText<HTMLTextAreaElement>("Experience text").value).toBe("");
     expect(next.container.textContent).not.toContain(SYNTHETIC_JOB_URL);
     expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("confirms a saved source once and never replays the emphasis on a re-render", () => {
+    // Arrange: a complete draft, submitted, with the caret left in the experience control.
+    const harness = renderIntake();
+    fillJobUrl();
+    fillExperience();
+    submit();
+    const experience = screen.getByLabelText<HTMLTextAreaElement>("Experience text");
+    experience.focus();
+
+    // Act: the accepted job answer arrives.
+    harness.rerender({ jobResult: { status: "accepted", title: "Synthetic role" } });
+
+    // Assert: the sentence is present immediately as one text node in the polite region, so
+    // nothing about reading, focusing or acting on it waits for the animation.
+    const confirmation = screen.getByText(/^Saved as a private job source titled/);
+    expect(confirmation.tagName).toBe("P");
+    expect(confirmation.childElementCount).toBe(0);
+    expect(confirmation.closest('[aria-live="polite"]')).not.toBeNull();
+    expect(document.activeElement).toBe(experience);
+    const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save these inputs" });
+    expect(save.disabled).toBe(false);
+
+    // Assert: the line carries the emphasis class as well as the ordinary status style.
+    expect(classesOf(confirmation)).toContain(styles.status);
+    expect(classesOf(confirmation)).toContain(styles.statusSaved);
+
+    // Act: the page re-renders with an equal answer, as it does after any unrelated change.
+    harness.rerender({ jobResult: { status: "accepted", title: "Synthetic role" } });
+
+    // Assert: the same element, so the one-shot animation is not restarted.
+    expect(screen.getByText(/^Saved as a private job source titled/)).toBe(confirmation);
+
+    // Act: a different save version arrives.
+    harness.rerender({ jobResult: { status: "accepted", title: "Synthetic role, revised" } });
+
+    // Assert: the old confirmation is gone and the new one is a new element, emphasised once.
+    expect(screen.queryByText(/Synthetic role”/)).toBeNull();
+    const replacement = screen.getByText(/^Saved as a private job source titled/);
+    expect(replacement).not.toBe(confirmation);
+    expect(replacement.textContent).toContain("Synthetic role, revised");
+    expect(classesOf(replacement)).toContain(styles.statusSaved);
+  });
+
+  it("clears a saved confirmation on a new submission and never emphasises a refusal", () => {
+    // Arrange: both halves saved, with both confirmations emphasised.
+    const harness = renderIntake();
+    fillJobUrl();
+    fillExperience();
+    submit();
+    harness.rerender({
+      jobResult: { status: "accepted", title: "Synthetic role" },
+      experienceResult: { status: "accepted", title: "Synthetic experience" },
+    });
+    expect(classesOf(screen.getByText(/^Saved as a private job source titled/))).toContain(
+      styles.statusSaved,
+    );
+    expect(classesOf(screen.getByText(/^Saved as a private experience source titled/))).toContain(
+      styles.statusSaved,
+    );
+
+    // Act: a new submission, whose answers are in flight.
+    harness.rerender({ jobResult: { status: "pending" }, experienceResult: { status: "pending" } });
+
+    // Assert: no confirmation lingers, and the waiting sentences are not emphasised.
+    expect(screen.queryByText(/source titled/)).toBeNull();
+    expect(document.querySelectorAll(`.${String(styles.statusSaved)}`)).toHaveLength(0);
+    expect(classesOf(screen.getByText("Checking the job input…"))).not.toContain(
+      styles.statusSaved,
+    );
+
+    // Act: the job is refused while the experience is accepted again.
+    harness.rerender({
+      jobResult: {
+        status: "rejected",
+        reason: "blocked",
+        message: "The synthetic page could not be reached.",
+      },
+      experienceResult: { status: "accepted", title: "Synthetic experience" },
+    });
+
+    // Assert: the error is immediate and static, with no emphasis on or inside the alert.
+    const refusal = screen.getByRole("alert");
+    expect(within(refusal).getByText("The job URL could not be read yet")).toBeDefined();
+    expect(classesOf(refusal)).not.toContain(styles.statusSaved);
+    expect(refusal.querySelector(`.${String(styles.statusSaved)}`)).toBeNull();
+    expect(within(refusal).queryByText(/source titled/)).toBeNull();
+
+    // Assert: the refusal replaced the job's line, so the accepted experience is the only
+    // confirmation on screen and the refusal did not inherit its emphasis.
+    expect(document.querySelectorAll(`.${String(styles.statusSaved)}`)).toHaveLength(1);
+    expect(classesOf(screen.getByText(/^Saved as a private experience source titled/))).toContain(
+      styles.statusSaved,
+    );
+  });
+
+  it("keeps the saved confirmation's motion inside the no-preference query", async () => {
+    // Arrange
+    const css = await readStylesheet();
+
+    // Assert: the stylesheet was found, so the rules below are the shipped ones.
+    expect(css).not.toBeNull();
+    const text = withoutComments(css ?? "");
+    const motionIndex = text.indexOf("@media (prefers-reduced-motion: no-preference)");
+    expect(motionIndex).toBeGreaterThan(-1);
+
+    // Assert: every animation and transition sits inside that query, which is what makes a
+    // reduced-motion preference immediate and static rather than merely shorter.
+    for (const match of text.matchAll(/animation:|transition:/gu)) {
+      expect(match.index ?? 0).toBeGreaterThan(motionIndex);
+    }
+
+    // Assert: the emphasis class is declared once, inside the motion query, and animates once.
+    expect((text.match(/\.statusSaved/gu) ?? []).length).toBe(1);
+    const emphasis = blocksOf(text).find((entry) => entry.selector === ".statusSaved");
+    expect(emphasis?.index ?? 0).toBeGreaterThan(motionIndex);
+    expect(emphasis?.body).toContain("animation: saved-confirmation");
+    expect(emphasis?.body).not.toContain("infinite");
+    expect(emphasis?.body).not.toContain("alternate");
+
+    // Assert: the flash moves a background and a lift only, so the sentence is never hidden or
+    // delayed, and it settles back onto the plain status line.
+    const keyframes = keyframesBody(text, "saved-confirmation");
+    expect(keyframes).not.toBeNull();
+    const frames = blocksOf(keyframes ?? "");
+    expect(frames).toHaveLength(2);
+    for (const frame of frames) {
+      expect(frame.body).not.toMatch(/opacity|display|visibility/u);
+    }
+    expect(frames[0]?.body).toContain("background-color");
+    expect(frames[1]?.body).toContain("background-color: transparent");
   });
 });
