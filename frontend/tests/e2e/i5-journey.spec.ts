@@ -999,7 +999,10 @@ test("test_the_export_downloads_and_journey_deletion_removes_the_journey", async
 }) => {
   // Arrange: the approved plan version is the one the export renders and downloads.
   await signInAt(page, "/app/journey/export");
-  await expect(page.getByRole("heading", { level: 1, name: "Export" })).toBeVisible();
+  // The page's own title is asserted exactly: the note it renders as a preview carries its own
+  // `# Journey export` heading, so a substring match would resolve to two level-one headings as
+  // soon as that preview arrives and would depend on which of the two reads landed first.
+  await expect(page.getByRole("heading", { level: 1, name: "Export", exact: true })).toBeVisible();
 
   // Assert: the render filed one note and the page names the file the server serves.
   const facts = page.getByRole("region", { name: "The artefact this render filed" });

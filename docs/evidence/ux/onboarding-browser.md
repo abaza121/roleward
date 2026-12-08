@@ -1,13 +1,12 @@
 # UX-15 · The onboarding rail in a real browser
 
-**Status:** the flow this card names is proved end to end at 375 px and at 1280 px on both panel
-paths, including the View Transitions path that used to lose every answer. One console error that the
-repair introduces keeps both suites red; it lives in a file this card may not edit and is recorded as
-L-2.
+**Status:** green. The flow this card names is proved end to end at 375 px and at 1280 px on both
+panel paths, including the View Transitions path that used to lose every answer: `i5-mobile` passes
+12 of 12 and `i5-journey` 9 of 9, serially, with the console gates both suites install satisfied.
+Both defects this card found are closed: L-1 by UX-08R's `63b091c`, L-2 by UX-08R2's `2e37a33`.
 
-**Base commit:** `8fc51ae8cdfab61af3cf3bfcb2fe1bf6d3892af6` (branch `ux-g`, after merging
-`milestone-ux`, which carries UX-08R's `63b091c`; tree clean apart from the two spec files and the two
-frames below).
+**Base commit:** `1b19ebf` (branch `ux-g`, after merging `milestone-ux`, which carries `63b091c` and
+`2e37a33`; tree clean apart from the two spec files, this note and the two frames).
 **Card:** UX-15 · exercise onboarding and motion in a real browser.
 **Browser:** Google Chrome for Testing `159.0.8154.6`, the `chromium-1255` build Playwright `1.65.2`
 launches. That build implements `document.startViewTransition`, so the rail takes its `view` path in
@@ -63,29 +62,46 @@ specs were rewritten for that, and no assertion was dropped to make a run pass:
 
 ## Commands and results
 
-Run from `frontend/`, one suite at a time so only one browser process holds port 5173:
+Run from `frontend/`, one suite at a time so only one browser process holds port 5173, on the base
+commit above:
 
 ```sh
-npm run test:e2e -- tests/e2e/i5-mobile.spec.ts   # 5 passed, 7 failed — every failure is L-2's gate
-npm run test:e2e -- tests/e2e/i5-journey.spec.ts  # 5 passed, 4 failed — every failure is L-2's gate
+npm run test:e2e -- tests/e2e/i5-mobile.spec.ts   # 12 passed (12.3s)
+npm run test:e2e -- tests/e2e/i5-journey.spec.ts  # 9 passed (12.1s)
 npm run typecheck                                 # clean
 ```
 
-Both suites fail in `afterEach`/`preparePage`, on the console gate, and nowhere else: every assertion
-in the twelve mobile legs and the nine journey legs passes, including the focus assertions this commit
-added and the legs that were red before the repair (the Back-from-Review answers and the one create).
-The failing message in every case is
+Every leg is green, so both suites' console gates are satisfied: no console error, no uncaught page
+error, no failed request and no answered refusal the flow did not provoke. The legs that carry this
+card's own proofs are
 
-```
-console: %s: getSnapshotBeforeUpdate() should be used with componentDidUpdate().
-  This component defines getSnapshotBeforeUpdate() only. LivePanel
-```
+- `i5-mobile` › `test_the_rail_is_usable_by_keyboard_at_375_px_and_survives_a_reload`,
+- `i5-mobile` › `a touch phone at 375 px` ›
+  `test_a_learner_taps_through_the_rail_with_two_digit_hours_and_steps_back`,
+- `i5-mobile` › `test_reduced_motion_disables_every_transition_on_the_five_pages` and
+  `test_every_page_is_zoomable_to_200_percent_without_losing_content`, which now reach the rail's
+  skills step,
+- `i5-journey` ›
+  `test_a_learner_sets_up_with_the_rail_keyboard_only_and_keeps_the_draft_across_a_reload`,
+- `i5-journey` › `test_the_whole_journey_holds_at_375_px_with_reduced_motion`.
 
-which is L-2 below.
+**Stability.** The journey suite was run six times while L-2 was being closed: two of those runs
+failed on the export title locator described below and the other four passed 9 of 9. After that
+locator was disambiguated, three consecutive runs passed 9 of 9, and the last of them is the recorded
+result above. `i5-mobile.spec.ts` passed 12 of 12 on every run recorded here.
 
-**Verified with the one-line pairing applied locally, not committed** (the component is outside this
-card's allowlist): `i5-mobile.spec.ts` 12 passed, `i5-journey.spec.ts` 9 passed, `npm run typecheck`
-clean. The same two commands, in the same order, on the same machine and browser build.
+**One spec defect the runs exposed, fixed here.** `test_the_export_downloads_and_journey_deletion_removes_the_journey`
+asserted its title with `getByRole("heading", { level: 1, name: "Export" })`. The page also renders
+the exported note as a preview, and that note carries its own `# Journey export` heading, so once the
+preview arrived the substring match resolved to two level-one headings and failed in strict mode — a
+race between two reads, not a page defect, and unrelated to the onboarding card. The assertion now
+names the page's own heading exactly (`exact: true`), which is the same rule the rail's legs already
+use; no other assertion in that leg changed.
+
+**L-2's own verification, before it was merged.** With the pairing applied by hand to
+`LivePanel` — and nothing else changed — the same two commands reported 12 passed and 9 passed with a
+clean typecheck. The committed repair (`2e37a33`) reproduces that, and adds a jsdom regression test
+that fails if the console error returns.
 
 ## Frames
 
@@ -148,16 +164,14 @@ before the repair passes.
 `startViewTransition`, so they exercise only the fallback path. The defect was visible only in a real
 browser, which is the reason this card exists.
 
-## L-2 (open, blocking the suites): the repair logs a React error on every step change
+## L-2 (fixed and verified): the first repair logged a React error on every step change
 
-**Status:** reported to the coordinator; the fix is one method in
-`frontend/src/components/StepPanelTransition.tsx`, which is outside this card's five-file allowlist, so
-this card reports it instead of editing it.
+**Found by this card, fixed by UX-08R2 in `2e37a33` (worker `7c06c35`), verified here.**
 
 **Where.** `class LivePanel` implements `getSnapshotBeforeUpdate(previous)` to start the cross-fade at
-the right boundary, and implements no `componentDidUpdate`. React documents the pair as one: the
+the right boundary, and implemented no `componentDidUpdate`. React documents the pair as one: the
 snapshot hook is only called for a component that also defines `componentDidUpdate`, and the dev build
-logs `console.error` when it is defined alone. Every commit of the panel therefore emits
+logs `console.error` when it is defined alone. Every commit of the panel therefore emitted
 
 ```
 getSnapshotBeforeUpdate() should be used with componentDidUpdate().
@@ -169,7 +183,9 @@ its assertions have passed (`i5-mobile` counts 1–7 of them per leg, `i5-journe
 dev-build check, so a production bundle would not print it, but the repository's contract — and these
 specs — treat a console error as a defect, and CI runs the dev server.
 
-**Verified repair (local, reverted before commit):** adding the awaited partner to the class is enough.
+**Verified repair:** adding the awaited partner to the class is enough, and that is what `2e37a33`
+does (a no-op body beside the hook, plus a jsdom regression test that fails if the console error
+returns).
 
 ```ts
   /**
@@ -182,17 +198,17 @@ specs — treat a console error as a defect, and CI runs the dev server.
   componentDidUpdate(): void {}
 ```
 
-With that method in place and no other change, `i5-mobile.spec.ts` passed 12 of 12,
-`i5-journey.spec.ts` passed 9 of 9 and `npm run typecheck` was clean. The method was then removed, so
-the committed tree carries no application-source change from this card. Nothing in the specs was
-loosened to accommodate the warning: the gate that catches it is the one that was already there, and
-it should stay.
+**Verified result on the base commit of this note.** With that method merged, the two suites report 12
+passed and 9 passed with a clean typecheck, and neither console gate records a single message across
+the whole run: the gate that caught the warning is unchanged, and no spec was loosened to accommodate
+it. Before the repair the same commands reported 5
+passed / 7 failed and 5 passed / 4 failed with every assertion already passing; afterwards the rule
+that produced those failures is satisfied rather than exempted.
 
 ## What is left
 
-- Add the pairing above to `LivePanel` (or an equivalent that silences React's check without changing
-  when the cross-fade starts), then re-run the two commands in "Commands and results". Expect 12 and
-  9 passes; anything else is new.
+- Nothing on this card's surface. The two defects it found are closed, both suites are green serially
+  on the browser build above, and the evidence, the commands and the frames are in this note.
 - No other limitation was found: no discarded answer on either panel path, no lost focus, no second
   panel in the document, no duplicate journey write, no second create on a double press, no horizontal
   scroll at 375 px, 640 px or 320 px, no motion under `prefers-reduced-motion: reduce`, and no axe
