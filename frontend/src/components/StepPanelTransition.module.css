@@ -6,9 +6,16 @@
  * the offset are the component's own custom properties, so a later card bends one value instead of
  * every rule.
  *
- * The animation lives inside the `no-preference` query, so a reader who asks for reduced motion gets
- * the panel immediately. The wrapper also reports that preference through `data-motion`, which keeps
- * the two paths legible in the DOM and testable without a layout engine.
+ * There are two motion paths and the wrapper names the one it took in `data-transition`:
+ *
+ * - `view` — the browser supports the View Transitions API, so the panel carries a view transition
+ *   name and the browser cross-fades the real outgoing snapshot into the real incoming panel.
+ * - `css` — the fallback, which fades the incoming panel in with the keyframes below. A browser
+ *   without the animation API reaches the same end state, immediately.
+ *
+ * Both paths live inside the `no-preference` query, so a reader who asks for reduced motion gets the
+ * panel immediately. The wrapper also reports that preference through `data-motion`, which keeps the
+ * two paths legible in the DOM and testable without a layout engine.
  */
 .root {
   --step-panel-duration: 180ms;
@@ -32,7 +39,26 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .root[data-motion="full"] .panel {
+  /* The fallback path: only the incoming panel moves, because the outgoing one already left. */
+  .root[data-transition="css"][data-motion="full"] .panel {
+    animation: step-panel-in var(--step-panel-duration) ease-out both;
+  }
+
+  /*
+   * The supported path. The name is a literal rather than a module class because it must match
+   * `::view-transition-old()` and `::view-transition-new()` below, and the browser, not the
+   * stylesheet, decides when the snapshots exist.
+   */
+  .root[data-transition="view"] .panel {
+    view-transition-name: step-panel;
+  }
+
+  /* The outgoing panel is the browser's snapshot of the panel that just left the document. */
+  ::view-transition-old(step-panel) {
+    animation: step-panel-out var(--step-panel-duration) ease-in both;
+  }
+
+  ::view-transition-new(step-panel) {
     animation: step-panel-in var(--step-panel-duration) ease-out both;
   }
 }
@@ -46,6 +72,18 @@
   to {
     opacity: 1;
     transform: none;
+  }
+}
+
+@keyframes step-panel-out {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+
+  to {
+    opacity: 0;
+    transform: translateY(calc(var(--step-panel-shift) * -1));
   }
 }
 

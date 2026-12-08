@@ -32,13 +32,19 @@
  * One step. The border is 2px in every state, so a change of state never shifts the row, and the
  * block size carries the same 44 px minimum the shell sets for controls: a row is comfortable to
  * read and its edit control is not the only reachable part of it.
+ *
+ * The row wraps. At 375 px a marker, a label, the state words and an edit control cannot always share
+ * one line, and wrapping is the only outcome that keeps every word whole: a row that clipped, or one
+ * that scrolled sideways, would hide part of the step it is describing.
  */
 .item {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
   box-sizing: border-box;
   min-width: 0;
+  max-width: 100%;
   min-block-size: var(--roleward-target-min);
   padding: 0.375rem 0.75rem;
   border: 2px solid var(--roleward-border);
@@ -77,10 +83,17 @@
   line-height: 1;
 }
 
+/*
+ * The current marker keeps its step number and adds a ring, so the shape says where the reader is
+ * even when the fill is indistinguishable from the surrounding text. The ring is an outline, which
+ * sits outside the box and so cannot shift the row it marks.
+ */
 .item[data-state="current"] .marker {
   border-color: var(--roleward-text);
   background-color: var(--roleward-text);
   color: var(--roleward-surface);
+  outline: 2px solid var(--roleward-text);
+  outline-offset: 2px;
 }
 
 .item[data-state="completed"] .marker {
@@ -89,13 +102,19 @@
 }
 
 .label {
+  flex: 1 1 auto;
   min-width: 0;
   /* A canonical identifier or a two-word step name wraps rather than pushing its row outwards. */
   overflow-wrap: anywhere;
 }
 
-/* The state words sit at the end of the row, so the labels stay aligned whatever the state is. */
+/*
+ * The state words sit at the end of the row, so the labels stay aligned whatever the state is. They
+ * are never squeezed or truncated: the row wraps instead, because a step's state is meaning and not
+ * decoration, and it is the alternative to reading that state from colour.
+ */
 .state {
+  flex: none;
   margin-inline-start: auto;
   font-size: 0.875rem;
   color: var(--roleward-text-muted);
@@ -112,6 +131,8 @@
 .edit {
   flex: none;
   box-sizing: border-box;
+  /* The control never exceeds its row, so it cannot be the reason a page scrolls sideways. */
+  max-inline-size: 100%;
   min-block-size: var(--roleward-target-min);
   min-inline-size: var(--roleward-target-min);
   padding: 0.375rem 0.75rem;
@@ -141,6 +162,21 @@
       background-color var(--step-rail-duration) ease-out,
       border-color var(--step-rail-duration) ease-out,
       color var(--step-rail-duration) ease-out;
+  }
+}
+
+/*
+ * On the phone the row's own padding and the state words tighten, which is what buys the edit control
+ * its 44 px target on a 375 px screen without dropping any word. The label keeps the compact form
+ * the component already chose at this width.
+ */
+@media (max-width: 47.99rem) {
+  .item {
+    padding: 0.25rem 0.5rem;
+  }
+
+  .state {
+    font-size: 0.8125rem;
   }
 }
 
