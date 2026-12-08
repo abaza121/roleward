@@ -53,11 +53,12 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated, Final, Literal, Self
 
-from pydantic import AfterValidator, Field, StringConstraints, model_validator
+from pydantic import AfterValidator, BeforeValidator, Field, StringConstraints, model_validator
 
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.claim import ClaimBasis
@@ -205,10 +206,56 @@ def _checked_label(value: str) -> str:
     return value
 
 
+def _truncated(value: object, limit: int) -> object:
+    """Strip one model-authored value and cut it to the length its field allows.
+
+    A model that writes one sentence too many loses the attempt its only repair, while the field it
+    overflowed is a label or a sentence the reviewer reads. The value is therefore cut instead of
+    refused, and an emptied value still fails the field's `min_length` rule.
+
+    Args:
+        value: Raw value as it arrived; only a string is touched, so a wrong type still fails its
+            own type rule.
+        limit: Longest value to keep, in code points.
+
+    Returns:
+        The stripped and truncated string, or the value unchanged when it is not a string.
+    """
+    if not isinstance(value, str):
+        return value
+    return value.strip()[:limit]
+
+
+def _truncated_label(value: object) -> object:
+    """Truncate one model-authored label to `MAX_LABEL_CODE_POINTS`.
+
+    Args:
+        value: Raw field value from the proposal.
+
+    Returns:
+        The stripped, capped value, or the value unchanged when it is not a string.
+    """
+    return _truncated(value, MAX_LABEL_CODE_POINTS)
+
+
+def _truncated_rationale(value: object) -> object:
+    """Truncate one model-authored rationale to `MAX_RATIONALE_CHARS`.
+
+    Args:
+        value: Raw field value from the proposal.
+
+    Returns:
+        The stripped, capped value, or the value unchanged when it is not a string.
+    """
+    return _truncated(value, MAX_RATIONALE_CHARS)
+
+
 #: One model-authored label: a stripped, bounded, single-line value with no persisted identifier.
+#: A long value is cut to the ceiling rather than refused; an empty one still fails.
 ModelLabel = Annotated[
     str,
-    StringConstraints(min_length=1, strip_whitespace=True, max_length=MAX_LABEL_CODE_POINTS),
+    BeforeValidator(_truncated_label),
+    StringConstraints(min_length=1, strip_whitespace=True),
     AfterValidator(_checked_label),
 ]
 
@@ -217,9 +264,11 @@ ModelLabel = Annotated[
 #:
 #: A rationale is text the reviewer reads beside the finding, so it obeys the same rule as every
 #: other model-authored label: one line, and no persisted identifier smuggled into it. A mapping is
-#: never where a record identifier or a second finding may enter the proposal.
+#: never where a record identifier or a second finding may enter the proposal. An over-long
+#: rationale is cut to `MAX_RATIONALE_CHARS` rather than refused.
 MappingRationale = Annotated[
     str,
+    BeforeValidator(_truncated_rationale),
     StringConstraints(min_length=1, max_length=MAX_RATIONALE_CHARS, strip_whitespace=True),
     AfterValidator(_checked_label),
 ]
@@ -257,9 +306,11 @@ class CandidateQuote(StrictModel):
 
     Attributes:
         start: Zero-based Unicode code-point offset of the first quoted character. Strictly an
-            integer: a JSON boolean or a quoted number is not an offset.
+            integer: a JSON boolean or a quoted number is not an offset. It is the model's own
+            count, so the capture derives the real offsets from `excerpt` when they disagree.
         end: Exclusive end offset, strictly greater than `start`.
-        excerpt: The exact text of the half-open range, never a paraphrase.
+        excerpt: The passage the finding quotes. It must occur in the pinned snapshot; its width
+            need not equal `end - start`, because counting code points is what the model gets wrong.
     """
 
     start: Annotated[int, Field(ge=0, strict=True)]
@@ -267,27 +318,22 @@ class CandidateQuote(StrictModel):
     excerpt: Annotated[str, StringConstraints(min_length=1)]
 
     @model_validator(mode="after")
-    def _offsets_agree_with_the_excerpt_width(self) -> Self:
-        """Require an ordered, non-empty range whose width matches the excerpt.
+    def _range_is_ordered_and_non_empty(self) -> Self:
+        """Require an ordered, non-empty range; the excerpt is proved against the snapshot.
 
         Returns:
             The validated quote unchanged.
 
         Raises:
-            ValueError: If the range is empty or reversed, or the excerpt's width disagrees with
-                it. An excerpt that was re-typed keeps a width it did not quote, so this catches the
-                first sign of one before the snapshot comparison runs.
+            ValueError: If the range is empty or reversed. The offsets are no longer required to
+                agree with the excerpt's width: a model cannot reliably count code points, so
+                `CapturedSource.verify_span` derives the offsets from the quoted text instead of
+                the attempt being refused for arithmetic.
         """
         if self.end <= self.start:
             raise ValueError(
                 "a quote must satisfy start < end with an exclusive end; got "
                 f"start={self.start} and end={self.end}."
-            )
-        if len(self.excerpt) != self.end - self.start:
-            raise ValueError(
-                f"a quote's excerpt is {len(self.excerpt)} code points but "
-                f"[{self.start}:{self.end}] is {self.end - self.start}; the excerpt must be the "
-                "exact slice of the captured text."
             )
         return self
 
@@ -333,21 +379,18 @@ class ExperienceProposal(StrictModel):
 
     @model_validator(mode="after")
     def _uncertainty_matches_an_experience(self) -> Self:
-        """Refuse an experience whose uncertainty says the CV establishes nothing.
+        """Coerce an experience the model marked unknown to partial.
+
+        Refusing the contradiction costs the attempt its only repair, and dropping the finding
+        would discard a quoted experience the CV does state. The weaker honest record is kept: an
+        experience exists because a quoted statement attributes it, so `partial` is the value the
+        CV supports.
 
         Returns:
-            The validated experience unchanged.
-
-        Raises:
-            ValueError: If `uncertainty` is `UNKNOWN`. An experience finding is proposed because a
-                quoted statement attributes it, so the honest values are `STATED` and `PARTIAL`;
-                `UNKNOWN` is a claim about a skill the CV does not establish, not an experience.
+            The validated experience, or a copy whose uncertainty is `partial`.
         """
         if self.uncertainty is Uncertainty.UNKNOWN:
-            raise ValueError(
-                "an experience quotes a stated responsibility, so its uncertainty is stated or "
-                "partial; unknown is reserved for a claim the CV does not establish."
-            )
+            return self.model_copy(update={"uncertainty": Uncertainty.PARTIAL})
         return self
 
 
@@ -384,34 +427,32 @@ class ClaimProposal(StrictModel):
 
     @model_validator(mode="after")
     def _basis_matches_the_uncertainty_and_the_level(self) -> Self:
-        """Refuse a claim whose basis, uncertainty and asserted level cannot all be true.
+        """Coerce a claim whose basis, uncertainty and asserted level cannot all be true.
+
+        A contradiction is one attribute of the proposal read against another, not a false quote,
+        so the weaker honest record is kept instead of spending the attempt's only repair: a
+        source-backed claim that is also marked unknown or also asserts a level becomes
+        self-reported, and a level is dropped from a claim the CV does not establish. The direction
+        is fixed — a claim is never strengthened to source-backed, and a limitation never gains a
+        level.
 
         Returns:
-            The validated claim unchanged.
-
-        Raises:
-            ValueError: If a source-backed claim is marked unknown, if a self-reported limitation
-                also asserts a level, or if a source-backed claim carries an asserted level. The
-                three combinations would let a documented statement read as a self-assessed level,
-                or an unknown read as a claim the CV actually establishes.
+            The validated claim, or a copy with the contradicted attributes replaced.
         """
-        if self.basis is ClaimBasis.SOURCE_BACKED and self.uncertainty is Uncertainty.UNKNOWN:
-            raise ValueError(
-                "a source-backed claim quotes a statement that establishes it, so unknown would "
-                "contradict its own basis; an unknown claim is a self-reported limitation."
-            )
-        if self.asserted_level is not None and self.uncertainty is Uncertainty.UNKNOWN:
-            raise ValueError(
-                "a claim the CV does not establish cannot also carry an asserted level; a "
-                "limitation states what the learner has not done, not a level at which they do it."
-            )
-        if self.basis is ClaimBasis.SOURCE_BACKED and self.asserted_level is not None:
-            raise ValueError(
-                "an asserted level is the learner's own words about their ability, so it belongs "
-                "only to a self_reported claim; a documented statement is not a self-assessment "
-                "(IDD §5.1)."
-            )
-        return self
+        basis = self.basis
+        asserted_level = self.asserted_level
+        if self.uncertainty is Uncertainty.UNKNOWN:
+            # A limitation states what the learner has not done, never a level at which they do it.
+            asserted_level = None
+        if basis is ClaimBasis.SOURCE_BACKED and (
+            asserted_level is not None or self.uncertainty is Uncertainty.UNKNOWN
+        ):
+            # An asserted level or an established-nothing claim is the learner's own words about
+            # their ability, which is exactly what a self-reported basis records.
+            basis = ClaimBasis.SELF_REPORTED
+        if basis is self.basis and asserted_level is self.asserted_level:
+            return self
+        return self.model_copy(update={"basis": basis, "asserted_level": asserted_level})
 
 
 class TransferHypothesisProposal(StrictModel):
@@ -442,23 +483,6 @@ class TransferHypothesisProposal(StrictModel):
     to_mapping_rationale: MappingRationale
     condition: ModelLabel
     quote: CandidateQuote
-
-    @model_validator(mode="after")
-    def _transfer_has_two_different_ends(self) -> Self:
-        """Refuse a hypothesis that transfers an ability to itself.
-
-        Returns:
-            The validated hypothesis unchanged.
-
-        Raises:
-            ValueError: If both ends name the same entry, which would state no transfer at all.
-        """
-        if self.from_skill == self.to_skill:
-            raise ValueError(
-                "a transfer hypothesis needs two different reviewed skills; the same entry at "
-                "both ends states no transfer and would clutter the review."
-            )
-        return self
 
 
 def _experience_identity(experience: ExperienceProposal) -> tuple[str, ...]:
@@ -520,6 +544,50 @@ def _transfer_identity(transfer: TransferHypothesisProposal) -> tuple[str, ...]:
     )
 
 
+def _distinct[T](
+    findings: tuple[T, ...], identity: Callable[[T], tuple[str, ...]]
+) -> tuple[T, ...]:
+    """Return one finding per evidence identity, keeping the first the model proposed.
+
+    Args:
+        findings: Findings of one family, in proposal order.
+        identity: Helper returning the evidence identity of one finding.
+
+    Returns:
+        The findings with later duplicates removed; a proposal with no duplicates is returned
+        unchanged, so an ordinary answer keeps its order exactly.
+    """
+    seen: set[tuple[str, ...]] = set()
+    kept: list[T] = []
+    for finding in findings:
+        key = identity(finding)
+        if key in seen:
+            continue
+        seen.add(key)
+        kept.append(finding)
+    return tuple(kept)
+
+
+def _require_distinct_references(references: tuple[str, ...], family: str) -> None:
+    """Refuse two findings of one family that share a call-local reference.
+
+    A reference is how a claim names the experience it was made in, so two findings answering to
+    one reference make every link to it ambiguous and nothing deterministic can be derived.
+
+    Args:
+        references: References of one finding family, in proposal order.
+        family: Family name used in the refusal; it names no finding and no CV text.
+
+    Raises:
+        ValueError: If one reference appears twice inside the family.
+    """
+    if len(set(references)) != len(references):
+        raise ValueError(
+            f"two {family} findings share one call-local reference; a reference must name exactly "
+            "one finding, or a claim's experience link would be ambiguous."
+        )
+
+
 class CandidateAnalystProposal(StrictModel):
     """The closed output the Candidate Analyst prompt asks the model for.
 
@@ -541,46 +609,53 @@ class CandidateAnalystProposal(StrictModel):
 
     @model_validator(mode="after")
     def _references_resolve_and_findings_are_distinct(self) -> Self:
-        """Require one reference namespace, resolvable links and no duplicated logical finding.
+        """Normalise duplicates, dangling links and self-transfers into a usable proposal.
+
+        A model repeats one finding when it reads the same CV passage twice, links a claim to an
+        experience it forgot to state, or transfers an ability to itself. Each is a tidiness defect
+        rather than a false claim, and refusing it costs the attempt its only repair, so the
+        proposal is normalised: the first finding of each evidence identity is kept, an
+        unresolvable experience link becomes `None` and a transfer with the same entry at both ends
+        is dropped. A repeated call-local reference inside one family stays refused, because two
+        findings named `e1` make every link to them ambiguous.
 
         Returns:
-            The validated proposal unchanged.
+            The validated proposal, or a copy with the duplicate findings removed, the dangling
+            links cleared and the self-transfers dropped.
 
         Raises:
-            ValueError: If two findings share a reference, a claim names an experience the proposal
-                does not state, or two findings have the same evidence identity. A dangling link
-                would make the review see a relationship the proposal never stated, and a duplicate
-                would give two findings one logical key when the analysis is stored.
+            ValueError: If two findings of one family share a call-local reference. A duplicate
+                reference is genuinely ambiguous, so nothing deterministic can be derived from it.
         """
-        references = [
-            *(experience.reference for experience in self.experiences),
-            *(claim.reference for claim in self.claims),
-            *(transfer.reference for transfer in self.transfers),
-        ]
-        if len(set(references)) != len(references):
-            raise ValueError(
-                "two findings share one call-local reference; a reference must name exactly one "
-                "finding, or a claim's experience link would be ambiguous."
-            )
-        experience_references = {experience.reference for experience in self.experiences}
-        for claim in self.claims:
-            linked = claim.experience_reference
-            if linked is not None and linked not in experience_references:
-                raise ValueError(
-                    "a claim names an experience reference the proposal does not state; a link "
-                    "must resolve inside the same proposal."
-                )
-        identities = [
-            *(_experience_identity(experience) for experience in self.experiences),
-            *(_claim_identity(claim) for claim in self.claims),
-            *(_transfer_identity(transfer) for transfer in self.transfers),
-        ]
-        if len(set(identities)) != len(identities):
-            raise ValueError(
-                "two findings are the same logical finding; one piece of CV evidence must produce "
-                "one finding, or the analysis would carry two records for one claim."
-            )
-        return self
+        experiences = _distinct(self.experiences, _experience_identity)
+        claims = _distinct(self.claims, _claim_identity)
+        transfers = _distinct(
+            tuple(
+                transfer
+                for transfer in self.transfers
+                if transfer.from_skill != transfer.to_skill
+            ),
+            _transfer_identity,
+        )
+        _require_distinct_references(
+            tuple(experience.reference for experience in experiences), "experience"
+        )
+        _require_distinct_references(tuple(claim.reference for claim in claims), "claim")
+        _require_distinct_references(
+            tuple(transfer.reference for transfer in transfers), "transfer"
+        )
+        stated = {experience.reference for experience in experiences}
+        resolved = tuple(
+            claim
+            if claim.experience_reference is None or claim.experience_reference in stated
+            else claim.model_copy(update={"experience_reference": None})
+            for claim in claims
+        )
+        if (experiences, resolved, transfers) == (self.experiences, self.claims, self.transfers):
+            return self
+        return self.model_copy(
+            update={"experiences": experiences, "claims": resolved, "transfers": transfers}
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -1091,8 +1166,6 @@ def _proposal_set(
     Raises:
         ValidationFailure: If a quote of the accepted proposal does not verify against the capture,
             which would mean the runner's audit and this rebuild disagree.
-        ValueError: If the pinned catalog has no entry for a skill the accepted proposal names,
-            which would mean the membership rule the gateway runs and this projection disagree.
     """
     proposal = result.proposal
     findings: list[CandidateFinding] = []
@@ -1147,30 +1220,39 @@ def _proposal_set(
     )
 
 
+def _skill_label(skill_id: str) -> str:
+    """Return the readable label of one canonical skill identifier.
+
+    Args:
+        skill_id: D-04 identifier such as `skill:api-idempotency`.
+
+    Returns:
+        The identifier's own words: the prefix removed, hyphens read as spaces and the first letter
+        capitalised. It is the one derivation used wherever a finding shows a skill the reviewed
+        catalog does not publish a label for.
+    """
+    words = skill_id.removeprefix("skill:").replace("-", " ")
+    return words[:1].upper() + words[1:]
+
+
 def _reviewed_label(seed: SeedCatalog, skill: str) -> str:
-    """Return the reviewed label of one canonical skill the proposal was mapped to.
+    """Return the readable label of one canonical skill the proposal was mapped to.
 
     A finding shows the ability in a readable form, so the projection carries the catalog entry's
     own label (`C#`) rather than the identifier (`skill:csharp`). The label is the reviewed
     vocabulary's, never the model's wording, and the identifier stays on the proposal the analysis
-    carries.
+    carries. An identifier the pinned catalog does not publish keeps a readable label derived from
+    the identifier itself, so one unreviewed slug costs the review no finding.
 
     Args:
         seed: Reviewed seed document the attempt mapped against.
         skill: Canonical identifier the accepted proposal named.
 
     Returns:
-        The entry's published label.
-
-    Raises:
-        ValueError: If the pinned catalog has no entry for the identifier. The gateway's membership
-            rule refuses such a proposal before it is accepted, so reaching this means the rule and
-            the projection disagree, which is a composition defect rather than model output.
+        The entry's published label, or `skill_id`'s own derived label when the pinned catalog holds
+        no entry for it.
     """
     entry = seed.by_id.get(skill)
     if entry is None:
-        raise ValueError(
-            "an accepted claim or transfer names a skill the pinned catalog does not hold; the "
-            "membership rule and this projection must read the same vocabulary."
-        )
+        return _skill_label(skill)
     return entry.label

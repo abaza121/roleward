@@ -617,19 +617,50 @@ def _aggregate_usage(reported: Sequence[ProviderUsage]) -> Usage:
 
 
 def _json_document(text: str) -> Mapping[str, object] | None:
-    """Parse one response body as a JSON object, without letting a decode error escape.
+    """Parse one response body as a JSON object, tolerating a fence or surrounding prose.
+
+    A live model answers with one JSON object and may still wrap it in a ```json fence or put a
+    sentence in front of it. Parsing the whole body turns that into an invalid-output refusal, and a
+    refusal costs the attempt its only repair, so the object is located first and nothing inside it
+    is cleaned: a malformed member still fails to decode.
 
     Args:
         text: Response body text. Untrusted provider output.
 
     Returns:
-        The parsed mapping, or `None` when the body is not a JSON object.
+        The parsed mapping, or `None` when the body holds no JSON object.
     """
     try:
-        payload: object = json.loads(text)
+        payload: object = json.loads(_unfenced(text))
     except ValueError:
         return None
     return _mapping(payload)
+
+
+def _unfenced(text: str) -> str:
+    """Return the text of one response with its code fence or surrounding prose removed.
+
+    Args:
+        text: Response body or assistant message text. Untrusted provider output.
+
+    Returns:
+        The body unchanged when it is already one bare object, the fenced block's contents when the
+        body opens with a fence, or the slice from the first `{` to the last `}` when prose surrounds
+        the object. A body with no `{` is returned unchanged, so the caller's decode still fails and
+        the refusal is unchanged rather than invented.
+    """
+    stripped = text.strip()
+    if stripped.startswith("```"):
+        first_break = stripped.find("\n")
+        if first_break >= 0:
+            closing = stripped.rfind("```")
+            if closing > first_break:
+                return stripped[first_break + 1 : closing].strip()
+    opening = stripped.find("{")
+    closing_brace = stripped.rfind("}")
+    if opening < 0 or closing_brace < opening:
+        return stripped
+    return stripped[opening : closing_brace + 1]
 
 
 def _parse_completion(response: httpx.Response) -> _Completion | None:
@@ -1211,10 +1242,12 @@ def _validate[ProposalT: StrictModel](
         response_text: Raw provider message content. Untrusted text.
 
     Returns:
-        The validated proposal, or the classified refusal of the first step that failed.
+        The validated proposal, or the classified refusal of the first step that failed. A fenced or
+        prose-padded object is parsed rather than refused, because a fence is formatting the model
+        added to an otherwise well-formed answer.
     """
     try:
-        payload: object = json.loads(response_text)
+        payload: object = json.loads(_unfenced(response_text))
     except ValueError:
         return _InvalidOutput(kind="json_syntax", category=RepairCategory.MALFORMED_JSON)
     try:
