@@ -154,7 +154,6 @@ from roleward.adapters.search.composite import build_search_provider
 from roleward.api.analysis import (
     ANALYSIS_GATEWAY_ATTRIBUTE,
     ANALYST_PROMPT_VERSION,
-    GAP_PROMPT_VERSION,
     TaskPinnedGateway,
     build_analysis_service,
 )
@@ -3619,11 +3618,14 @@ class _MountedSurfaces:
 #: The v2 assets are the ones whose output contract is written against the proposal model the
 #: runtime validates now: an exact field list, no unknown field, booleans spelled as booleans. The
 #: tasks without a v2 asset keep v1. The fixture composition keeps its own pins, because its
-#: recorded responses are frozen at v1 and the offline corpus is what makes those runs reproducible.
+#: recorded responses are frozen at v1 and the offline corpus is what makes those runs reproducible;
+#: the gap analyst is the one task whose two pins differ, so a live deployment loads its v2
+#: prompt (ADR-017 decision 2's `suspected` is otherwise unreachable) while a scripted run replays
+#: the v1 response the manifest records.
 LIVE_TASK_PROMPT_VERSIONS: Final[Mapping[str, str]] = {
     job_analysis.TASK: ANALYST_PROMPT_VERSION,
     candidate_analysis.CANDIDATE_TASK: ANALYST_PROMPT_VERSION,
-    gap_analysis.GAP_ANALYST_TASK.name: GAP_PROMPT_VERSION,
+    gap_analysis.GAP_ANALYST_TASK.name: "v2",
     PLANNER_TASK: "v5",
     LESSON_MATERIALISER_TASK: "v2",
     ASSESSOR_TASK: "v2",
