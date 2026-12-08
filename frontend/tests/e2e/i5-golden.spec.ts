@@ -1181,6 +1181,10 @@ test("test_every_page_in_the_journey_has_zero_axe_violations_at_every_impact", a
       heading: "Set up your preparation",
       // The whole rail is answered rather than only seeded, so the review summarises a journey that
       // could actually be created: one target skill at a self-reported level and a time budget.
+      //
+      // No step carries a Continue control any more (UX-09): the skills step ends on its own
+      // explicit decision, and the availability step ends on the answer that commits it, so the
+      // reveal uses those two gestures rather than pressing a control the rail no longer renders.
       reveal: async (target: Page): Promise<void> => {
         await seedRailDraft(target, "skills", [
           { ...RAIL_SELECTED_SKILL, level: RAIL_SELECTED_LEVEL },
@@ -1188,11 +1192,15 @@ test("test_every_page_in_the_journey_has_zero_axe_violations_at_every_impact", a
         await expect(
           target.getByRole("heading", { level: 2, name: "Skills and experience" }),
         ).toBeVisible();
-        await target.getByRole("button", { name: "Continue" }).click();
+        // `Done adding skills` is the skills step's own commit and move: it writes the profile the
+        // step published and advances the rail, so no Continue is pressed for the step.
+        await target.getByRole("button", { name: "Done adding skills" }).click();
         await expect(target.getByRole("heading", { level: 2, name: "Availability" })).toBeVisible();
         await target.getByLabel("Study weeks").fill(RAIL_STUDY_WEEKS);
         await target.getByLabel("Study hours each week").fill(RAIL_STUDY_HOURS);
-        await target.getByRole("button", { name: "Continue" }).click();
+        // Enter in the step's last single-line answer is the commit itself, and the given answers
+        // validate, so the rail moves on without a second control.
+        await target.getByLabel("Study hours each week").press("Enter");
         await expect(target.getByRole("heading", { level: 2, name: "Review" })).toBeVisible();
       },
     },
