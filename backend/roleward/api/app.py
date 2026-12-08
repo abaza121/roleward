@@ -154,6 +154,7 @@ from roleward.adapters.search.composite import build_search_provider
 from roleward.api.analysis import (
     ANALYSIS_GATEWAY_ATTRIBUTE,
     ANALYST_PROMPT_VERSION,
+    CANDIDATE_PROMPT_VERSION,
     TaskPinnedGateway,
     build_analysis_service,
 )
@@ -3626,7 +3627,7 @@ class _MountedSurfaces:
 #: a scripted run replays the v1 response the manifest records.
 LIVE_TASK_PROMPT_VERSIONS: Final[Mapping[str, str]] = {
     job_analysis.TASK: ANALYST_PROMPT_VERSION,
-    candidate_analysis.CANDIDATE_TASK: ANALYST_PROMPT_VERSION,
+    candidate_analysis.CANDIDATE_TASK: CANDIDATE_PROMPT_VERSION,
     gap_analysis.GAP_ANALYST_TASK.name: "v2",
     PLANNER_TASK: "v5",
     LESSON_MATERIALISER_TASK: "v2",
@@ -3641,20 +3642,29 @@ def _build_model_gateway(settings: Settings) -> ModelGateway:
 
     A live deployment resolves one adapter per task tree, because the model gateway port pins one
     prompt version per deployment while the runtime pins a different version per task. A fixture
-    deployment keeps the committed scripted adapter, whose responses resolve by task and prompt
-    version.
+    deployment resolves one scripted member per task tree for the same reason, so a replayed
+    response always carries the prompt version the run recorded.
 
     Args:
         settings: Validated settings. Live mode requires a base URL, a model and (optionally) a
             credential, which `Settings` already proved; fixture mode needs none of them.
 
     Returns:
-        The committed scripted adapter in fixture mode, or the task-pinned live composition in live
-        mode. Construction opens no socket: each live adapter measures on its first generation,
+        The task-pinned scripted adapter set in fixture mode, or the task-pinned live composition in
+        live mode. Construction opens no socket: each live adapter measures on its first generation,
         never here, so `create_app` and `--check` stay offline.
     """
     if settings.llm_mode is not LlmMode.LIVE:
-        return ScriptedGateway()
+        # The scripted members are pinned per task exactly as the live ones are, because a review
+        # records each stage's prompt version and replays that stage's recorded response: one
+        # unpinned member would answer a v4 job run with a v1 document and a v5 candidate run with
+        # the same one, which the runner refuses as an invalid proposal.
+        return TaskPinnedGateway(
+            {
+                task: ScriptedGateway(prompt_version=version)
+                for task, version in LIVE_TASK_PROMPT_VERSIONS.items()
+            }
+        )
 
     def adapter(prompt_version: str) -> ProbeOnFirstCall:
         """Build one probe-on-first-call live adapter at a pinned prompt version.

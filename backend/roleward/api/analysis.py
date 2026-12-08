@@ -459,13 +459,22 @@ CANDIDATE_TEXT_KIND: Final[str] = "candidate_text"
 #: Most topics one fixture research run may name, matching the acquisition port's own ceiling.
 MAX_FIXTURE_TOPICS: Final[int] = 3
 
-#: Prompt version the two analyst tasks resolve their prompt tree and scripted response with. The
-#: analysts are the only tasks this service calls, so the version is pinned here once and travels
-#: with the run pin, the gateway and the result; `contract-probe` and every other task stay on `v1`
-#: because no other gateway is constructed here. A missing `v3` entry raises the gateway's
-#: `MissingFixtureError`; there is no fallback to an earlier version, and a stored result keeps the
-#: version it recorded so an earlier completed analysis stays readable.
-ANALYST_PROMPT_VERSION: Final[str] = "v3"
+#: Prompt version the Job Analyst task resolves its prompt tree and scripted response with. The two
+#: analyst tasks pin separately, because each prompt is its own versioned tree and a promotion of one
+#: is never a promotion of the other. The version travels with the run pin, the gateway and the
+#: result; `contract-probe` and every other task stay on `v1` because no other gateway is constructed
+#: here. A missing `v4` entry raises the gateway's `MissingFixtureError`; there is no fallback to an
+#: earlier version, and a stored result keeps the version it recorded so an earlier completed
+#: analysis stays readable. `v4` is the dynamic-slug binding: a requirement reuses a listed identifier
+#: when one covers it and otherwise mints `skill:` plus a slug of the obligation's own words.
+ANALYST_PROMPT_VERSION: Final[str] = "v4"
+
+#: Prompt version the Candidate Analyst task resolves its prompt tree and scripted response with.
+#: The analyst tasks pin separately because a candidate prompt is a different tree from a job prompt,
+#: so one version number cannot name both: `v5` is the candidate tree's own latest version and the
+#: dynamic-slug binding for CV findings. It travels with the run pin, the gateway and the result
+#: exactly as the job pin does, and the two must both be registered in the manifest.
+CANDIDATE_PROMPT_VERSION: Final[str] = "v5"
 
 #: Prompt version the Gap Analyst task resolves its prompt tree and scripted response with. The gap
 #: analysis is its own task with its own output document, so it pins its own version: a later gap
@@ -2688,7 +2697,7 @@ class AnalysisService:
                 request=_snapshot_request(captured, catalog_version=catalog_version),
                 inputs=(InputPin(source_id=captured.source_id, version=captured.version),),
                 policy_version=ANALYSIS_POLICY_VERSION,
-                prompt_version=ANALYST_PROMPT_VERSION,
+                prompt_version=CANDIDATE_PROMPT_VERSION,
                 output_schema_name=CANDIDATE_OUTPUT_SCHEMA_NAME,
                 output_schema_version=CANDIDATE_OUTPUT_SCHEMA_VERSION,
                 budget=budget_document(self._limits),
@@ -3227,9 +3236,10 @@ class TaskPinnedGateway:
     """Answer each task from the gateway pinned to that task's own prompt version.
 
     The model gateway port pins one prompt version per deployment — `generate` carries no version
-    argument (Engine Spec section 2.2) — while this deployment runs the two analyst extractions at
-    `ANALYST_PROMPT_VERSION` and the Gap Analyst at `GAP_PROMPT_VERSION`, which is the version a
-    live deployment loads for that task. A deployment therefore resolves one gateway per task tree
+    argument (Engine Spec section 2.2) — while this deployment runs the Job Analyst at
+    `ANALYST_PROMPT_VERSION`, the Candidate Analyst at `CANDIDATE_PROMPT_VERSION` and the Gap Analyst
+    at `GAP_PROMPT_VERSION`, which is the version a live deployment loads for that task. A deployment
+    therefore resolves one gateway per task tree
     and dispatches by task slug, which keeps each pin where the prompt lives instead of moving a
     version into a request. A task no gateway answers is a composition defect and is refused rather
     than guessed at, and two members that disagree about their capabilities are refused at
@@ -3323,19 +3333,23 @@ def fixture_gateway(catalog: KnowledgeCatalog) -> ModelGateway:
         catalog: Read-only reviewed catalog the semantic rules are proved against.
 
     Returns:
-        The task-pinned gateway over the two analyst tasks at `ANALYST_PROMPT_VERSION` and the Gap
-        Analyst task at `GAP_PROMPT_VERSION`. It reads the committed manifest once per member and
-        contacts nothing until an operation calls it.
+        The task-pinned gateway over the Job Analyst at `ANALYST_PROMPT_VERSION`, the Candidate
+        Analyst at `CANDIDATE_PROMPT_VERSION` and the Gap Analyst task at `GAP_PROMPT_VERSION`. Each
+        analyst keeps its own scripted member, because the two pins are separate versions of two
+        separate trees. It reads the committed manifest once per member and contacts nothing until
+        an operation calls it.
     """
     rules = analyst_business_rules(catalog)
-    analysts = ScriptedGateway(
-        prompt_version=ANALYST_PROMPT_VERSION,
-        business_rules=rules,
-    )
     return TaskPinnedGateway(
         {
-            job_analysis.TASK: analysts,
-            candidate_analysis.CANDIDATE_TASK: analysts,
+            job_analysis.TASK: ScriptedGateway(
+                prompt_version=ANALYST_PROMPT_VERSION,
+                business_rules=rules,
+            ),
+            candidate_analysis.CANDIDATE_TASK: ScriptedGateway(
+                prompt_version=CANDIDATE_PROMPT_VERSION,
+                business_rules=rules,
+            ),
             gap_analysis.GAP_ANALYST_TASK.name: ScriptedGateway(
                 prompt_version=GAP_PROMPT_VERSION,
                 business_rules=rules,

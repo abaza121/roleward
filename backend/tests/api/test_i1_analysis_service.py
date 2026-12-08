@@ -78,6 +78,7 @@ from roleward.adapters.persistence.sqlite.store import (
 )
 from roleward.adapters.topic_fixtures import FixtureTopicAcquisition
 from roleward.api.analysis import (
+    CANDIDATE_PROMPT_VERSION,
     ANALYST_PROMPT_VERSION,
     GAP_MAPPING_MESSAGE,
     GAP_PROMPT_VERSION,
@@ -1223,7 +1224,7 @@ def test_a_completed_job_analysis_reports_run_identity_policy_and_provenance(
     assert document.source_id == JOB_SOURCE_ID
     assert document.content_hash
     assert document.policy_version == "analysis-policy-v1"
-    assert document.prompt_version == ANALYST_PROMPT_VERSION == "v3"
+    assert document.prompt_version == ANALYST_PROMPT_VERSION == "v4"
     assert document.output_schema_name == OUTPUT_SCHEMA_NAME
     assert document.output_schema_version == OUTPUT_SCHEMA_VERSION
     assert document.requirements
@@ -2443,11 +2444,14 @@ def _tripwire_gateway(catalog: SqliteKnowledgeCatalog) -> TaskPinnedGateway:
         The task-pinned gateway whose gap member resolves `TRIPWIRE_PROMPT_VERSION`.
     """
     rules = analyst_business_rules(catalog)
-    analysts = ScriptedGateway(prompt_version=ANALYST_PROMPT_VERSION, business_rules=rules)
     return TaskPinnedGateway(
         {
-            job_analysis.TASK: analysts,
-            candidate_analysis.CANDIDATE_TASK: analysts,
+            job_analysis.TASK: ScriptedGateway(
+                prompt_version=ANALYST_PROMPT_VERSION, business_rules=rules
+            ),
+            candidate_analysis.CANDIDATE_TASK: ScriptedGateway(
+                prompt_version=CANDIDATE_PROMPT_VERSION, business_rules=rules
+            ),
             gap_analysis.GAP_ANALYST_TASK.name: ScriptedGateway(
                 prompt_version=TRIPWIRE_PROMPT_VERSION, business_rules=rules
             ),
