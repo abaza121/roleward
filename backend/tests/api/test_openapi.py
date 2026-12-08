@@ -442,8 +442,15 @@ LEGACY_ANALYSIS_SCHEMAS: Final[frozenset[str]] = frozenset(
 #: own. A legacy request, response or detail schema that changes now moves this digest, which is
 #: what "additive" rules out: new paths and new schemas are allowed, a new shape for an old one is
 #: not.
+#:
+#: ADR-017 decision 2 is the one decision that has moved it since that baseline: the legacy gap
+#: finding document embeds `GapClassification`, which gained the sixth `suspected` member, so the
+#: digest was derived again from the committed document with the procedure this module documents —
+#: the four `LEGACY_ANALYSIS_PATHS` items plus every schema they reach, their canonical
+#: `json.dumps(..., sort_keys=True, ensure_ascii=False)` bytes and SHA-256 — rather than replaced
+#: with either the old value or a value read out of a failing assertion.
 LEGACY_ANALYSIS_SHA256: Final[str] = (
-    "b05f70197a95ae9503c0b11ed39a81bd224aec9c9b4b5317d580b3f08b55227a"
+    "0b1a30f5ce410c1a1e9f2aa5735126ed4970b47391490174950d9e7b1d6bb87b"
 )
 
 #: Prefix of every `$ref` this module follows.
