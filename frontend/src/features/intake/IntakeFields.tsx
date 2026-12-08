@@ -27,6 +27,15 @@
  * to their control with `aria-describedby` and `aria-invalid`, several failures produce one summary
  * that receives focus and links to each field, refusals are `role="alert"`, and the asynchronous
  * states are announced through a polite live region.
+ *
+ * **A saved confirmation is a sentence first and an animation second.** An accepted answer renders
+ * its status line in the same commit as any other answer, inside the polite live region, so nothing
+ * about reading it, tabbing away from it or acting on it is delayed. The stylesheet adds one short
+ * flash behind that line, and only under `prefers-reduced-motion: no-preference`; with reduced
+ * motion the line is the ordinary status text and the state change is immediate and static. The line
+ * is keyed by the accepted save it reports, so a different save replaces the element instead of
+ * restyling it: the motion plays once for that save and is never replayed by an unrelated render. A
+ * refusal renders its own alert and no status line at all, so no emphasis can run over an error.
  */
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
@@ -422,6 +431,22 @@ function experienceStatusText(result: ExperienceIntakeResult | null): string | n
   }
 }
 
+/**
+ * Builds the class list of one status line, adding the saved confirmation's one-shot emphasis.
+ *
+ * The emphasis class exists only inside the `prefers-reduced-motion: no-preference` query in the
+ * stylesheet, so a reduced-motion reader gets exactly the ordinary `.status` line. It is added for
+ * an accepted save and for nothing else: the pending and preview sentences are waiting text, and a
+ * refusal renders a panel instead of a status line.
+ * @param saved Whether the visible result is an accepted save.
+ * @returns The space-separated class names of the status paragraph.
+ */
+function statusClassName(saved: boolean): string {
+  return [styles.status, saved ? styles.statusSaved : undefined]
+    .filter((name): name is string => name !== undefined)
+    .join(" ");
+}
+
 /** What one focus request moves to: the error summary, or one control by name. */
 type FocusTarget = "summary" | IntakeControl;
 
@@ -553,6 +578,8 @@ function IntakeDraftFields({
 
   const jobStatus = jobStatusText(visibleJobResult);
   const experienceStatus = experienceStatusText(visibleExperienceResult);
+  const jobSaved = visibleJobResult?.status === "accepted";
+  const experienceSaved = visibleExperienceResult?.status === "accepted";
   const jobPanel = visibleJobResult === null ? null : jobRefusalPanel(visibleJobResult);
   const experiencePanel =
     visibleExperienceResult === null ? null : experienceRefusalPanel(visibleExperienceResult);
@@ -759,7 +786,13 @@ function IntakeDraftFields({
           </div>
 
           <div aria-atomic="true" aria-live="polite">
-            {jobStatus === null ? null : <p className={styles.status}>{jobStatus}</p>}
+            {jobStatus === null ? null : (
+              // The key is the answer this line reports: a different answer mounts a new line, so
+              // the confirmation flash runs once for one save and a re-render cannot replay it.
+              <p className={statusClassName(jobSaved)} key={jobFingerprint}>
+                {jobStatus}
+              </p>
+            )}
           </div>
 
           {jobPanel === null ? null : (
@@ -890,7 +923,11 @@ function IntakeDraftFields({
           </div>
 
           <div aria-atomic="true" aria-live="polite">
-            {experienceStatus === null ? null : <p className={styles.status}>{experienceStatus}</p>}
+            {experienceStatus === null ? null : (
+              <p className={statusClassName(experienceSaved)} key={experienceFingerprint}>
+                {experienceStatus}
+              </p>
+            )}
           </div>
 
           {experiencePanel === null ? null : (

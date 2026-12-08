@@ -89,6 +89,16 @@ INF-A06 adds the one strategy setting, beside the two it relies on:
   a review's three stages one at a time and the overlap is an experiment. Setting it alone does not
   start an overlap: the executor still needs the aggregate spend admission, so a deployment without
   a configured reservation port keeps the serial chain it already had.
+
+UX-12 adds one optional setting to that analysis group:
+
+* **`ROLEWARD_ANALYSIS_TIMING_PATH`** names an optional, versioned analysis timing profile. It is
+  empty by default, and empty or unset means the service publishes no expected duration anywhere
+  and reads no file. Only the *value* is bounded here: a blank path is the disabled configuration, a
+  path longer than `MAX_ANALYSIS_TIMING_PATH_LENGTH` or one carrying a NUL is refused at startup.
+  The document the path names is validated at composition instead, which fails closed to "no
+  profile" rather than to a request-time exception, so a bad file degrades the countdown and never
+  the request path. `roleward.api.analysis_timing` documents the file format and the rollback.
 """
 
 from __future__ import annotations
@@ -220,6 +230,13 @@ DEFAULT_OPERATION_MAX_ATTEMPTS: Final[int] = 3
 #: is slower than the default raises this one without loosening the run's fence.
 DEFAULT_ANALYSIS_WORKER_LEASE_SECONDS: Final[int] = 30
 
+#: Longest `ROLEWARD_ANALYSIS_TIMING_PATH` this service accepts, in characters (UX-12).
+#:
+#: The profile is one operator-authored file beside the deployment, so the bound guards against a
+#: value that could only be a paste or a generated string rather than a path; it is far longer than
+#: any real file name and short enough that the value cannot become a payload of its own.
+MAX_ANALYSIS_TIMING_PATH_LENGTH: Final[int] = 512
+
 #: Upper bound on attempts, so a misconfiguration cannot multiply model spend.
 MAX_OPERATION_MAX_ATTEMPTS: Final[int] = 10
 
@@ -333,6 +350,7 @@ SETTING_NAMES: Final[tuple[str, ...]] = (
     "ROLEWARD_ANALYSIS_WORKER_ENABLED",
     "ROLEWARD_ANALYSIS_WORKER_LEASE_SECONDS",
     "ROLEWARD_ANALYSIS_REVIEW_TWO_WAY_ENABLED",
+    "ROLEWARD_ANALYSIS_TIMING_PATH",
     "ROLEWARD_RETRIEVAL_CEILING",
     "ROLEWARD_OWNER_PLAN_GENERATION_LIMIT",
     "ROLEWARD_OWNER_RESEARCH_RUN_LIMIT",
@@ -489,6 +507,11 @@ class Settings(BaseSettings):
             two-extraction overlap (INF-A06). `False` is the documented default: the review runs
             job, candidate and gap one at a time, which is the strategy plan section 3 ships until
             the offline comparison is measured.
+        analysis_timing_path: Optional path of a versioned analysis timing profile (UX-12). Empty is
+            the documented default and means no estimate is published anywhere. It is a path to an
+            operator-authored file: no request value reaches it, nothing is read at validation
+            time, and the document itself is loaded once at composition, which fails closed to no
+            profile rather than to a request-time exception.
         retrieval_ceiling: Most passages one retrieval manifest may keep, applied before ranking.
         owner_plan_generation_limit: Per-owner ceiling on plan generations (X.11 enforces it).
         owner_research_run_limit: Per-owner ceiling on bounded research runs.
@@ -572,6 +595,7 @@ class Settings(BaseSettings):
         default=DEFAULT_ANALYSIS_WORKER_LEASE_SECONDS, ge=1, le=MAX_OPERATION_LEASE_SECONDS
     )
     analysis_review_two_way_enabled: bool = False
+    analysis_timing_path: SettingText = ""
     retrieval_ceiling: int = Field(
         default=DEFAULT_RETRIEVAL_CEILING, ge=1, le=MAX_RETRIEVAL_CEILING
     )
@@ -694,6 +718,40 @@ class Settings(BaseSettings):
             )
         return self
 
+    @field_validator("analysis_timing_path")
+    @classmethod
+    def _refuse_an_unbounded_timing_path(cls, value: str) -> str:
+        """Refuse a timing-profile path no file on disk could need.
+
+        The setting is optional, so the empty value — the disabled configuration — stays valid and
+        is the documented way to publish no estimate. A NUL byte and a length beyond
+        `MAX_ANALYSIS_TIMING_PATH_LENGTH` are the two shapes that cannot name a file, and refusing
+        them here keeps them out of every later `Path` operation. The document the path names is not
+        validated here: it is read once at composition, which fails closed instead of stopping the
+        process.
+
+        Args:
+            value: Trimmed `ROLEWARD_ANALYSIS_TIMING_PATH`.
+
+        Returns:
+            The unchanged value when it is empty or a bounded path.
+
+        Raises:
+            SettingsError: When the value carries a NUL or exceeds the bound. The message names the
+                setting and the rule but not the value, so a start-up log cannot echo a path a paste
+                accident produced.
+        """
+        if "\x00" in value:
+            raise SettingsError(
+                f"{ENV_PREFIX}ANALYSIS_TIMING_PATH must not contain a NUL character"
+            )
+        if len(value) > MAX_ANALYSIS_TIMING_PATH_LENGTH:
+            raise SettingsError(
+                f"{ENV_PREFIX}ANALYSIS_TIMING_PATH must be at most "
+                f"{MAX_ANALYSIS_TIMING_PATH_LENGTH} characters"
+            )
+        return value
+
     @field_validator("search_api_key")
     @classmethod
     def _refuse_an_oversized_search_key(cls, value: SecretStr) -> SecretStr:
@@ -805,6 +863,18 @@ class Settings(BaseSettings):
             the ceiling a deployment may not exceed, not a second editable setting.
         """
         return _micro_usd(MAX_LIVE_BUDGET_USD)
+
+    @property
+    def analysis_timing_file(self) -> Path | None:
+        """Return the configured timing-profile file, or `None` when the estimate is disabled.
+
+        Returns:
+            The path `ROLEWARD_ANALYSIS_TIMING_PATH` names, or `None` for the empty default. `None`
+            is the whole configuration of the disabled feature: composition reads no file, so the
+            service publishes no estimate and every countdown keeps its neutral display. The file is
+            not opened here; validation touches no filesystem.
+        """
+        return Path(self.analysis_timing_path) if self.analysis_timing_path else None
 
     @property
     def is_dev(self) -> bool:

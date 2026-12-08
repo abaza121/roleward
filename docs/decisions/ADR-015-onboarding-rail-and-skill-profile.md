@@ -73,3 +73,34 @@ wrong values and force a second "real" create.
 
 Revisit if onboarding abandonment becomes material, if cross-device resume is required, if the
 owner wants more than one concurrent goal, or if the journey contract gains a supported draft state.
+
+## Amendment 2026-12-08 — the rail advances on a committed answer
+
+Owner-approved change delivered and verified in the guided-setup experiment (delivery backlog US-25,
+S7-02; evidence in [tasks/todo-ux.md](../../tasks/todo-ux.md) and
+[docs/evidence/ux/onboarding-browser.md](../evidence/ux/onboarding-browser.md)). Decision 1's
+Continue control is superseded for the steps whose answers are already validated locally.
+
+- **Advancement is a commitment, not a click.** A deliberate option activation (click, Enter or Space
+  on a choice) commits that choice and advances once the step is valid. A changed, valid typed answer
+  commits on Enter or on leaving the field; a text area keeps newlines, supports Ctrl/Command+Enter
+  and ignores IME composition. Arrow-key traversal, initial defaults, draft hydration, Back and
+  focus alone never advance, and blur and Enter for the same answer coalesce into one write.
+- **A pending write finishes before the rail moves.** A refusal keeps the input, focuses its error
+  and offers retry; invalid or incomplete edits stay visible and never advance.
+- **List completion and the journey stay explicit.** The skills list ends on **Done adding skills**
+  or **Skip skills** under the existing optionality rules, the profile still commits at the end of
+  step 3, and the journey is still created by the one explicit action on the review step.
+- **One navigation representation.** The five steps render through one shared ordered rail with
+  `aria-current="step"`, visible completed and current states that do not depend on colour, 44 px
+  targets, short labels at 375 px and no horizontal scrolling. Only an explicit per-step edit action
+  returns to an answered step; an exiting panel leaves the tab order and accessibility tree.
+- **Motion is presentation only.** A step change fades and moves at most 8 px over about 160–220 ms,
+  forward or back, and moves focus once to the destination heading. A browser with same-document
+  View Transitions cross-fades the real outgoing DOM; without the API the incoming panel fades. Under
+  `prefers-reduced-motion: reduce` the change is immediate, and no action waits for an animation.
+
+Verification evidence: unit and component suites plus Chromium runs at 375 px and 1280 px on both
+panel paths, with a two-digit availability entry, Back with retained answers, one journey create per
+intent and no console errors. The browser run also proves the earlier View Transitions defect (lost
+answers and destination focus) is closed.

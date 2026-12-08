@@ -1,10 +1,13 @@
 /*
  * The shared analysis progress view: one indeterminate, honest state of a durable operation.
  *
- * No animation, no spinner, no bar and no elapsed clock: the current stage is named in words and
- * marked with a badge, so nothing moves and a reduced-motion preference needs no special case. Every
- * colour, border, radius and spacing value comes from the shell's tokens, and no rule declares a
- * fixed width, so a long stage name wraps inside the narrow column instead of widening the page.
+ * No spinner, no bar and no percentage: the current stage is named in words and marked with a badge,
+ * so no state depends on motion. The one motion the surface has — the rise into a committed result —
+ * is the component's own single browser-API animation, started once from a legible opacity and
+ * skipped entirely when the reader asks for reduced motion, so this stylesheet declares no animation
+ * and no transition at all and nothing here waits for one. Every colour, border, radius and spacing
+ * value comes from the shell's tokens, and no rule declares a fixed width, so a long stage name
+ * wraps inside the narrow column instead of widening the page.
  */
 .panel {
   margin-block: 0.75rem 0;
@@ -21,6 +24,14 @@
   margin-block: 0 0.5rem;
   font-weight: 600;
   line-height: 1.5;
+}
+
+/* The one estimate this surface shows: the countdown's own inline sentence, muted beside it. */
+.deadline {
+  margin-block: 0.125rem 0.5rem;
+  line-height: 1.5;
+  color: var(--roleward-text-muted);
+  min-width: 0;
 }
 
 .steps {

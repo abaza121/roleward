@@ -164,6 +164,32 @@ REST routes below are suggested transport mappings, not new authoritative operat
 
 All identifiers checked against actor scope, even session-only routes. Slow operations return an operation ID and status (`queued`, `running`, `succeeded`, `failed`, `cancelled`); preserve input and last committed state on error. Persist events or reconstruct safe final state for reconnection; no duplicate user turn on retry. SSE events suggested: `status`, `text_delta`, `citation_manifest`, `completed`, `error`. Render deltas as provisional, not final cited claims; commit the validated final response and exact source manifest atomically. When support is insufficient, disclose limited mode rather than invent references. Provide polling fallback. Handle disconnect and cancellation explicitly. Avoid blocking the event loop on PDF extraction or long synchronous calls. FastAPI BackgroundTasks alone is not durable; persisted operation state plus recovery is required where the PRD requires it.
 
+### Optional finish estimate on an analysis operation
+
+- The durable operation status document may publish an optional UTC `estimated_finish_at` for an
+  eligible active run. It is derived from that run's own admitted instant and a server-side,
+  versioned aggregate timing profile matched on operation kind, execution mode and model, prompt
+  pins and the Review execution strategy. It describes admitted time through expected availability
+  of a validated result and never alters stage, dispatch, reuse, retries, ordering or completion.
+- It fails closed: no estimate for terminal, prior or unknown executions, missing or invalid
+  calibration, unsupported configuration or an unverifiable fingerprint. A retry states its own
+  admitted instant, the value stays stable across polls and reattachment with an unchanged profile,
+  and the member is optional so older clients and recorded documents remain compatible.
+- Calibration is offline and pure (`backend/roleward/api/analysis_timing.py`): deterministic grouped
+  splits, 20 training and 10 held-out observations per group, the training median as the expected
+  duration, published only when the held-out median absolute error is within 35% of the estimate and
+  the late share is at most 65%. Unfinished and malformed observations are counted separately, never
+  seed an estimate, and selection bias is reported. Thresholds are experimental.
+- `ROLEWARD_ANALYSIS_TIMING_PATH` is an optional validated settings path read once at composition;
+  absent or empty disables estimates, and a malformed, stale or mismatched document composes no
+  profile rather than failing a request. No profile ships enabled for a live provider, and scripted
+  fixture timing is valid only for the synthetic demonstration.
+- The web client renders **Est. M:SS left** from the absolute instant, updates the number visually
+  once per second without announcing ticks, pauses and hides the number while reconnecting or stale,
+  shows **Taking longer than expected** after expiry while the server reports work active, and stops
+  when a committed result is being loaded or the operation is terminal. It never renders an
+  estimated percentage.
+
 ## 7. Web workspace design
 
 ```mermaid
@@ -187,6 +213,13 @@ journey at step 5 (ADR-015). Goal, gap, path and progress are first-class pages 
 a role goal with an advert also carries the requirements and readiness pages. The gap editor adds,
 removes and reviews target skills without inventing canonical knowledge. The path page shows ordered
 steps with kind, prerequisite, state and next step, and a change preview before anything applies.
+
+Each rail move is presentation only: the outgoing panel leaves the tab order and accessibility tree,
+the destination heading takes focus once, a same-document View Transition cross-fades the real
+outgoing DOM where the API exists, the incoming panel fades without it, and reduced motion changes
+steps immediately; no action waits for an animation and no exiting panel keeps a tab stop. The Goal
+and Analysis Review flows share the same rail for Advert, Analysis and Results, with the estimate
+rendered inside the shared progress surface described in §6.
 
 Desktop notebook: a chat-first three-column workspace — the shell navigation, the tutor chat as the main column with a collapsible lesson card, and a Sources/Your notes rail. Source upload, research/selection and the source inspector open as drawers; the composer is docked. Lesson inline reference markers and the lesson citation list are hidden; the validated sources stay one click away in the rail and inspector, and the tutor's claim citations remain. The visual styling pass is separate. On smaller screens the rail becomes a drawer and the chat stays primary. Sources show actual title, version, selected state, authority and limited-mode warning. Citation interactions open the exact passage and source locator, not just the homepage. Progress distinguishes completion from demonstrated skill; no invented readiness percentage. Preserve user's draft, scroll position and selected source state appropriately. Provide explicit retry/error UI, visible model/research state and clear hint vs solution controls.
 

@@ -1,0 +1,99 @@
+/*
+ * Presentation of one panel of a guided flow.
+ *
+ * The motion is presentation only: the panel is inserted and usable on the frame it renders, and the
+ * animation touches opacity and a 4 px offset, nothing that affects layout or focus. The duration and
+ * the offset are the component's own custom properties, so a later card bends one value instead of
+ * every rule.
+ *
+ * There are two motion paths and the wrapper names the one it took in `data-transition`:
+ *
+ * - `view` — the browser supports the View Transitions API, so the panel carries a view transition
+ *   name and the browser cross-fades the real outgoing snapshot into the real incoming panel.
+ * - `css` — the fallback, which fades the incoming panel in with the keyframes below. A browser
+ *   without the animation API reaches the same end state, immediately.
+ *
+ * Both paths live inside the `no-preference` query, so a reader who asks for reduced motion gets the
+ * panel immediately. The wrapper also reports that preference through `data-motion`, which keeps the
+ * two paths legible in the DOM and testable without a layout engine.
+ */
+.root {
+  --step-panel-duration: 180ms;
+  --step-panel-shift: 4px;
+
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+/* Going back travels the other way, so the same fade reads as a reversal rather than more forward. */
+.root[data-direction="back"] {
+  --step-panel-shift: -4px;
+}
+
+.panel {
+  min-width: 0;
+  /* A long identifier in a panel wraps rather than widening the page at 375 px. */
+  overflow-wrap: break-word;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* The fallback path: only the incoming panel moves, because the outgoing one already left. */
+  .root[data-transition="css"][data-motion="full"] .panel {
+    animation: step-panel-in var(--step-panel-duration) ease-out both;
+  }
+
+  /*
+   * The supported path. The name is a literal rather than a module class because it must match
+   * `::view-transition-old()` and `::view-transition-new()` below, and the browser, not the
+   * stylesheet, decides when the snapshots exist.
+   */
+  .root[data-transition="view"] .panel {
+    view-transition-name: step-panel;
+  }
+
+  /* The outgoing panel is the browser's snapshot of the panel that just left the document. */
+  ::view-transition-old(step-panel) {
+    animation: step-panel-out var(--step-panel-duration) ease-in both;
+  }
+
+  ::view-transition-new(step-panel) {
+    animation: step-panel-in var(--step-panel-duration) ease-out both;
+  }
+}
+
+@keyframes step-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--step-panel-shift));
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes step-panel-out {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+
+  to {
+    opacity: 0;
+    transform: translateY(calc(var(--step-panel-shift) * -1));
+  }
+}
+
+/*
+ * The optional announcement of the logical step change. The paragraph is always in the document so
+ * the live region exists before there is anything to say; while it is empty it has no text and no
+ * height, so it costs the layout nothing.
+ */
+.status {
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--roleward-text-muted);
+}

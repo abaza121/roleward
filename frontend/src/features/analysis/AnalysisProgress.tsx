@@ -1,26 +1,43 @@
 /*
- * The shared progress view of one durable analysis operation (checklist INF-B03).
+ * The shared progress view of one durable analysis operation (checklist INF-B03, UX-14).
  *
  * It renders what the server's own summary states and nothing it does not: the stage that is running
  * is named in the learner's words, the published steps are listed in their fixed order with one
  * marked current, and the operation's kind names the work when no published step occupies a stage.
- * There is no percentage, no fraction, no bar and no estimate, because the published states are
- * indeterminate; the only progress signal is the stage the server recorded.
+ * There is no percentage, no fraction and no bar, because the published states are indeterminate; the
+ * stage the server recorded and, when the server published one, its absolute finish instant are the
+ * only two progress signals.
+ *
+ * **One estimate per attempt.** A countdown is rendered only from a deadline the model already
+ * declared eligible for this operation (`deadlineOf`), and only while that deadline names the run
+ * this summary belongs to and that run is still active. So a caller that keeps an instant beside a
+ * newer summary, or beside a decided operation, hands over nothing to render; a local start, a
+ * summary that published no instant and a result being read all show no countdown. The number is the
+ * countdown component's own one-second redraw of that instant, so this surface still reads no clock
+ * of its own and never measures a poll.
  *
  * One polite live region carries the milestone sentence. The sentence is derived from the current
  * stage and its recorded phase, and the component keeps the last sentence it announced: a repeat poll
  * of the same stage produces the same sentence, so React updates no text and a screen reader hears
- * nothing again. A changed stage replaces the sentence once.
+ * nothing again. A changed stage replaces the sentence once, and the countdown's own live region
+ * announces an overdue or paused estimate once rather than once per second.
  *
- * Nothing here animates and nothing here moves focus. The current step is named in words and marked
- * with a badge, so `prefers-reduced-motion` needs no special case, and the only focusable element is
- * the explicit retry, offered from a retryable terminal summary and from nowhere else. No retry ever
- * begins by itself: `onRetry` is the learner's own activation.
+ * The one motion is the handoff into a committed result: when the server's summary becomes
+ * `complete`, the countdown stops and the panel rises 4 px into place once. That animation is
+ * presentation only — it starts from a legible opacity, it never hides or defers text, it moves no
+ * focus and nothing waits for it to finish — and a reader who asks for reduced motion, or whose
+ * browser has no animation API, reads the result on the same frame. The current step is named in
+ * words and marked with a badge, so no state depends on that motion, and the only focusable element
+ * is the explicit retry, offered from a retryable terminal summary and from nowhere else.
  */
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { JSX } from "react";
-import { STEP_STAGES, stepRows } from "./analysisProgress";
+import { useMediaQuery } from "../../components/useMediaQuery";
+import { AnalysisCountdown } from "./AnalysisCountdown";
+import type { AnalysisCountdownStatus } from "./AnalysisCountdown";
+import { STEP_STAGES, deadlineForSummary, stepRows } from "./analysisProgress";
 import type {
+  AnalysisDeadline,
   AnalysisKind,
   AnalysisOperationSummary,
   AnalysisStep,
@@ -29,6 +46,27 @@ import type {
   StepStage,
 } from "./analysisProgress";
 import styles from "./AnalysisProgress.module.css";
+
+/** The accessible name of the one estimate this surface renders, so it is findable as a unit. */
+const DEADLINE_LABEL = "Remaining time";
+
+/** The query a reader's reduced-motion preference answers, read before anything animates. */
+const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
+
+/** How long the one handoff motion lasts; no text, focus or action waits for it. */
+const HANDOFF_DURATION_MS = 220;
+
+/**
+ * The handoff's two frames: a 4 px rise and a fade from a legible start.
+ *
+ * The first frame is not transparent because the result is readable the frame it appears; the motion
+ * only tells the reader that the estimate handed over, and a reader who cannot see it still learns
+ * the outcome from the sentence and the steps.
+ */
+const HANDOFF_KEYFRAMES: readonly Keyframe[] = [
+  { opacity: 0.7, transform: "translateY(0.25rem)" },
+  { opacity: 1, transform: "none" },
+];
 
 /** What each stage is called in the learner's own words; no enum or code name is ever rendered. */
 const STAGE_LABELS: Readonly<Record<StepStage, string>> = {
@@ -91,7 +129,55 @@ export type AnalysisProgressProps = {
    * never sends the reader to another page.
    */
   readonly runningHint?: string;
+  /**
+   * The parsed deadline of this operation, from `deadlineOf`.
+   *
+   * Omitted by a caller whose surface has no estimate to show, which renders no countdown at all.
+   * The surface still proves the deadline describes what it renders: an instant naming another run,
+   * or one beside an operation that stopped being active, is ignored rather than displayed.
+   */
+  readonly deadline?: AnalysisDeadline;
+  /**
+   * Reads the current wall-clock time in milliseconds since the epoch, for the countdown.
+   *
+   * Defaults to `Date.now` inside the countdown. A test injects a controllable clock, so every value
+   * it asserts is exact and no assertion depends on the machine's clock.
+   */
+  readonly now?: () => number;
 };
+
+/**
+ * Reports whether one operation state is still being written by the server.
+ * @param state The state a summary published.
+ * @returns True for `queued` and `running`, the only two states that can count down.
+ */
+function isActiveState(state: OperationState): boolean {
+  return state === "queued" || state === "running";
+}
+
+/**
+ * Pairs a caller's deadline with the countdown this surface reports for it.
+ *
+ * The model decides eligibility and presentation; this only translates them into the two facts the
+ * countdown component asks for. A deadline for another run, or one beside an operation that is no
+ * longer active, produces no countdown, so a surface renders at most one estimate per attempt.
+ * @param deadline The parsed deadline, or undefined when the caller has none.
+ * @param summary The summary this surface renders.
+ * @returns The instant to count down to and the countdown's state, or null for no countdown.
+ */
+function countdownOf(
+  deadline: AnalysisDeadline | undefined,
+  summary: AnalysisOperationSummary,
+): { readonly finishesAt: string; readonly status: AnalysisCountdownStatus } | null {
+  const shown = deadline === undefined ? null : deadlineForSummary(deadline, summary);
+  if (shown === null) {
+    return null;
+  }
+  return {
+    finishesAt: shown.finishesAt,
+    status: shown.presentation === "counting" ? "active" : "reconnecting",
+  };
+}
 
 /**
  * Reports whether one published state ends the operation without a presentable result.
@@ -250,7 +336,7 @@ function sentenceFor(summary: AnalysisOperationSummary): string {
  * from the step the server published for it or, when the caller names the stages it expects, as an
  * explicit unknown — never as completion.
  * @param props The summary, the optional explicit retry, its in-flight flag, the stages the caller
- * expects and the sentence a reopening hint uses.
+ * expects, the sentence a reopening hint uses, the parsed deadline and the clock.
  * @returns The labelled progress region.
  */
 export function AnalysisProgress({
@@ -259,26 +345,72 @@ export function AnalysisProgress({
   retrying,
   stages,
   runningHint,
+  deadline,
+  now,
 }: AnalysisProgressProps): JSX.Element {
   const listed = listedSteps(summary, stages);
   const current = currentStageOf(summary);
   const sentence = sentenceFor(summary);
+  const countdown = countdownOf(deadline, summary);
+  const reducedMotion = useMediaQuery(REDUCED_MOTION_QUERY);
+  const panel = useRef<HTMLElement | null>(null);
+  const previousState = useRef<OperationState>(summary.state);
+  // The handoff is the transition into a committed result, which is when the estimate stops and the
+  // validated result takes the page over. It runs after that commit, so the result is already on
+  // screen and nothing waits for the motion; a surface that opens already decided has nothing to
+  // hand over and therefore does not animate on its first render. The previous state is read in an
+  // effect rather than during render because it is a record of the last commit, not a render input.
+  useEffect(() => {
+    const previous = previousState.current;
+    previousState.current = summary.state;
+    if (!isActiveState(previous) || summary.state !== "complete") {
+      return undefined;
+    }
+    const element = panel.current;
+    if (reducedMotion || element === null || typeof element.animate !== "function") {
+      // A browser without the animation API, and a reader who asked for reduced motion, reach the
+      // same end state on the same frame.
+      return undefined;
+    }
+    const motion = element.animate([...HANDOFF_KEYFRAMES], {
+      duration: HANDOFF_DURATION_MS,
+      easing: "ease-out",
+      iterations: 1,
+    });
+    return () => {
+      motion.cancel();
+    };
+  }, [summary.state, reducedMotion]);
   const [announced, setAnnounced] = useState(sentence);
   if (sentence !== announced) {
     // One announcement per milestone: the changed sentence replaces the old one during this render,
     // and a repeat poll derives the same sentence again, so no text changes and nothing is re-read.
     setAnnounced(sentence);
   }
-  const inProgress = summary.state === "queued" || summary.state === "running";
+  const inProgress = isActiveState(summary.state);
   const busy = inProgress || retrying === true;
   const retryOffered =
     onRetry !== undefined && summary.retryable && isTerminalState(summary.state);
 
   return (
-    <section aria-busy={busy} aria-label="Analysis progress" className={styles.panel}>
+    <section
+      aria-busy={busy}
+      aria-label="Analysis progress"
+      className={styles.panel}
+      ref={panel}
+    >
       <p className={styles.status} role="status">
         {announced}
       </p>
+      {countdown === null ? null : (
+        <div aria-label={DEADLINE_LABEL} className={styles.deadline} role="group">
+          <AnalysisCountdown
+            finishesAt={countdown.finishesAt}
+            now={now}
+            status={countdown.status}
+          />
+        </div>
+      )}
       {listed.length === 0 ? (
         <p className={styles.hint}>
           The server has published no stage for this operation yet, so this page names no stage.

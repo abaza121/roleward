@@ -110,10 +110,12 @@ const SURFACES: readonly Surface[] = [
       await page.getByRole("button", { name: "Continue" }).first().click();
       await page.getByRole("radio", { name: "A role I am preparing for" }).check();
       await page.getByRole("textbox", { name: "Short title" }).fill("Backend service engineer");
-      await page
-        .getByRole("textbox", { name: "What reaching it looks like" })
-        .fill("Ship one documented HTTP service.");
-      await page.getByRole("button", { name: "Continue" }).click();
+      const outcome = page.getByRole("textbox", { name: "What reaching it looks like" });
+      await outcome.fill("Ship one documented HTTP service.");
+      // The goal step no longer carries a Continue control: the committed answer advances the rail,
+      // and a text area's explicit finish signal is Ctrl+Enter, because its unmodified Enter is a
+      // newline the answer keeps (UX-07/UX-08 replaced the obsolete Continue step).
+      await outcome.press("Control+Enter");
       await expect(page.getByRole("heading", { level: 2, name: "Skills and experience" })).toBeVisible();
       await page.getByRole("combobox", { name: "Find a skill to add" }).fill("logging");
       await page.getByRole("option", { name: /Structured logging/u }).click();
@@ -576,54 +578,41 @@ test("test_the_rail_is_usable_by_keyboard_at_375_px_and_survives_a_reload", asyn
   await expect(panel).toBeHidden();
   await expect(opener).toBeFocused();
 
-  // Assert: the compact rail states the count and the current task above the panel's first control,
-  // instead of standing four future steps in front of the form the learner is answering.
+  // Assert: the rail is one list at this width. UX-07 mounted the same five steps on the shared
+  // rail at every viewport, so the steps ahead are named beside the current one instead of being
+  // folded into a disclosure, and exactly one step reports that it is the current one.
   const stepsNavigation = page.getByRole("navigation", { name: "Onboarding steps" });
-  const stepCount = stepsNavigation.getByText("Step 1 of 5", { exact: false });
-  await expect(stepCount).toBeVisible();
-  const accountContinue = page.getByRole("button", { name: "Continue" }).first();
-  const countBox = await stepCount.evaluate((node) => {
-    const rect = node.getBoundingClientRect();
-    return { top: rect.top, bottom: rect.bottom };
-  });
-  const controlBox = await accountContinue.evaluate((node) => {
-    const rect = node.getBoundingClientRect();
-    return { top: rect.top, bottom: rect.bottom };
-  });
-  expect(countBox.bottom).toBeLessThanOrEqual(controlBox.top);
-
-  // Assert: the four future steps are not visible until the learner asks for them.
-  for (const label of ["2. Goal", "3. Skills and experience", "4. Availability", "5. Review"]) {
-    await expect(stepsNavigation.getByText(label, { exact: true })).toBeHidden();
-  }
-
-  // Act: open the one disclosure, which holds the same five steps the wide rail lists.
-  const stepsSummary = stepsNavigation.locator("summary");
-  await stepsSummary.click();
-
-  // Assert: all five steps are listed, with exactly one marked as the current one.
   await expect(stepsNavigation.getByRole("listitem")).toHaveCount(5);
   const currentStep = stepsNavigation.locator("[aria-current='step']");
   await expect(currentStep).toHaveCount(1);
-  await expect(currentStep).toContainText("1. Account");
+  await expect(currentStep).toContainText("Account");
   await expect(currentStep).toContainText("Current step");
-
-  // Act: close it again, so the compact rail stays out of the way of the form below.
-  await stepsSummary.click();
-  await expect(stepsNavigation.getByRole("listitem")).toHaveCount(0);
-  await expect(stepsNavigation.getByText("2. Goal", { exact: true })).toBeHidden();
+  // The short form is the one two-word label, and it is the name the step shows at this width.
+  for (const label of ["Goal", "Skills", "Availability", "Review"]) {
+    await expect(stepsNavigation.getByText(label, { exact: true })).toBeVisible();
+  }
 
   // Act: reach the rail's own first action and advance with the keyboard alone.
   const continueButton = page.getByRole("button", { name: "Continue" }).first();
   await continueButton.focus();
   await page.keyboard.press("Enter");
 
-  // Assert: the rail moved to its goal step and announced it in words.
+  // Assert: the rail moved to its goal step, focused the destination heading once, announced the new
+  // step in words — which is how a screen-reader user learns where the rail went — and left exactly
+  // one panel in the document, so the step behind keeps no tab stop and no stale field. This leg
+  // takes the `view` path, because this Chromium offers the View Transitions API; it was that path
+  // that used to discard the answers and the focus (UX-08R repaired it, and
+  // `docs/evidence/ux/onboarding-browser.md` records the before and after).
   const goalStepHeading = page.getByRole("heading", { level: 2, name: "Goal" });
   await expect(goalStepHeading).toBeVisible();
   await expect(goalStepHeading).toBeFocused();
+  await expect(page.getByText("Step 2 of 5: Goal.")).toBeVisible();
+  await expect(stepsNavigation.locator("[aria-current='step']")).toContainText("Goal");
+  await expect(page.locator("[data-step-key]")).toHaveCount(1);
+  await expect(page.locator("[data-step-key='goal']")).toBeVisible();
 
-  // Act: choose the goal kind and type the two answers with the keyboard only.
+  // Act: choose the goal kind and type both answers with the keyboard only. The text area's
+  // unmodified Enter is a newline the answer keeps, so the rail must not move on it.
   const roleChoice = page.getByRole("radio", { name: "A role I am preparing for" });
   await roleChoice.focus();
   await page.keyboard.press("Space");
@@ -634,28 +623,179 @@ test("test_the_rail_is_usable_by_keyboard_at_375_px_and_survives_a_reload", asyn
   const outcome = page.getByRole("textbox", { name: "What reaching it looks like" });
   await outcome.focus();
   await page.keyboard.type("Ship one documented HTTP service.");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("Second line of the outcome.");
+  const typedOutcome = "Ship one documented HTTP service.\nSecond line of the outcome.";
+  await expect(outcome).toHaveValue(typedOutcome);
+  await expect(goalStepHeading).toBeVisible();
 
   // Act: reload the document, which is the one thing a device draft exists for.
   await page.reload();
   const restored = page.getByRole("heading", { level: 2, name: "Goal" });
   await expect(restored).toBeVisible();
 
-  // Assert: the step and both answers survived, so a reload does not lose the learner's place.
+  // Assert: the step and both answers survived, including the newline the text area keeps, and the
+  // restored step is announced rather than silently substituted.
+  await expect(page.getByText("Step 2 of 5: Goal.")).toBeVisible();
   await expect(page.getByRole("radio", { name: "A role I am preparing for" })).toBeChecked();
   await expect(page.getByRole("textbox", { name: "Short title" })).toHaveValue(
     "Backend service engineer",
   );
   await expect(page.getByRole("textbox", { name: "What reaching it looks like" })).toHaveValue(
-    "Ship one documented HTTP service.",
+    typedOutcome,
   );
 
-  // Assert: the rail still fits the phone after the reload, and axe finds nothing at this width.
+  // Act: the explicit finish signal is what a text area offers instead of the removed Continue, and
+  // Ctrl with Enter is that signal.
+  await page.getByRole("textbox", { name: "What reaching it looks like" }).press("Control+Enter");
+  await expect(
+    page.getByRole("heading", { level: 2, name: "Skills and experience" }),
+  ).toBeVisible();
+  await expect(page.getByText("Step 3 of 5: Skills and experience.")).toBeVisible();
+
+  // Assert: a step already behind the reader states that in words and offers the one control that
+  // returns to it, which is this rail's Back.
+  const accountStep = stepsNavigation.getByRole("listitem").first();
+  await expect(accountStep).toContainText("Completed");
+  await expect(accountStep.getByRole("button", { name: "Edit Account" })).toBeVisible();
+  const backToGoal = stepsNavigation.getByRole("button", { name: "Edit Goal" });
+  await expect(backToGoal).toBeVisible();
+
+  // Act and assert: Back returns to the answered step, with every answer still there, and the
+  // heading of that step is where focus lands — the same contract in the other direction.
+  await backToGoal.click();
+  await expect(page.getByRole("heading", { level: 2, name: "Goal" })).toBeFocused();
+  await expect(page.getByText("Step 2 of 5: Goal.")).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "What reaching it looks like" })).toHaveValue(
+    typedOutcome,
+  );
+
+  // Act and assert: Back reaches the first step too, and forward again replays the answers rather
+  // than asking for them a second time.
+  await page.getByRole("button", { name: "Edit Account" }).click();
+  await expect(
+    page.getByRole("heading", { level: 2, name: "Account", exact: true }),
+  ).toBeFocused();
+  await expect(page.getByText("Step 1 of 5: Account.")).toBeVisible();
+  await page.getByRole("button", { name: "Continue" }).first().click();
+  await expect(page.getByRole("heading", { level: 2, name: "Goal" })).toBeFocused();
+  await expect(page.getByRole("textbox", { name: "What reaching it looks like" })).toHaveValue(
+    typedOutcome,
+  );
+  await page.getByRole("textbox", { name: "What reaching it looks like" }).press("Control+Enter");
+  await expect(
+    page.getByRole("heading", { level: 2, name: "Skills and experience" }),
+  ).toBeVisible();
+
+  // Assert: the rail still fits the phone after the walk, and axe finds nothing at this width.
   const report = await measureLayout(page, null);
   expect(
     report.scrollWidth,
     `the rail scrolled horizontally at 375 px: ${String(report.scrollWidth)} > ${String(report.clientWidth)}`,
   ).toBeLessThanOrEqual(report.clientWidth);
   await expectNoAxeViolations(page, "the onboarding rail at 375 px", null);
+});
+
+test.describe("a touch phone at 375 px", () => {
+  // Playwright dispatches `tap` only from a context that declares a touch screen, so this leg proves
+  // the gesture a phone really sends rather than a pointer event renamed as one.
+  test.use({ hasTouch: true });
+
+  test("test_a_learner_taps_through_the_rail_with_two_digit_hours_and_steps_back", async ({
+    page,
+  }) => {
+    // Arrange: a reader who asks for less motion, so every step change below must land on its own
+    // commit without an animation standing in front of it.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.goto("/app/onboarding");
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Set up your preparation" }),
+    ).toBeVisible();
+    await expect(page.locator("[data-motion='none']")).toHaveCount(1);
+
+    // Act: the account step is left by tapping its own action, and the destination heading takes
+    // focus while the change is announced in words.
+    await page.getByRole("button", { name: "Continue" }).first().tap();
+    await expect(page.getByRole("heading", { level: 2, name: "Goal" })).toBeFocused();
+    await expect(page.getByText("Step 2 of 5: Goal.")).toBeVisible();
+
+    // Act: a tap on the option's own label chooses the goal kind, which is one answer of the step.
+    await page.getByText("A role I am preparing for", { exact: true }).tap();
+    await expect(page.getByRole("radio", { name: "A role I am preparing for" })).toBeChecked();
+
+    // Act: both answers are typed into the fields the tap puts the cursor in. A phone keyboard's
+    // Return key is an unmodified Enter, which this answer keeps as a newline.
+    await page.getByRole("textbox", { name: "Short title" }).tap();
+    await page.keyboard.type("Backend service engineer");
+    const outcome = page.getByRole("textbox", { name: "What reaching it looks like" });
+    await outcome.tap();
+    await page.keyboard.type("Ship one documented HTTP service.");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("Second line of the outcome.");
+    const typedOutcome = "Ship one documented HTTP service.\nSecond line of the outcome.";
+
+    // Assert: the newline stayed in the answer and the rail is still on the goal step.
+    await expect(outcome).toHaveValue(typedOutcome);
+    await expect(page.getByRole("heading", { level: 2, name: "Goal" })).toBeVisible();
+
+    // Act: a tap elsewhere in the step leaves the field, which is the commit signal a touch reader
+    // has instead of a Continue control that this step no longer carries.
+    await page.getByText(/^Say what you are preparing for\./u).tap();
+    await expect(
+      page.getByRole("heading", { level: 2, name: "Skills and experience" }),
+    ).toBeVisible();
+    await expect(page.getByText("Step 3 of 5: Skills and experience.")).toBeVisible();
+
+    // Act: the optional skills step is skipped, which writes no profile and still moves the rail.
+    await page.getByRole("button", { name: "Skip skills" }).tap();
+    await expect(page.getByRole("heading", { level: 2, name: "Availability" })).toBeVisible();
+
+    // Act: two-digit answers, which is the width the time budget is really written in.
+    await page.getByLabel("Study weeks").tap();
+    await page.keyboard.type("12");
+    await page.getByLabel("Study hours each week").tap();
+    await page.keyboard.type("12");
+
+    // Assert: the step's own arithmetic reads the two-digit answers back in words.
+    await expect(
+      page.getByText(
+        "That is 144 study hours in total: 720 minutes a week for 12 study weeks.",
+      ),
+    ).toBeVisible();
+
+    // Act: leaving the last field advances, and the review step names the answers it will send.
+    await page.getByText(/^Say how much time you can give this preparation\./u).tap();
+    await expect(page.getByRole("heading", { level: 2, name: "Review" })).toBeVisible();
+    await expect(page.getByText("Step 5 of 5: Review.")).toBeVisible();
+    await expect(
+      page.getByText(/12 hours a week for 12 study weeks, 144 study hours in total/u),
+    ).toBeVisible();
+
+    // Act and assert: Back reaches the answered availability step, with both numbers intact.
+    await page.getByRole("button", { name: "Edit Availability" }).tap();
+    await expect(page.getByRole("heading", { level: 2, name: "Availability" })).toBeFocused();
+    await expect(page.getByLabel("Study weeks")).toHaveValue("12");
+    await expect(page.getByLabel("Study hours each week")).toHaveValue("12");
+
+    // Act and assert: forward again replays the same answers, so nothing is asked for twice.
+    await page.getByLabel("Study hours each week").press("Enter");
+    await expect(page.getByRole("heading", { level: 2, name: "Review" })).toBeVisible();
+    await expect(page.getByText("Step 5 of 5: Review.")).toBeVisible();
+
+    // Assert: no journey was created by walking the rail; the review step is where it stops, and
+    // the one action that writes is still there for the learner to press.
+    const steps = page.getByRole("navigation", { name: "Onboarding steps" });
+    await expect(steps.getByRole("listitem")).toHaveCount(5);
+    await expect(page.getByRole("button", { name: "Create journey" })).toBeVisible();
+
+    // Assert: the review step fits the phone and axe finds nothing on it.
+    const report = await measureLayout(page, null);
+    expect(
+      report.scrollWidth,
+      `the review step scrolled horizontally at 375 px: ${String(report.scrollWidth)} > ${String(report.clientWidth)}`,
+    ).toBeLessThanOrEqual(report.clientWidth);
+    await expectNoAxeViolations(page, "the onboarding review step at 375 px", null);
+  });
 });
 
 test("test_the_goal_and_gap_page_holds_at_375_px", async ({ page }) => {

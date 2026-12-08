@@ -334,8 +334,9 @@ no existing ID is renumbered. The design is recorded in ADR-014–ADR-016.
 - **AC:** A goal target is a canonical skill from the reviewed catalogue. A target outside the catalogue yields an explicit `not_covered` state with a review request; the system never invents a skill, template or edge.
 
 **US-25 · P0 · Onboard in guided steps.** As a new learner, I want a step-by-step start that does not make me save a form.
-- **AC:** Onboarding is a five-step rail (account → goal → skills and experience → availability → review and create) with no explicit Save control; each step validates before Continue and never discards earlier input.
-- **AC:** The rail is keyboard operable, announces step changes politely, focuses a linked error summary when a step is invalid, works at 375 px without horizontal scroll, and respects reduced motion.
+- **AC:** Onboarding is a five-step rail (account → goal → skills and experience → availability → review and create) with no explicit Save control and no per-step Continue; a deliberate choice activation, or a changed and valid text or number answer committed on Enter or by leaving the field, advances once the step is valid, and exhaustion of traversal, defaults, draft hydration or focus never advances.
+- **AC:** A pending write finishes before the step changes; a refused or invalid answer keeps the input, focuses its explained error and offers retry. A text area preserves newlines, supports Ctrl/Command+Enter and ignores IME composition. The skills list ends on an explicit **Done adding skills** or **Skip skills**, and the journey is still created by one explicit review-step action.
+- **AC:** The rail is one ordered navigation representation, keyboard operable, with `aria-current="step"`, completed and current states that do not rely on colour, one focused destination heading per step change, polite step announcements, 44 px targets, short labels at 375 px without horizontal scroll, and reduced motion that changes steps immediately.
 - **AC:** The review step shows the goal, target-skill count, self-report assumptions and time budget before one explicit create; no plan is generated or activated without a separate approval.
 - **AC:** Going Back and changing an earlier step preserves later answers; the committed skill profile survives an abandoned rail and prefills the next visit.
 

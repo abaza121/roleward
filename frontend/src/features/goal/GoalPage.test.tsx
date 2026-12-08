@@ -59,10 +59,22 @@ import type { JobRequirements } from "./roleAnalysis";
  * that a recoverable failure leaves the saved advert and the reviewed template's targets usable. The
  * durable client's wait is injected, so no case schedules a timer or asserts on elapsed time.
  *
+ * Three further cases hold the advert's own commit gesture. One proves a shortcut and a blur for the
+ * same draft are one request that carries the draft's newlines; one proves a changed draft is not
+ * analysable until it is saved and that the saved version re-arms the analysis action; and one
+ * proves a refusal keeps the draft, moves focus to the sentence explaining it, and dispatches no
+ * analysis.
+ *
+ * Three further cases hold the advert flow's shared rail. One proves a saved advert is still the
+ * Advert step and starts no analysis of any kind, one proves a running operation holds the rail on
+ * Analysis with the server's own state, and one proves a partial attempt stays on Analysis with its
+ * own status and the next attempt on the same step. Two existing cases also read the rail: the
+ * committed operation and the legacy path both reach Results only after the requirements document was
+ * read, and the spent poll budget reads back as a reconnecting Analysis step.
+ *
  * No percentage, score, mastery claim or completion total may appear anywhere on the page, and one
  * case asserts that absence rather than trusting it.
  */
-
 /** Encoded journey segment, built the way the API modules build it. */
 const JOURNEY_SEGMENT = encodeURIComponent(JOURNEY_ID);
 
@@ -147,6 +159,13 @@ const REQUIREMENT_TWO = "requirement:0190f420-4000-7000-8000-abcdefabcdef";
 
 /** The saved job snapshot the role goal names. */
 const SNAPSHOT_REF = "source:0190f420-5000-7000-8000-abcdefabcdef";
+
+/** The snapshot a second, changed advert commits as its own saved version. */
+const RESAVED_SNAPSHOT_REF = "source:0190f420-6000-7000-8000-abcdefabcdef";
+
+/** A changed advert these cases type after one advert is saved, newlines included. */
+const CHANGED_ADVERT_TEXT =
+  "Backend engineer, payments.\n\nYou will operate one documented HTTP service in production.";
 
 /** A goal title the tests type, which is also what a stale refusal must keep on screen. */
 const TYPED_TITLE = "Backend service engineer, autumn";
@@ -315,6 +334,12 @@ const COMMITTED_SECOND_TEXT = "Review other engineers' service designs.";
 /** Excerpt a verified span of the first requirement quotes. */
 const COMMITTED_EXCERPT = "operate one documented HTTP service";
 
+/** The instant every estimate case starts the frozen clock the countdown reads at. */
+const ESTIMATE_START = Date.parse("2026-12-07T10:00:00.000Z");
+
+/** Accessible name of the one estimate the progress view renders, so it is findable as a unit. */
+const ESTIMATE_LABEL = "Remaining time";
+
 /** How one scripted durable summary is built. */
 type JobOperationScript = {
   /** Operation state the status route reports; `running` by default. */
@@ -333,6 +358,13 @@ type JobOperationScript = {
   readonly errorCode?: AnalysisOperationSummary["error_code"];
   /** Committed result run the existing requirements route addresses. */
   readonly resultRunId?: string | null;
+  /**
+   * Absolute instant the server estimated this run's result, or undefined for a legacy document.
+   *
+   * Omitted by default, because the member is optional and an uncalibrated deployment omits it
+   * rather than publishing an empty value.
+   */
+  readonly estimatedFinishAt?: string;
 };
 
 /**
@@ -361,6 +393,11 @@ function jobOperation(script: JobOperationScript = {}): AnalysisOperationSummary
     retryable: script.retryable ?? false,
     error_code: script.errorCode ?? null,
     result_run_id: script.resultRunId ?? null,
+    // A legacy document publishes no estimate at all, so the optional member is added only when the
+    // script states one rather than being written as null on every fixture.
+    ...(script.estimatedFinishAt === undefined
+      ? {}
+      : { estimated_finish_at: script.estimatedFinishAt }),
   };
 }
 
@@ -554,16 +591,17 @@ function absentOperationRoute(): Response {
 /**
  * Answers one saved advert or experience text with the snapshot the intake route commits.
  * @param request Recorded save, whose body decides the title and kind.
+ * @param sourceId Identifier the committed snapshot answers with; the shared saved advert's by default.
  * @returns The success envelope carrying the committed snapshot.
  */
-function savedInput(request: StubbedRequest): Response {
+function savedInput(request: StubbedRequest, sourceId: string = SNAPSHOT_REF): Response {
   const body = request.body as Record<string, unknown>;
   const kind = typeof body.kind === "string" ? body.kind : "job_text";
   return jsonResponse(
     201,
     successBody({
       schema_version: 1,
-      source_id: SNAPSHOT_REF,
+      source_id: sourceId,
       version: 1,
       kind,
       title: kind === "job_text" ? "Pasted job advert" : "Pasted experience",
@@ -630,6 +668,43 @@ function immediateSleep(): Promise<void> {
 }
 
 /**
+ * Reads every polite announcement on screen whose text carries one fragment.
+ *
+ * The page has more than one live region now — the page's own sentence, the panel swap's step
+ * sentence, and the statuses the analysis regions report — so an announcement is looked up by the
+ * words it carries instead of by being the only `status` on screen.
+ * @param fragment Text the announcement must contain.
+ * @returns The matching live regions, in document order.
+ */
+function announcements(fragment: string): readonly HTMLElement[] {
+  return screen
+    .getAllByRole("status")
+    .filter((node) => node.textContent?.includes(fragment) ?? false);
+}
+
+/** Where one step of the advert flow stands, read from the rail's own list.
+ *
+ * The rail says the state in words as well as in its styling, so this reads the words: the current
+ * step is the one carrying `aria-current="step"`, a completed one is the one saying so, and every
+ * other step is still ahead of the reader.
+ * @param label Visible label of the step.
+ * @returns `current`, `completed` or `upcoming`.
+ */
+function railStepState(label: string): string {
+  const rail = screen.getByRole("navigation", { name: "Advert analysis steps" });
+  const item = within(rail)
+    .getAllByRole("listitem")
+    .find((node) => node.textContent?.includes(label) ?? false);
+  if (item === undefined) {
+    throw new Error(`the rail holds no ${label} step`);
+  }
+  if (item.getAttribute("aria-current") === "step") {
+    return "current";
+  }
+  return item.textContent?.includes("Completed") === true ? "completed" : "upcoming";
+}
+
+/**
  * Answers the goal read as a journey that states no goal yet, so the page opens its editor.
  * @returns The documented not-found envelope.
  */
@@ -651,6 +726,37 @@ async function flush(): Promise<void> {
       setTimeout(resolve, 0);
     });
   });
+}
+
+/**
+ * Writes the absolute instant a scripted estimate falls on.
+ * @param milliseconds Offset from {@link ESTIMATE_START} the estimated result is expected at.
+ * @returns The UTC instant the status route publishes.
+ */
+function instantAfter(milliseconds: number): string {
+  return new Date(ESTIMATE_START + milliseconds).toISOString();
+}
+
+/**
+ * Freezes the clock the countdown reads, so every remaining time this suite asserts is exact.
+ *
+ * The countdown reads `Date.now` and compares it with the instant the server published, so only that
+ * one function is frozen: the page's timers, waits and transports keep running, and a frozen reading
+ * makes a one-second redraw produce the same number rather than a value that depends on how long the
+ * test took.
+ * @param at Milliseconds since the epoch every clock reading reports.
+ */
+function frozenClock(at: number): void {
+  vi.spyOn(Date, "now").mockReturnValue(at);
+}
+
+/**
+ * Reads the one estimate inside a progress region, or null when the region renders none.
+ * @param region The labelled progress region on screen.
+ * @returns The estimate group, or null.
+ */
+function estimateOf(region: HTMLElement): HTMLElement | null {
+  return within(region).queryByRole("group", { name: ESTIMATE_LABEL });
 }
 
 /**
@@ -1170,7 +1276,7 @@ describe("the goal and gap page", () => {
     );
     expect(stalePanel.textContent).toContain("every answer you typed is still on screen");
     // The same sentence is announced politely, so a screen reader hears the refusal once.
-    expect(screen.getByRole("status").textContent).toContain("You read version 3");
+    expect(announcements("You read version 3")).toHaveLength(1);
     expect(control("Short title")).toHaveProperty("value", TYPED_TITLE);
     expect(control("What reaching it looks like")).toHaveProperty("value", TYPED_OUTCOME);
 
@@ -1240,9 +1346,9 @@ describe("the goal and gap page", () => {
     expect(control("What reaching it looks like")).toHaveProperty("value", TYPED_OUTCOME);
     // Assert: the page announces the refusal politely in the retained sentence and leaves the
     // editor on screen, where the answers it kept can be sent again.
-    expect(screen.getByRole("status").textContent).toContain(
-      "Your goal was not saved. Every answer you typed is still on screen.",
-    );
+    expect(
+      announcements("Your goal was not saved. Every answer you typed is still on screen."),
+    ).toHaveLength(1);
     expect(screen.getByRole("region", { name: "Change your goal" })).toBeDefined();
     expect(screen.queryByRole("button", { name: /State these edits against/u })).toBeNull();
   });
@@ -1610,6 +1716,13 @@ describe("the goal and gap page", () => {
 
     // Assert: the same analysed block the existing path renders, with the same counts and wording.
     expect(await screen.findByText("What the advert requires")).toBeDefined();
+    // Assert: the rail reaches Results only now, with both steps behind the reader.
+    expect(railStepState("Results")).toBe("current");
+    expect(railStepState("Analysis")).toBe("completed");
+    expect(railStepState("Advert")).toBe("completed");
+    expect(
+      screen.getByText(/^Step 3 of 3: Results\. The committed analysis was read/u),
+    ).toBeDefined();
     expect(screen.getByText(/The analysis committed 2 statements\./u)).toBeDefined();
     expect(screen.getByText(COMMITTED_REQUIREMENT_TEXT)).toBeDefined();
     expect(screen.getByText(COMMITTED_SECOND_TEXT)).toBeDefined();
@@ -1820,6 +1933,11 @@ describe("the goal and gap page", () => {
 
     // Assert: the existing analysed block appears, carrying the same committed requirements.
     expect(await screen.findByText("What the advert requires")).toBeDefined();
+    // Assert: a build without the additive route reaches the same Results step, so the legacy path
+    // is rendered through the same rail rather than beside it.
+    expect(railStepState("Results")).toBe("current");
+    expect(railStepState("Analysis")).toBe("completed");
+    expect(railStepState("Advert")).toBe("completed");
     expect(screen.getByText(/The analysis committed 2 statements\./u)).toBeDefined();
     expect(screen.getByText(COMMITTED_REQUIREMENT_TEXT)).toBeDefined();
     expect(screen.queryByRole("region", { name: "Analysis progress" })).toBeNull();
@@ -1871,6 +1989,13 @@ describe("the goal and gap page", () => {
 
     // Assert: the timeout offers one explicit reread, keeps the last known stage and starts nothing.
     const reread = await screen.findByRole("button", { name: "Read the status again" });
+    // Assert: an operation whose progress cannot be read is still the Analysis step, and it is
+    // stated as reconnecting rather than as a result.
+    expect(railStepState("Analysis")).toBe("current");
+    expect(railStepState("Results")).toBe("upcoming");
+    expect(
+      screen.getByText(/^Step 2 of 3: Analysis\. The analysis has not finished/u),
+    ).toBeDefined();
     const progress = screen.getByRole("region", { name: "Analysis progress" });
     expect(within(progress).getByRole("status").textContent).toBe(
       "The advert is waiting for the model.",
@@ -1982,5 +2107,490 @@ describe("the goal and gap page", () => {
     );
     expect(page.requests.filter((request) => request.url === OPERATIONS_PATH)).toHaveLength(1);
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("test_commits_a_multiline_advert_once_when_the_shortcut_and_the_blur_race", async () => {
+    // Arrange: a save route that holds its answer, so both commit gestures for one draft arrive while
+    // that save is still in flight, which is the race the coalescing rule exists for.
+    const held: { release: (response: Response) => void } = {
+      release: () => {
+        throw new Error("the save route was not asked yet");
+      },
+    };
+    const pending = new Promise<Response>((resolve) => {
+      held.release = resolve;
+    });
+    const page = mount({
+      goal: noGoal,
+      extra: (record) => [
+        {
+          path: INPUTS_PATH,
+          method: "POST",
+          respond: (request) => {
+            record(request);
+            return pending;
+          },
+        },
+      ],
+    });
+    await pageHeading();
+    await roleEditor();
+    const draft = "Backend engineer, payments.\n\nYou will operate one documented HTTP service.";
+    typeInto("Job advert text", draft);
+
+    // Act: the shortcut commits the draft, and leaving the field arrives before that save settles.
+    fireEvent.keyDown(control("Job advert text"), { key: "Enter", ctrlKey: true });
+    fireEvent.focusOut(control("Job advert text"));
+
+    // Assert: both gestures are one request, carrying the draft exactly as typed, newlines and all.
+    await waitFor(() => {
+      expect(page.requests.filter((request) => request.url === INPUTS_PATH)).toHaveLength(1);
+    });
+    const saved = page.requests.find((request) => request.url === INPUTS_PATH) as StubbedRequest;
+    expect(bodyOf(saved).text).toBe(draft);
+    expect(bodyOf(saved).kind).toBe("job_text");
+    expect(saved.headers.get("X-CSRF-Token")).toBe(SESSION_VIEW.csrf_token);
+    expect(saved.headers.get("Idempotency-Key")).toBeTruthy();
+    // The draft stays where the learner left it while the write is pending, and the field is locked.
+    expect(control("Job advert text")).toHaveProperty("value", draft);
+    expect(control("Job advert text")).toHaveProperty("disabled", true);
+    // Nothing is inferred from a save: neither analysis route was dispatched for it.
+    expect(page.requests.some((request) => request.url === OPERATIONS_PATH)).toBe(false);
+    expect(page.requests.some((request) => request.url === ANALYSES_PATH)).toBe(false);
+
+    // Act: the held save commits its snapshot.
+    await act(async () => {
+      held.release(savedInput(saved));
+    });
+
+    // Assert: the saved version is on screen and only it arms the analysis action; nothing started.
+    expect(await screen.findByText(/The advert is saved/)).toBeDefined();
+    expect(await screen.findByRole("button", { name: "Analyse this advert" })).toBeDefined();
+    expect(page.requests.filter((request) => request.url === INPUTS_PATH)).toHaveLength(1);
+    expect(page.requests.some((request) => request.url === OPERATIONS_PATH)).toBe(false);
+    expect(page.requests.some((request) => request.url === ANALYSES_PATH)).toBe(false);
+  });
+
+  it("test_re_arms_the_analysis_action_when_a_changed_advert_is_saved", async () => {
+    // Arrange: the second save commits a new saved version, as a changed advert does. The scripted
+    // status stays running on a read that is held open, so the armed action can be read mid-analysis.
+    let saves = 0;
+    const running = jsonResponse(
+      200,
+      successBody(jobOperation({ revision: 2, sourceId: RESAVED_SNAPSHOT_REF })),
+    );
+    const held = new Promise<Response>(() => {
+      // Never answered: the page is unmounted at the end of the case, and no timer waits on it.
+    });
+    const page = mount({
+      goal: noGoal,
+      extra: (record) => [
+        {
+          path: INPUTS_PATH,
+          method: "POST",
+          respond: (request) => {
+            record(request);
+            saves += 1;
+            return saves === 1
+              ? savedInput(request)
+              : savedInput(request, RESAVED_SNAPSHOT_REF);
+          },
+        },
+        ...operationStubs(record, { statuses: [running, held] }),
+      ],
+    });
+    await pageHeading();
+    await roleEditor();
+    await saveAdvert(page);
+    const firstAction = await screen.findByRole("button", { name: "Analyse this advert" });
+    expect(firstAction).toHaveProperty("disabled", false);
+
+    // Act: change the advert text without committing it.
+    typeInto("Job advert text", CHANGED_ADVERT_TEXT);
+
+    // Assert: the pinned advert is no longer the text in the field, so no action is offered for it.
+    expect(screen.queryByRole("button", { name: "Analyse this advert" })).toBeNull();
+    expect(screen.getByText(/has changed since it was saved/u)).toBeDefined();
+    expect(page.requests.some((request) => request.url === OPERATIONS_PATH)).toBe(false);
+
+    // Act: commit the changed text with the Command+Enter gesture.
+    fireEvent.keyDown(control("Job advert text"), { key: "Enter", metaKey: true });
+
+    // Assert: the changed text was saved as its own version and that version re-arms the action.
+    await waitFor(() => {
+      expect(page.requests.filter((request) => request.url === INPUTS_PATH)).toHaveLength(2);
+    });
+    const secondSave = page.requests.filter(
+      (request) => request.url === INPUTS_PATH && request.method === "POST",
+    )[1] as StubbedRequest;
+    expect(bodyOf(secondSave).text).toBe(CHANGED_ADVERT_TEXT);
+    const rearmed = await screen.findByRole("button", { name: "Analyse this advert" });
+    expect(rearmed).toHaveProperty("disabled", false);
+    expect(screen.queryByText(/has changed since it was saved/u)).toBeNull();
+
+    // Act: activate the re-armed action.
+    fireEvent.click(rearmed);
+
+    // Assert: the analysis names the version just saved, not the advert it replaced.
+    await waitFor(() => {
+      expect(
+        page.requests.filter(
+          (request) => request.url === OPERATIONS_PATH && request.method === "POST",
+        ),
+      ).toHaveLength(1);
+    });
+    const start = page.requests.find(
+      (request) => request.url === OPERATIONS_PATH && request.method === "POST",
+    ) as StubbedRequest;
+    expect(bodyOf(start)).toEqual({
+      schema_version: 1,
+      kind: "job",
+      source_id: RESAVED_SNAPSHOT_REF,
+    });
+    expect(page.requests.some((request) => request.url === ANALYSES_PATH)).toBe(false);
+  });
+
+  it("test_keeps_the_advert_draft_and_focuses_the_refusal_when_the_save_fails", async () => {
+    // Arrange: an intake route that refuses the save, which is what no saved version leaves behind.
+    const page = mount({
+      goal: noGoal,
+      extra: (record) => [
+        {
+          path: INPUTS_PATH,
+          method: "POST",
+          respond: (request) => {
+            record(request);
+            return jsonResponse(
+              503,
+              failureBody("SOURCE_UNAVAILABLE", "The source could not be read."),
+            );
+          },
+        },
+      ],
+    });
+    await pageHeading();
+    await roleEditor();
+    typeInto("Job advert text", CHANGED_ADVERT_TEXT);
+
+    // Act: leaving the field commits the draft, which the server refuses.
+    fireEvent.focusOut(control("Job advert text"));
+
+    // Assert: the refusal is announced where the learner is, and focus moves to that sentence.
+    const refusal = await screen.findByText(/trying again sends it once/u);
+    expect(document.activeElement).toBe(refusal);
+    expect(control("Job advert text")).toHaveProperty("value", CHANGED_ADVERT_TEXT);
+    expect(control("Job advert text")).toHaveProperty("disabled", false);
+    // Assert: no saved version exists, so no analysis action is offered and nothing was dispatched.
+    expect(screen.queryByRole("button", { name: "Analyse this advert" })).toBeNull();
+    expect(page.requests.some((request) => request.url === OPERATIONS_PATH)).toBe(false);
+    expect(page.requests.some((request) => request.url === ANALYSES_PATH)).toBe(false);
+
+    // Act: retry the retained draft with the shortcut.
+    fireEvent.keyDown(control("Job advert text"), { key: "Enter", ctrlKey: true });
+
+    // Assert: a retry is one new request under the same replay key, so a committed attempt replays.
+    await waitFor(() => {
+      expect(page.requests.filter((request) => request.url === INPUTS_PATH)).toHaveLength(2);
+    });
+    const saves = page.requests.filter(
+      (request) => request.url === INPUTS_PATH && request.method === "POST",
+    );
+    expect(saves[1]?.headers.get("Idempotency-Key")).toBe(saves[0]?.headers.get("Idempotency-Key"));
+  });
+
+  it("test_states_the_advert_flow_and_starts_nothing_from_a_saved_advert", async () => {
+    // Arrange: a journey with no goal, so the page opens its editor on an empty role goal.
+    const page = mount({ goal: noGoal });
+    await pageHeading();
+    await roleEditor();
+
+    // Assert: the flow opens on Advert, with the two steps it has not reached still ahead of it.
+    expect(railStepState("Advert")).toBe("current");
+    expect(railStepState("Analysis")).toBe("upcoming");
+    expect(railStepState("Results")).toBe("upcoming");
+    expect(screen.getByText(/^Step 1 of 3: Advert\. Save the advert/u)).toBeDefined();
+
+    // Act: save the advert, which pins the version an analysis would read.
+    await saveAdvert(page);
+    await waitForRequest(page, LATEST_OPERATION_PATH);
+    await flush();
+
+    // Assert: a saved advert is still the Advert step, and the analyse action is the only way on.
+    expect(railStepState("Advert")).toBe("current");
+    expect(railStepState("Analysis")).toBe("upcoming");
+    expect(
+      screen.getByText(/^Step 1 of 3: Advert\. The advert this goal reads is saved/u),
+    ).toBeDefined();
+    expect(screen.getByRole("button", { name: "Analyse this advert" })).toBeDefined();
+    // Assert: saving sent one request and started no analysis of any kind.
+    expect(page.requests.filter((request) => request.method === "POST")).toHaveLength(1);
+    expect(page.requests.some((request) => request.url === OPERATIONS_PATH)).toBe(false);
+    expect(page.requests.some((request) => request.url === ANALYSES_PATH)).toBe(false);
+  });
+
+  it("test_holds_the_rail_on_analysis_while_the_operation_runs", async () => {
+    // Arrange: one running summary, then a status read that is held open, so the running state can
+    // be read without racing the poll.
+    const running = jsonResponse(200, successBody(jobOperation({ revision: 2 })));
+    const held = new Promise<Response>(() => {
+      // Never answered: the page is unmounted at the end of the case.
+    });
+    const page = mount({
+      goal: noGoal,
+      extra: (record) => operationStubs(record, { statuses: [running, held] }),
+    });
+    await pageHeading();
+    await roleEditor();
+    await saveAdvert(page);
+
+    // Act: analyse the saved advert, which is the learner's own explicit action.
+    fireEvent.click(screen.getByRole("button", { name: "Analyse this advert" }));
+
+    // Assert: the rail moves to Analysis and states what the server is doing.
+    await waitFor(() => {
+      expect(railStepState("Analysis")).toBe("current");
+    });
+    expect(railStepState("Advert")).toBe("completed");
+    expect(railStepState("Results")).toBe("upcoming");
+    expect(screen.getByText(/^Step 2 of 3: Analysis\. The server is working/u)).toBeDefined();
+    // Assert: no panel claims a result while the operation runs.
+    expect(screen.queryByText("What the advert requires")).toBeNull();
+    expect(screen.queryByText(/^Step 3 of 3/u)).toBeNull();
+  });
+
+  it("test_keeps_a_partial_operation_on_analysis_with_its_own_status", async () => {
+    // Arrange: an operation the server ends as partial and does not offer to retry, which is the
+    // outcome a page must never present as a result.
+    const partial = jsonResponse(
+      200,
+      successBody(
+        jobOperation({
+          state: "partial",
+          step: "partial",
+          retryable: false,
+          errorCode: "PROVIDER_UNAVAILABLE",
+        }),
+      ),
+    );
+    const page = mount({
+      goal: noGoal,
+      extra: (record) => operationStubs(record, { statuses: [partial] }),
+    });
+    await pageHeading();
+    await roleEditor();
+    await saveAdvert(page);
+
+    // Act
+    fireEvent.click(screen.getByRole("button", { name: "Analyse this advert" }));
+
+    // Assert: the flow stays on Analysis and states the outcome the server reported.
+    await waitFor(() => {
+      expect(railStepState("Analysis")).toBe("current");
+    });
+    expect(railStepState("Advert")).toBe("completed");
+    expect(railStepState("Results")).toBe("upcoming");
+    expect(
+      screen.getByText(
+        /^Step 2 of 3: Analysis\. The attempt ended without a result; the server reported PROVIDER_UNAVAILABLE\./u,
+      ),
+    ).toBeDefined();
+    expect(screen.getByRole("alert").textContent).toContain(
+      "The advert analysis did not finish; the server reported PROVIDER_UNAVAILABLE.",
+    );
+    // Assert: no result is claimed, and the step the reader is on offers the next attempt.
+    expect(screen.queryByText("What the advert requires")).toBeNull();
+    expect(screen.getByRole("button", { name: "Analyse this advert" })).toBeDefined();
+    // Assert: nothing retried or restarted the analysis by itself.
+    expect(
+      page.requests.filter((request) => request.url === OPERATION_RETRY_PATH),
+    ).toHaveLength(0);
+    expect(page.requests.filter((request) => request.url === OPERATIONS_PATH)).toHaveLength(1);
+  });
+
+  describe("the estimate the server published", () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it("test_shows_the_published_estimate_of_the_running_operation", async () => {
+      // Arrange: a calibrated deployment, which publishes the instant its result is expected at, and
+      // a status route that holds the operation at its first stage after the first read.
+      frozenClock(ESTIMATE_START);
+      const running = jsonResponse(
+        200,
+        successBody(jobOperation({ revision: 2, estimatedFinishAt: instantAfter(90_000) })),
+      );
+      const held = new Promise<Response>(() => {
+        // Never answered: the operation stays at that stage and the case unmounts the page.
+      });
+      const page = mount({
+        goal: noGoal,
+        extra: (record) => operationStubs(record, { statuses: [running, held] }),
+      });
+      await pageHeading();
+      await roleEditor();
+      await saveAdvert(page);
+
+      // Act
+      fireEvent.click(screen.getByRole("button", { name: "Analyse this advert" }));
+
+      // Assert: exactly one estimate, derived from the published instant and the frozen clock.
+      const progress = await screen.findByRole("region", { name: "Analysis progress" });
+      const estimate = await within(progress).findByRole("group", { name: ESTIMATE_LABEL });
+      expect(estimate.textContent).toBe("Est. 1:30 left");
+      expect(within(progress).getAllByRole("group", { name: ESTIMATE_LABEL })).toHaveLength(1);
+
+      // Assert: the number is not a proportion, and the server's own stage is still announced in
+      // words beside it.
+      expect(progress.textContent ?? "").not.toMatch(/\d+\s*%/u);
+      expect(progress.textContent ?? "").not.toMatch(/percent|eta/iu);
+      expect(progress.querySelector("progress")).toBeNull();
+      expect(
+        within(progress).getAllByRole("status").map((node) => node.textContent),
+      ).toContain("The advert is waiting for the model.");
+
+      // Assert: the countdown's own live region stays empty, so the redraw announces no second.
+      const notices = within(progress)
+        .getAllByRole("status")
+        .map((node) => node.textContent ?? "")
+        .filter((text) => text.includes("Est."));
+      expect(notices).toHaveLength(0);
+
+      // Assert: a further settle of the same poll and clock changes no text at all.
+      await flush();
+      expect(within(progress).getByRole("group", { name: ESTIMATE_LABEL }).textContent).toBe(
+        "Est. 1:30 left",
+      );
+    });
+
+    it("test_keeps_the_stage_display_when_a_legacy_document_published_no_estimate", async () => {
+      // Arrange: a document from a deployment that published no member at all, which is what a
+      // legacy operation answers with.
+      frozenClock(ESTIMATE_START);
+      const legacy = jsonResponse(200, successBody(jobOperation({ revision: 2 })));
+      const held = new Promise<Response>(() => {
+        // Never answered, so the running stage under test stays on screen.
+      });
+      const page = mount({
+        goal: noGoal,
+        extra: (record) => operationStubs(record, { statuses: [legacy, held] }),
+      });
+      await pageHeading();
+      await roleEditor();
+      await saveAdvert(page);
+
+      // Act
+      fireEvent.click(screen.getByRole("button", { name: "Analyse this advert" }));
+
+      // Assert: the stage display this page already had is unchanged, with no invented estimate.
+      const progress = await screen.findByRole("region", { name: "Analysis progress" });
+      await waitFor(() => {
+        expect(within(progress).getByRole("status").textContent).toBe(
+          "The advert is waiting for the model.",
+        );
+      });
+      expect(estimateOf(progress)).toBeNull();
+      expect(progress.textContent ?? "").not.toContain("Est.");
+      expect(within(progress).getAllByRole("status")).toHaveLength(1);
+    });
+
+    it("test_shows_no_estimate_for_an_operation_pinned_to_another_advert", async () => {
+      // Arrange: the journey's latest job operation belongs to another saved advert, and it published
+      // an instant of its own.
+      frozenClock(ESTIMATE_START);
+      const page = mount({
+        extra: (record) => [
+          {
+            path: LATEST_OPERATION_PATH,
+            respond: (request) => {
+              record(request);
+              return jsonResponse(
+                200,
+                successBody(
+                  jobOperation({
+                    revision: 2,
+                    sourceId: OTHER_SNAPSHOT_REF,
+                    estimatedFinishAt: instantAfter(90_000),
+                  }),
+                ),
+              );
+            },
+          },
+        ],
+      });
+      await pageHeading();
+      await goalRegion();
+      await waitForRequest(page, LATEST_OPERATION_PATH);
+      await flush();
+
+      // Assert: another advert's operation supplies neither progress nor an estimate, and the page
+      // never follows it.
+      expect(screen.queryByRole("region", { name: "Analysis progress" })).toBeNull();
+      expect(screen.queryByRole("group", { name: ESTIMATE_LABEL })).toBeNull();
+      expect(document.body.textContent ?? "").not.toContain("Est.");
+      expect(
+        page.requests.filter((request) => request.url === OPERATION_STATUS_PATH),
+      ).toHaveLength(0);
+    });
+
+    it("test_stops_the_estimate_when_the_attempt_decides", async () => {
+      // Arrange: a running operation counting down, which the next status read decides with one
+      // retryable outcome.
+      frozenClock(ESTIMATE_START);
+      const running = jsonResponse(
+        200,
+        successBody(jobOperation({ revision: 2, estimatedFinishAt: instantAfter(60_000) })),
+      );
+      const failed = jsonResponse(
+        200,
+        successBody(
+          jobOperation({
+            state: "failed",
+            revision: 3,
+            step: "failed",
+            retryable: true,
+            errorCode: "PROVIDER_UNAVAILABLE",
+            estimatedFinishAt: instantAfter(60_000),
+          }),
+        ),
+      );
+      let release: (response: Response) => void = () => {
+        throw new Error("the second status read was not held yet");
+      };
+      const held = new Promise<Response>((resolve) => {
+        release = resolve;
+      });
+      const page = mount({
+        goal: noGoal,
+        extra: (record) => operationStubs(record, { statuses: [running, held] }),
+      });
+      await pageHeading();
+      await roleEditor();
+      await saveAdvert(page);
+
+      // Act
+      fireEvent.click(screen.getByRole("button", { name: "Analyse this advert" }));
+      expect(
+        (await screen.findByRole("group", { name: ESTIMATE_LABEL })).textContent,
+      ).toBe("Est. 1:00 left");
+
+      // Act: the server decides the attempt, still publishing the instant it published before.
+      await act(async () => {
+        release(failed);
+      });
+
+      // Assert: the decision ends the countdown, though the summary keeps publishing the instant.
+      await waitFor(() => {
+        expect(screen.queryByRole("group", { name: ESTIMATE_LABEL })).toBeNull();
+      });
+      const decided = screen.getByRole("region", { name: "Analysis progress" });
+      expect(decided.textContent ?? "").not.toContain("Est.");
+      expect(within(decided).getByRole("status").textContent).toBe("The advert failed.");
+      // Assert: the explicit retry is still the only action, and nothing retried by itself.
+      expect(within(decided).getByRole("button", { name: "Try again" })).toBeDefined();
+      expect(
+        page.requests.filter((request) => request.url === OPERATION_RETRY_PATH),
+      ).toHaveLength(0);
+    });
   });
 });

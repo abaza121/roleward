@@ -95,6 +95,19 @@ const WEEKLY_HOURS = "10";
 /** Total study cap in hours, matching the frozen scenario's `4800` minutes. */
 const TOTAL_CAP_HOURS = "80";
 
+/**
+ * Sentences the review's progress region announces while the durable operation is still working.
+ *
+ * The region names the operation itself before the server publishes a stage and the stage it is at
+ * afterwards, so an announcement of either kind is accepted. The first alternative still covers the
+ * serial chain's own sentence, which a build without the operation route falls back to. What is
+ * deliberately absent is the finished sentence: this assertion proves progress is announced before
+ * the run ends, not only once it has. A pattern naming one of these sentences alone would be a race,
+ * because the region can jump from the operation's sentence straight to a stage's between two polls.
+ */
+const IN_PROGRESS_ANNOUNCEMENT =
+  /Starting the .* analysis|^The review is (queued|running)\.$|^(The advert|Your experience|The gap analysis) (is|are) (queued|running|loading its pinned inputs|waiting for the model|checking the answer|recording the result)\.$/u;
+
 /** One route the accessibility gate audits, with the heading its page states. */
 type AuditedRoute = {
   /** Address the page is served at. */
@@ -1006,16 +1019,21 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
   await expect(page.getByRole("heading", { name: "Pasted job advert" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Pasted experience" })).toBeVisible();
 
-  // Step 2b: run the three analyses from the review page and read their polling states.
+  // Step 2b: run the three analyses from the review page and read their polling states. Both saved
+  // inputs are activated here, advert first, because the review reveals its start control only after
+  // the learner has chosen the snapshots the analysis reads. The newest saved entry is already
+  // rendered selected, so the option is clicked to commit the choice rather than checked.
   await page.goto("/app/journey/review");
   await expect(page.getByRole("heading", { level: 1, name: "Review the analysis" })).toBeVisible();
+  await page.getByRole("radio", { name: /^Pasted job advert/u }).click();
+  await page.getByRole("radio", { name: /^Pasted experience/u }).click();
   const progress = page.getByRole("region", { name: "Analysis progress" });
   await page.getByRole("button", { name: "Start the analyses" }).click();
   await expect(progress).toBeVisible();
   await expect(
     progress.getByRole("status"),
     "the page announces a running or polling stage",
-  ).toContainText(/Starting the .* analysis|Reading the saved status of the .* analysis/);
+  ).toContainText(IN_PROGRESS_ANNOUNCEMENT);
   await expect(
     progress.getByRole("status"),
     "the analyses finish in the page's own words",

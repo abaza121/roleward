@@ -4,7 +4,10 @@ import { ApiError, createJourney } from "../../api/client";
 import type { JourneyDetail } from "../../api/client";
 import { listSkills } from "../../api/skillProfile";
 import type { SkillCatalogEntry } from "../../api/skillProfile";
-import { useMediaQuery } from "../../components/useMediaQuery";
+import { StepPanelTransition } from "../../components/StepPanelTransition";
+import type { StepPanelDirection } from "../../components/StepPanelTransition";
+import { StepRail } from "../../components/StepRail";
+import type { StepRailStep } from "../../components/StepRail";
 import { useSession } from "../auth/sessionContext";
 import { AccountStep } from "./AccountStep";
 import { AvailabilityStep } from "./AvailabilityStep";
@@ -17,6 +20,8 @@ import {
   readOnboardingDraft,
   writeOnboardingDraft,
 } from "./onboardingDraft";
+import { createAnswerCommitLedger } from "./onboardingAnswerCommit";
+import type { AnswerCommitIntent, AnswerCommitLedger } from "./onboardingAnswerCommit";
 import type { DraftAvailability, DraftGoal, DraftSkill, OnboardingDraft } from "./onboardingDraft";
 import {
   createPayloadOf,
@@ -32,13 +37,19 @@ import { validateAvailabilityStep, validateGoalStep } from "./onboardingValidati
 import styles from "./OnboardingRail.module.css";
 
 /**
- * The viewport query the rail treats as narrow.
+ * The label each step shows at 375 px, where the rail's own rows are narrow.
  *
- * It restates the stylesheet's `min-width: 48rem` row rule from the other side, so the viewport that
- * renders the one-column layout is the one that gets the compact rail. Only the shape of the
- * navigation changes; the steps, the draft and the step panel do not depend on it.
+ * Only `Skills and experience` is long enough to need one: it is the one label two words wide, and
+ * the short form keeps the row readable instead of wrapping it. The other four labels are a single
+ * short word each, so the shared rail falls back to the published label for them and the vocabulary
+ * the rest of the rail uses stays the one the learner reads.
  */
-const NARROW_RAIL_QUERY = "(max-width: 47.99rem)";
+const COMPACT_STEP_LABELS: Readonly<Partial<Record<OnboardingStepId, string>>> = {
+  skills: "Skills",
+};
+
+/** Accessible name of the rail's navigation landmark; one name for the one representation. */
+const RAIL_LABEL = "Onboarding steps";
 
 /** Props of the onboarding rail. */
 export type OnboardingRailProps = {
@@ -76,18 +87,61 @@ function describeStep(step: OnboardingStepId): string {
 }
 
 /**
+ * Reads what keeps one step from being left, from the answers of that step alone.
+ *
+ * It takes the draft rather than reading the rail's state so a commit can ask the question about the
+ * answers the signal carries, a moment before those answers are on the screen. The account step
+ * answers it with nothing because its own action opens the session first, and the review step
+ * because its one action creates the journey.
+ * @param answers Draft whose current step is asked about.
+ * @returns One message per unanswered or invalid answer of that step.
+ */
+function stepBlockers(answers: OnboardingDraft): readonly string[] {
+  switch (answers.step) {
+    case "goal":
+      return validateGoalStep(answers.goal).map((entry) => entry.message);
+    case "skills":
+      return answers.skills.length > 0 && answers.skills.every((skill) => skill.level !== null)
+        ? []
+        : ["Choose at least one skill and say how you have used each of them."];
+    case "availability":
+      return validateAvailabilityStep(answers.availability).map((entry) => entry.message);
+    case "account":
+    case "review":
+      return [];
+  }
+}
+
+/**
  * The five-step onboarding rail (ADR-015; PRD US-25).
  *
- * **Steps, not a form.** One `h1`, an ordered step list where the current step carries
- * `aria-current="step"` and every current and completed step is also marked in words, and only Back
- * and Continue. There is no Save control anywhere: the durable parts are the skill profile committed
- * when the skills step is left, and the journey created by one action on the review step.
+ * **Steps, not a form.** One `h1`, one navigation representation — the shared `StepRail`, an ordered
+ * list where the current step carries `aria-current="step"` and every current and completed step is
+ * also marked in words, and where a completed step offers the control that returns to it, which is
+ * this rail's Back. There is no Save control anywhere: the durable parts are the skill profile
+ * committed from the skills step, and the journey created by one action on the review step.
  *
- * **One landmark, two shapes.** Above 48rem the list sits beside the panel, unchanged. Below it the
- * count and the current task are stated above the form and the same list waits behind one labelled
- * disclosure, because a five-row column above the form makes a learner on a phone scroll past four
- * future steps to answer the one they are on. Exactly one shape is in the document at a time, so a
- * duplicate list is never announced or focused.
+ * **Advancement follows the committed answer, not a click.** Activating an option, pressing Enter in
+ * a field and leaving a field for the rest of the page all commit what is on the screen, and the rail
+ * moves on as soon as the committed step validates. Arrow-key traversal, an initial default, a
+ * hydrated draft, Back and focus alone never move it, and an incomplete answer stays exactly where
+ * the learner left it. `commitAnswers` holds that whole rule, including the ledger that makes the
+ * Enter and the blur after it one write, so no step component can advance itself.
+ *
+ * **A list keeps taking skills until the learner says it is done.** The skills step is the one step
+ * whose answer is a collection, so it ends on an explicit decision rather than on a commit of its
+ * last field: `Done adding skills` commits the profile and continues, and `Skip skills` continues
+ * without writing one, and is offered only while the list is empty so no answered selection is
+ * dropped by leaving. The profile write itself stays where it was — the commit handshake the skills
+ * step already publishes — so there is one way to write it and the step keeps its own progress and
+ * failure messages.
+ *
+ * **One representation, one panel.** The rail is the same list at every width: one column on a
+ * phone and a wrapping row above 48rem, with the short label for the one step whose name is two
+ * words wide. Exactly one step panel is in the document, inside the shared `StepPanelTransition`,
+ * so an exiting panel can never hold a tab stop or focus and rapid step changes replace each other
+ * cleanly. The move focuses the destination heading once and states the new step in the
+ * transition's polite status region; reduced motion changes the step immediately.
  *
  * **A step validates before it advances.** A refusal shows the step's one `role="alert"` summary,
  * whose entries link to the offending controls, moves focus to it, marks each control `aria-invalid`
@@ -119,9 +173,6 @@ export function OnboardingRail({ onComplete }: OnboardingRailProps): JSX.Element
   const [restored] = useState<OnboardingDraft | null>(() => readOnboardingDraft());
   const [draft, setDraft] = useState<OnboardingDraft>(() => restored ?? emptyDraft());
   const [showErrors, setShowErrors] = useState(false);
-  // The narrow step list is a native disclosure. This only decides whether that list is in the
-  // document at all: while the disclosure is closed its entries are neither announced nor focusable.
-  const [stepsOpen, setStepsOpen] = useState(false);
   const [catalog, setCatalog] = useState<readonly SkillCatalogEntry[] | null>(null);
   const [catalogFailure, setCatalogFailure] = useState<string | null>(null);
   const [catalogAttempt, setCatalogAttempt] = useState(0);
@@ -130,9 +181,11 @@ export function OnboardingRail({ onComplete }: OnboardingRailProps): JSX.Element
   const [announcement, setAnnouncement] = useState(() =>
     restored === null ? "" : describeStep(restored.step),
   );
-  // The step the rail was on before the current one, so a step revisited from the review summary
-  // (or the account step, which has no earlier step in the order) can still offer Back.
-  const [backTo, setBackTo] = useState<OnboardingStepId | null>(null);
+  // Which way the panel travels. Every explicit move states it, so Back fades the other way.
+  const [direction, setDirection] = useState<StepPanelDirection>("forward");
+  // Whether the profile commit the skills step publishes is in flight, so its two ending actions
+  // cannot be pressed twice. The step reports both endings, so the flag always comes back down.
+  const [skillsBusy, setSkillsBusy] = useState(false);
   const [focusTarget, setFocusTarget] = useState<{ kind: "heading" | "summary"; count: number }>({
     kind: "heading",
     count: 0,
@@ -140,14 +193,19 @@ export function OnboardingRail({ onComplete }: OnboardingRailProps): JSX.Element
 
   const summaryRef = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
+  // The element every step panel is rendered inside, so a blur that leaves a field can tell whether
+  // focus stayed on this step or moved out of it.
+  const panelRef = useRef<HTMLDivElement>(null);
   const skillsCommitRef = useRef<(() => void) | null>(null);
   const pendingCreate = useRef(false);
   const pendingKey = useRef<PendingCreate | null>(null);
   const knownOwner = useRef<string | null>(null);
+  // One ledger per mounted rail: it is what makes the Enter that leaves a field and the blur that
+  // follows it one intent, and what keeps a remount from resubmitting answers it merely restored.
+  const [commitLedger] = useState<AnswerCommitLedger>(createAnswerCommitLedger);
 
   const step = draft.step;
   const stepIndex = stepIndexOf(step);
-  const narrow = useMediaQuery(NARROW_RAIL_QUERY);
 
   // One write per change, so a reload deterministically restores what is on the screen, and no entry
   // at all while nobody is signed in: the draft belongs to one account, so it is cleared rather than
@@ -219,7 +277,8 @@ export function OnboardingRail({ onComplete }: OnboardingRailProps): JSX.Element
   }, [ownerId]);
 
   // Focus moves after the render that inserted its target, so the element exists when it is focused.
-  // Without this, a refused step would leave focus on Continue with no explanation on screen.
+  // Without this, a refused step would leave focus on the pressed action with no explanation on
+  // screen, and a step change would leave focus on whatever the previous panel was holding.
   useEffect(() => {
     if (focusTarget.count === 0) {
       return;
@@ -243,29 +302,54 @@ export function OnboardingRail({ onComplete }: OnboardingRailProps): JSX.Element
   );
 
   /**
-   * Applies one change to the draft.
+   * Applies one change to the draft without claiming or forgetting a commit.
    *
-   * Editing clears the visible step messages, because those messages describe answers that are no
-   * longer on the screen; the answers themselves are never cleared.
+   * Editing and committing both end here, which is why it clears the visible step messages: those
+   * describe answers that are no longer on the screen. The answers themselves are never cleared.
    * @param update Members to replace on the draft.
    */
-  const changeDraft = useCallback((update: Partial<OnboardingDraft>): void => {
+  const applyDraft = useCallback((update: Partial<OnboardingDraft>): void => {
     setDraft((previous) => ({ ...previous, ...update }));
     setShowErrors(false);
     setCreateState({ kind: "idle" });
   }, []);
 
   /**
+   * Applies one edit to the draft.
+   *
+   * An edit is new information, so it forgets which answers were already committed: the same text
+   * typed again after a change is a new intent, not a repeat of the one already recorded.
+   * @param update Members to replace on the draft.
+   */
+  const changeDraft = useCallback(
+    (update: Partial<OnboardingDraft>): void => {
+      commitLedger.forget();
+      applyDraft(update);
+    },
+    [applyDraft, commitLedger],
+  );
+
+  /**
    * Moves the rail to one step with the draft's answers untouched, announcing the new step once.
+   *
+   * It is the only way the panel changes, so every move states its direction, focuses the
+   * destination heading once and states the new step in the transition's status region.
    * @param target Step to show.
    */
-  const goToStep = useCallback((target: OnboardingStepId): void => {
-    setShowErrors(false);
-    setBackTo(step);
-    setDraft((previous) => ({ ...previous, step: target }));
-    setAnnouncement(describeStep(target));
-    setFocusTarget((previous) => ({ kind: "heading", count: previous.count + 1 }));
-  }, [step]);
+  const goToStep = useCallback(
+    (target: OnboardingStepId): void => {
+      // A step the learner returns to can be committed again: the answers are the same, but the
+      // decision to move on is new.
+      commitLedger.forget();
+      setShowErrors(false);
+      setSkillsBusy(false);
+      setDirection(stepIndexOf(target) < stepIndexOf(step) ? "back" : "forward");
+      setDraft((previous) => ({ ...previous, step: target }));
+      setAnnouncement(describeStep(target));
+      setFocusTarget((previous) => ({ kind: "heading", count: previous.count + 1 }));
+    },
+    [commitLedger, step],
+  );
 
   /**
    * Reports whether the current step's answers are complete.
@@ -274,19 +358,7 @@ export function OnboardingRail({ onComplete }: OnboardingRailProps): JSX.Element
    * answers the earlier steps already accepted.
    * @returns True when the rail may leave this step.
    */
-  const currentStepValid = useCallback((): boolean => {
-    switch (step) {
-      case "goal":
-        return validateGoalStep(draft.goal).length === 0;
-      case "skills":
-        return draft.skills.length > 0 && draft.skills.every((skill) => skill.level !== null);
-      case "availability":
-        return validateAvailabilityStep(draft.availability).length === 0;
-      case "account":
-      case "review":
-        return true;
-    }
-  }, [draft.availability, draft.goal, draft.skills, step]);
+  const currentStepValid = useCallback((): boolean => stepBlockers(draft).length === 0, [draft]);
 
   /**
    * Refuses the current step: shows its messages and moves focus to its summary.
@@ -297,48 +369,94 @@ export function OnboardingRail({ onComplete }: OnboardingRailProps): JSX.Element
   }, []);
 
   /**
-   * Continues from the current step.
+   * Commits one step's answers and moves the rail on when the answers allow it.
    *
-   * The skills step commits the profile as part of Continue, so a refusal leaves the rail where it
-   * is; the review step's own action creates the journey, so Continue does nothing there; every other
-   * step validates and then advances.
+   * This is the only path a step takes to the next one, and it decides five things in order:
+   *
+   * 1. **One intent, one write.** The ledger refuses a second signal about answers it has already
+   *    committed, so the Enter that leaves a field and the blur that follows it are one write and at
+   *    most one move.
+   * 2. **An arrow states a value and nothing more.** The committed value stays on the screen, the
+   *    rail does not move, and the intent is not spent: the activation or Enter that confirms the
+   *    arrowed value still advances.
+   * 3. **An incomplete answer never advances.** The step stays as it is with every edit still on the
+   *    screen; only an explicit `finish` shows the messages, because a learner still typing has not
+   *    asked to be corrected.
+   * 4. **Focus inside the step is not a decision to leave it.** A blur whose focus landed on another
+   *    control of the same step — another field, or a control of the rail itself — commits nothing,
+   *    because the answers it would commit are already on the screen and saved; the leave that
+   *    really leaves the step is still a fresh intent.
+   * 5. **The move itself** happens only into a step that exists.
+   * @param update Answers the signal carries, merged over the draft on the screen.
+   * @param intent What the signal asks the rail to do.
    */
-  const continueFromStep = useCallback((): void => {
-    if (step === "review") {
-      return;
-    }
-    if (step === "skills") {
-      if (!currentStepValid()) {
-        refuseStep();
+  const commitAnswers = useCallback(
+    (update: Partial<OnboardingDraft>, intent: AnswerCommitIntent): void => {
+      const answers: OnboardingDraft = { ...draft, ...update };
+      const panel = panelRef.current;
+      if (intent === "leave" && panel !== null && panel.contains(document.activeElement)) {
         return;
       }
-      skillsCommitRef.current?.();
+      if (intent !== "traverse" && !commitLedger.claim(answers)) {
+        return;
+      }
+      applyDraft(update);
+      if (intent === "traverse") {
+        return;
+      }
+      if (stepBlockers(answers).length > 0) {
+        if (intent === "finish") {
+          refuseStep();
+        }
+        return;
+      }
+      const next = ONBOARDING_STEPS[stepIndexOf(answers.step) + 1];
+      if (next !== undefined) {
+        goToStep(next.id);
+      }
+    },
+    [applyDraft, commitLedger, draft, goToStep, refuseStep],
+  );
+
+  /**
+   * Ends the skills step by committing the profile this step published.
+   *
+   * The commit is the step's own operation, so the rail only decides whether the list may be
+   * committed and keeps the two ending actions from being pressed twice while it is in flight. A
+   * refusal stays on the step with the step's own message and every edit still on screen.
+   */
+  const commitSkills = useCallback((): void => {
+    const commit = skillsCommitRef.current;
+    if (commit === null || skillsBusy) {
       return;
     }
     if (!currentStepValid()) {
       refuseStep();
       return;
     }
-    const next = ONBOARDING_STEPS[stepIndex + 1];
+    setSkillsBusy(true);
+    commit();
+  }, [currentStepValid, refuseStep, skillsBusy]);
+
+  /**
+   * Ends the skills step with no profile write, for a learner who adds no skill at all.
+   *
+   * It is offered only while the list is empty, so skipping can never drop an answered selection:
+   * a chosen skill is committed by `Done adding skills` or removed first. The step is marked as
+   * passed while its answers stay exactly as they are in the draft.
+   */
+  const skipSkills = useCallback((): void => {
+    const next = ONBOARDING_STEPS[stepIndexOf("skills") + 1];
     if (next !== undefined) {
       goToStep(next.id);
     }
-  }, [currentStepValid, goToStep, refuseStep, step, stepIndex]);
-
-  /**
-   * Returns to the previous step, keeping every answer.
-   */
-  const goBack = useCallback((): void => {
-    const previous = ONBOARDING_STEPS[stepIndex - 1]?.id ?? backTo;
-    if (previous !== null) {
-      goToStep(previous);
-    }
-  }, [backTo, goToStep, stepIndex]);
+  }, [goToStep]);
 
   /**
    * Advances after the skills step committed the profile.
    */
   const skillsCommitted = useCallback((): void => {
+    setSkillsBusy(false);
     const next = ONBOARDING_STEPS[stepIndexOf("skills") + 1];
     if (next !== undefined) {
       goToStep(next.id);
@@ -348,9 +466,11 @@ export function OnboardingRail({ onComplete }: OnboardingRailProps): JSX.Element
   /**
    * Keeps the rail on the skills step after the profile commit was refused.
    *
-   * The step keeps its own message and its own edits; this only makes sure its messages are visible.
+   * The step keeps its own message and its own edits; this only makes sure its messages are visible
+   * and that the ending actions are usable again for the retry.
    */
   const skillsRefused = useCallback((): void => {
+    setSkillsBusy(false);
     setShowErrors(true);
   }, []);
 
@@ -402,67 +522,34 @@ export function OnboardingRail({ onComplete }: OnboardingRailProps): JSX.Element
       });
   }, [currentStepValid, draft.availability, draft.goal, onComplete, refuseStep, session]);
 
-  /**
-   * Renders the step list: one ordered list, the current step marked with `aria-current` and in words,
-   * and completed steps marked in words as well.
-   * @returns The ordered list both rail shapes show.
-   */
-  const stepItems = (): JSX.Element => (
-    <ol className={styles.stepList}>
-      {ONBOARDING_STEPS.map((entry, index) => {
-        const current = entry.id === step;
-        const done = index < stepIndex;
-        const modifier = current ? styles.stepCurrent : done ? styles.stepDone : "";
-        return (
-          <li
-            aria-current={current ? "step" : undefined}
-            className={[styles.stepItem, modifier].filter((name) => name !== "").join(" ")}
-            key={entry.id}
-          >
-            <span className={styles.stepLabel}>
-              {String(index + 1)}. {entry.label}
-            </span>
-            <span className={styles.stepState}>
-              {current ? "Current step" : done ? "Completed" : "Not reached yet"}
-            </span>
-          </li>
-        );
-      })}
-    </ol>
+  // The steps behind the current one are the ones this rail has already asked the learner to answer,
+  // so a completed step is exactly the one whose edit action can return to it.
+  const completedStepIds = useMemo(
+    () => ONBOARDING_STEPS.slice(0, stepIndex).map((entry) => entry.id),
+    [stepIndex],
   );
 
-  /**
-   * Renders the navigation in the shape the viewport calls for, under one landmark name.
-   *
-   * Above the breakpoint the list is exactly what it always was. Below it the step count and the
-   * current task stand above the panel's `h2`, and the four remaining steps wait behind a collapsed
-   * disclosure, so no future step's controls stand above the current form. Only one shape is
-   * rendered: the wide list is not hidden with CSS, because a duplicate list would be announced
-   * twice and could take focus.
-   * @returns The labelled navigation region.
-   */
-  const stepList = (): JSX.Element => {
-    if (!narrow) {
-      return <nav aria-label="Onboarding steps">{stepItems()}</nav>;
-    }
-    return (
-      <nav aria-label="Onboarding steps" className={styles.compactRail}>
-        <p className={styles.compactStatus}>
-          {`Step ${String(stepIndex + 1)} of ${String(ONBOARDING_STEPS.length)} · `}
-          {stepLabelOf(step)}
-        </p>
-        <details
-          className={styles.disclosure}
-          onToggle={(event) => {
-            setStepsOpen(event.currentTarget.open);
-          }}
-        >
-          <summary className={styles.disclosureSummary}>Show all five steps</summary>
-          {stepsOpen ? stepItems() : null}
-        </details>
-      </nav>
-    );
-  };
+  // The one navigation representation: the shared rail, in flow order, with the short label where a
+  // label is two words wide and the return-to-step action on every step already behind the reader.
+  const railSteps: readonly StepRailStep[] = useMemo(
+    () =>
+      ONBOARDING_STEPS.map((entry, index) => {
+        const compactLabel = COMPACT_STEP_LABELS[entry.id];
+        return {
+          id: entry.id,
+          label: entry.label,
+          ...(compactLabel === undefined ? {} : { compactLabel }),
+          ...(index < stepIndex
+            ? {
+                onEdit: () => {
+                  goToStep(entry.id);
+                },
+              }
+            : {}),
+        };
+      }),
+    [goToStep, stepIndex],
+  );
 
   /**
    * Renders the panel of the draft's current step.
@@ -489,6 +576,9 @@ export function OnboardingRail({ onComplete }: OnboardingRailProps): JSX.Element
             goal={draft.goal}
             onChange={(goal: DraftGoal) => {
               changeDraft({ goal });
+            }}
+            onCommit={(goal: DraftGoal, intent: AnswerCommitIntent) => {
+              commitAnswers({ goal }, intent);
             }}
             prefix={prefix}
             showErrors={showErrors}
@@ -522,6 +612,9 @@ export function OnboardingRail({ onComplete }: OnboardingRailProps): JSX.Element
             onChange={(availability: DraftAvailability) => {
               changeDraft({ availability });
             }}
+            onCommit={(availability: DraftAvailability, intent: AnswerCommitIntent) => {
+              commitAnswers({ availability }, intent);
+            }}
             prefix={prefix}
             showErrors={showErrors}
             summaryRef={summaryRef}
@@ -547,47 +640,46 @@ export function OnboardingRail({ onComplete }: OnboardingRailProps): JSX.Element
   };
 
   /**
-   * Renders the navigation row: Back and Continue only.
+   * Renders the two actions that end the skills step, and nothing on any other step.
    *
-   * The account step carries its own actions, because Continue there has to open a session first, and
-   * the review step carries the one Create journey action instead.
-   * @returns The navigation buttons, or `null` for a step that owns its own actions.
+   * The list is optional, but a chosen skill is not: every skill needs the learner's own level
+   * before the profile can be written, so `Done adding skills` refuses an unfinished list through the
+   * step's existing summary and `Skip skills` is offered only while there is nothing to commit. Both
+   * end one step, so neither is a second way to write the profile — the write stays the step's own
+   * commit operation, which is also what reports the pending save and its failure.
+   * @returns The skills actions and the sentence explaining them, or `null` on another step.
    */
-  const navigation = (): JSX.Element | null => {
-    if (step === "account") {
-      // The account step owns its own Continue because it opens a session, so Back is the only
-      // control the rail adds — and only when the rail arrived here from a step of its own.
-      return backTo === null ? null : (
-        <div className={styles.actions}>
-          <button className={styles.secondaryButton} onClick={goBack} type="button">
-            Back
-          </button>
-        </div>
-      );
+  const stepActions = (): JSX.Element | null => {
+    if (step !== "skills") {
+      return null;
     }
-    if (step === "review") {
-      return (
-        <div className={styles.actions}>
-          <button className={styles.secondaryButton} onClick={goBack} type="button">
-            Back
-          </button>
-        </div>
-      );
-    }
+    const canSkip = draft.skills.length === 0 && !skillsBusy;
     return (
-      <div className={styles.actions}>
-        <button className={styles.secondaryButton} onClick={goBack} type="button">
-          Back
-        </button>
-        <button
-          className={styles.button}
-          disabled={createState.kind === "creating"}
-          onClick={continueFromStep}
-          type="button"
-        >
-          Continue
-        </button>
-      </div>
+      <>
+        <p className={styles.hint}>
+          Nothing here is required to go on: skip this step and the journey you create at the end is
+          made without a saved skill profile. A skill you do add needs your own level before it can
+          be saved.
+        </p>
+        <div aria-busy={skillsBusy} className={styles.actions}>
+          <button
+            className={styles.button}
+            disabled={skillsBusy}
+            onClick={commitSkills}
+            type="button"
+          >
+            Done adding skills
+          </button>
+          <button
+            className={styles.secondaryButton}
+            disabled={!canSkip}
+            onClick={skipSkills}
+            type="button"
+          >
+            Skip skills
+          </button>
+        </div>
+      </>
     );
   };
 
@@ -599,25 +691,34 @@ export function OnboardingRail({ onComplete }: OnboardingRailProps): JSX.Element
         and a review. Nothing becomes a journey until you create it at the end, and nothing is
         generated or scheduled by this page.
       </p>
-      <p aria-live="polite" className={styles.stepState} role="status">
-        {announcement}
-      </p>
       <div className={styles.layout}>
-        {stepList()}
-        <div className={styles.panel}>
-          <h2 className={styles.stepHeading} id={headingIds[step]} ref={headingRef} tabIndex={-1}>
-            {stepLabelOf(step)}
-          </h2>
-          {step === "review" ? (
-            <p className={styles.instruction}>
-              Creating the journey is the last step here: <strong>Start learning</strong> on the
-              journey page is the next action, and it is the one that generates a starter plan and
-              approves it.
-            </p>
-          ) : null}
-          {stepPanel()}
-          {navigation()}
-        </div>
+        <StepRail
+          activeStepId={step}
+          completedStepIds={completedStepIds}
+          label={RAIL_LABEL}
+          steps={railSteps}
+        />
+        {/*
+          One panel of one step. The shared wrapper keys the panel by the step, so the outgoing panel
+          leaves the document on the frame the step changes — it can hold no focus and no tab stop —
+          and the incoming panel is readable and clickable immediately, animated or not.
+        */}
+        <StepPanelTransition activeKey={step} direction={direction} statusMessage={announcement}>
+          <div className={styles.panel} ref={panelRef}>
+            <h2 className={styles.stepHeading} id={headingIds[step]} ref={headingRef} tabIndex={-1}>
+              {stepLabelOf(step)}
+            </h2>
+            {step === "review" ? (
+              <p className={styles.instruction}>
+                Creating the journey is the last step here: <strong>Start learning</strong> on the
+                journey page is the next action, and it is the one that generates a starter plan and
+                approves it.
+              </p>
+            ) : null}
+            {stepPanel()}
+            {stepActions()}
+          </div>
+        </StepPanelTransition>
       </div>
     </section>
   );

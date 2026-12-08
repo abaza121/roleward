@@ -1,0 +1,192 @@
+/*
+ * Shared step rail: an ordered list of the steps of one guided flow.
+ *
+ * It reuses the shell's tokens and adds one of its own, `--step-rail-duration`, so the marker's
+ * state change and a later card's connector move on the same clock instead of repeating a literal.
+ * No state is carried by colour alone: the marker holds the step number or a tick, and the current
+ * and completed rows also carry the words `Current step` and `Completed`.
+ *
+ * The list is one column at phone width and a wrapping row above it. Nothing is scrollable in either
+ * direction and no row may hold its content's full width, which is what keeps a long label from
+ * pushing the page sideways at 375 px.
+ */
+.rail {
+  --step-rail-duration: 180ms;
+
+  min-width: 0;
+  max-width: 48rem;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/*
+ * One step. The border is 2px in every state, so a change of state never shifts the row, and the
+ * block size carries the same 44 px minimum the shell sets for controls: a row is comfortable to
+ * read and its edit control is not the only reachable part of it.
+ *
+ * The row wraps. At 375 px a marker, a label, the state words and an edit control cannot always share
+ * one line, and wrapping is the only outcome that keeps every word whole: a row that clipped, or one
+ * that scrolled sideways, would hide part of the step it is describing.
+ */
+.item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  min-block-size: var(--roleward-target-min);
+  padding: 0.375rem 0.75rem;
+  border: 2px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface);
+  line-height: 1.4;
+  /* A long step label breaks instead of widening the page. */
+  overflow-wrap: break-word;
+}
+
+.item[data-state="current"] {
+  border-color: var(--roleward-text);
+  font-weight: 700;
+}
+
+.item[data-state="completed"] {
+  border-color: var(--rw-color-border);
+  background-color: var(--roleward-surface-muted);
+}
+
+/*
+ * The marker is decoration with meaning that the state words repeat, so it is hidden from assistive
+ * technology and never the only signal of where a step stands.
+ */
+.marker {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  inline-size: 1.5rem;
+  block-size: 1.5rem;
+  border: 2px solid var(--roleward-border);
+  border-radius: 50%;
+  font-size: 0.875rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+/*
+ * The current marker keeps its step number and adds a ring, so the shape says where the reader is
+ * even when the fill is indistinguishable from the surrounding text. The ring is an outline, which
+ * sits outside the box and so cannot shift the row it marks.
+ */
+.item[data-state="current"] .marker {
+  border-color: var(--roleward-text);
+  background-color: var(--roleward-text);
+  color: var(--roleward-surface);
+  outline: 2px solid var(--roleward-text);
+  outline-offset: 2px;
+}
+
+.item[data-state="completed"] .marker {
+  border-color: var(--roleward-text-muted);
+  color: var(--roleward-text-muted);
+}
+
+.label {
+  flex: 1 1 auto;
+  min-width: 0;
+  /* A canonical identifier or a two-word step name wraps rather than pushing its row outwards. */
+  overflow-wrap: anywhere;
+}
+
+/*
+ * The state words sit at the end of the row, so the labels stay aligned whatever the state is. They
+ * are never squeezed or truncated: the row wraps instead, because a step's state is meaning and not
+ * decoration, and it is the alternative to reading that state from colour.
+ */
+.state {
+  flex: none;
+  margin-inline-start: auto;
+  font-size: 0.875rem;
+  color: var(--roleward-text-muted);
+}
+
+.item[data-state="current"] .state {
+  color: var(--roleward-text);
+}
+
+/*
+ * The edit control of a reached step. It carries the full 44 px target in both directions, so it is
+ * reachable on a phone and by a keyboard without aiming at the word.
+ */
+.edit {
+  flex: none;
+  box-sizing: border-box;
+  /* The control never exceeds its row, so it cannot be the reason a page scrolls sideways. */
+  max-inline-size: 100%;
+  min-block-size: var(--roleward-target-min);
+  min-inline-size: var(--roleward-target-min);
+  padding: 0.375rem 0.75rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface);
+  color: var(--roleward-text);
+  font: inherit;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+
+.edit:hover {
+  background-color: var(--roleward-surface-muted);
+}
+
+.edit:focus-visible {
+  outline: 2px solid var(--roleward-focus);
+  outline-offset: 2px;
+}
+
+/* The marker and the row fade between states only when the reader has not asked for stillness. */
+@media (prefers-reduced-motion: no-preference) {
+  .item,
+  .marker {
+    transition:
+      background-color var(--step-rail-duration) ease-out,
+      border-color var(--step-rail-duration) ease-out,
+      color var(--step-rail-duration) ease-out;
+  }
+}
+
+/*
+ * On the phone the row's own padding and the state words tighten, which is what buys the edit control
+ * its 44 px target on a 375 px screen without dropping any word. The label keeps the compact form
+ * the component already chose at this width.
+ */
+@media (max-width: 47.99rem) {
+  .item {
+    padding: 0.25rem 0.5rem;
+  }
+
+  .state {
+    font-size: 0.8125rem;
+  }
+}
+
+/* Above the phone width the steps sit beside each other and wrap onto a second row when they must. */
+@media (min-width: 48rem) {
+  .list {
+    flex-direction: row;
+  }
+
+  .item {
+    flex: 1 1 auto;
+  }
+}

@@ -104,6 +104,21 @@
   min-width: 0;
 }
 
+/*
+ * The advert flow: the shared rail, then the panel of the step it says the reader is on. Both are
+ * whole blocks of this column, so the rail wraps above the panel at a phone width and nothing here
+ * declares a width of its own.
+ */
+.analysisFlow {
+  margin-block-start: 1rem;
+  min-width: 0;
+}
+
+.flowPanel {
+  margin-block-start: 0.75rem;
+  min-width: 0;
+}
+
 /* One closed choice: the whole row is the target, so a radio on a phone is reachable without zooming. */
 .choiceRow {
   display: flex;

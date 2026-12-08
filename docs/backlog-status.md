@@ -660,6 +660,47 @@ scan of the built `dist` with both CI patterns clean; **98 Playwright** passed.
 - **CP14 and CP15 are owner reviews and remain open.** The matrix is in `tasks/todo.md` and
   `tasks/handoff-i5.md`.
 
+## Guided setup and analysis UX (milestone-ux, 2026-12-08)
+
+Owner-approved local experiment: guided setup advances on committed answers, the Goal and Analysis
+Review flows share one step rail, and an analysis operation may publish an optional finish estimate.
+Delivered and verified offline on `milestone-ux`; plan and card ledger in
+[tasks/plan-ux.md](../tasks/plan-ux.md) and [tasks/todo-ux.md](../tasks/todo-ux.md).
+
+- **Advancement (US-25, ADR-015 amendment):** a deliberate choice activation or a changed, valid
+  answer committed on Enter or by leaving the field advances; traversal, defaults, hydration, Back
+  and focus never do. Pending writes finish first; refusals keep the input and focus their error.
+  The skills list and the journey create stay explicit. Browser evidence at 375 px and 1280 px,
+  keyboard and touch, with exactly one journey create per intent:
+  [docs/evidence/ux/onboarding-browser.md](evidence/ux/onboarding-browser.md).
+- **Rail and motion:** one shared ordered rail with `aria-current`, non-colour state, 44 px targets
+  and short 375 px labels, mounted on onboarding, Goal and Analysis Review. The View Transition
+  path cross-fades the real outgoing DOM and the no-API path fades the incoming panel; reduced
+  motion is immediate. Three real defects found in Chromium were fixed at source: the transition
+  re-rendered the live panel and lost answers and destination focus; an unpaired
+  `getSnapshotBeforeUpdate` failed the console gate; and a pre-selected saved input could not be
+  committed from the keyboard, because a checked radio in a one-option group fires no activation
+  event (each saved option now offers a native **Use this advert** / **Use this experience** button).
+  The axe pass also found and fixed a WCAG 2.5.3 label-in-name defect on the rail's edit control.
+- **Timing estimate (experimental):** optional UTC `estimated_finish_at` on an eligible active
+  operation, derived from the persisted admitted instant and a versioned fingerprint-matched
+  profile; absent for terminal, prior or unverifiable executions and for legacy documents. The
+  client renders **Est. M:SS left**, pauses on reconnect, shows **Taking longer than expected** after
+  expiry, and never renders a percentage. Calibration is offline and pure, with deterministic
+  grouped splits, 20 training and 10 held-out samples, a 35% held-out median-absolute-error bound
+  and a 65% late-share bound; the synthetic receipt is
+  [docs/evidence/ux/timing-calibration.md](evidence/ux/timing-calibration.md).
+- **Limitations, stated rather than closed:** no timing profile ships enabled for a live provider
+  and no live calibration or effectiveness claim follows from scripted fixtures; live promotion
+  needs its own review. The supported View Transition path currently plays the browser's default
+  cross-fade because the component's motion properties do not inherit into the transition
+  pseudo-element tree, so the 160–220 ms directional keyframes apply on the no-API path only. A
+  queued attempt records no executed model or prompt pin, so the status route composes the
+  fingerprint the deployment will record; an exact estimate for a two-way-overlap Review needs the
+  executed strategy persisted on the admitted row later. ReviewStep's skills note still says the
+  profile was saved when leaving the step even after **Skip skills** (outside that card's
+  allowlist). Product live calls and spend were zero.
+
 ## Change log
 
 | Date | Change | Commits | Evidence |
@@ -685,3 +726,4 @@ scan of the built `dist` with both CI patterns clean; **98 Playwright** passed.
 | 2026-12-07 | Inference workstream's offline scope recorded: durable job/Review operations, spend hold/settlement, progress UI bound to the generated contract, v3 analyst prompts, classified repair diagnostics, and the analysis/learning/live-prompt receipts; the worker and two-way Review stay off, no live analysis comparison exists, and CP14/CP15 remain owner reviews | `bb65792`, `ee45cf5`, `d6cb159`, `01df60d`, `7bd9659` | backend **4155 passed / 1 platform skip / 4 deselected**, ruff/format clean (424 files), mypy 200, pyright 0; migrations 0007, schema/OpenAPI/fixture/`verify` gates clean; **890 Vitest**, **121 serial Playwright**, typecheck/lint/build and `gen:api` no diff; live disposition `unmeasured` in `docs/evidence/inference/offline-scope.md` |
 | 2026-12-06 | Waves 5–7 closed at the merged head: the live gateway suite and live-smoke ran, the corpus reached the LKRES §10 target, P1 landed, and the gate was re-run after every merge | `f249cbb`, `919c98a`, `419b79a`, `1798263`, `0852108`, `2fa3a44`, `f610980`, `417c83f`, `58c7c44`, `0782f92`, `dd8d24b`, `cb9e8f3` (merge `d13b62a`) | backend **3085 passed / 1 platform skip / 1 deselected**; ruff/format clean (306 files), mypy 152, Pyright 0/0/0; migrations 5, schema/OpenAPI/fixture gates clean, `verify` 3/3; **536 Vitest / 32 files**, **57 Playwright**, build green, `gen:api` no diff; live gateway suite **1 passed**, `live-smoke` complete at 123 micro-USD; corpus **12 packs / 24 questions / 3 domains**, recall@5 **19/19**, support precision **26/78** recorded honestly as below target |
 | 2026-12-07 | Learning revamp verified at its integration head: each plan §5 criterion maps to a receipt, every milestone gate passes on one clean tree, and the open items stay recorded rather than closed | `51494f0` | backend **4155 passed / 1 platform skip / 4 live deselected**, ruff/format clean (424 files), mypy 200, pyright 0; migrations 0007, schema/OpenAPI/fixture gates clean and `verify` 3/3 on a fresh database; frontend typecheck/lint, **890 Vitest / 55 files**, build and `gen:api` no diff, **121 serial Playwright**, bundle scan clean; LR-18 parked on ADR-016, Q-LR-007 open, CP14/CP15 open owner reviews, no live analysis comparison — receipt `docs/evidence/learning-revamp/verification.md` |
+| 2026-12-08 | Guided setup and analysis UX delivered on `milestone-ux`: committed-answer advancement, one shared rail on three flows, contextual source-save motion, offline timing calibration, an optional server-side finish estimate, and Chromium verification at both widths; the View Transition answer-loss and lifecycle defects were found in the browser and fixed at source | `28ff844` (plus the card merges recorded in `tasks/todo-ux.md`) | backend **4252 passed / 1 platform skip / 4 live deselected**, ruff and mypy clean on touched modules, OpenAPI/schema/migration/fixture `--check` clean; frontend **1010 Vitest / 58 files**, typecheck/lint/build clean; **131 Playwright legs passed serially** in the integration tree, including i5-mobile 12/12, i5-journey 9/9 and infer-progress 20/20; zero live product calls and zero spend |
