@@ -92,6 +92,25 @@ job can prove the wiring without opening a port.
 This is a local development server only: no TLS, one process and no reverse proxy. Production
 authentication and hosting remain open decisions.
 
+### Run the local production shape
+
+The API and the built web shell can also run as containers on one machine, with a migrate step that
+must succeed before the API starts and a `/healthz` health check on the API:
+
+```bash
+docker compose -f deploy/compose.yaml config      # resolve the configuration, no daemon needed
+docker compose -f deploy/compose.yaml up --build  # build both images, migrate, then serve
+docker compose -f deploy/compose.yaml down -v     # stop and discard the local database volume
+```
+
+It is a local production shape, not a deployment: no TLS, domain, cloud provider or managed database.
+[`deploy/README.md`](deploy/README.md) documents the ports, the volume, the migration step, the health
+check, the limitations and exactly what was verified on this machine.
+
+Before any tester is invited, read the [beta operations pack](docs/evidence/i5/cp15/README.md): the
+runbook, rollback and incident steps, the retention schedule, the backup drill, the analytics position
+and every open limitation.
+
 ## Read in order
 
 1. [MVP PRD](docs/job-readiness-platform-mvp-prd.md) — product scope and acceptance criteria.

@@ -21,6 +21,7 @@ tests did not write themselves other than the committed `.env.example`.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -76,6 +77,7 @@ from roleward.engine.runtime.operation_registry import (
     GET_READINESS,
     I2_I4_OPERATION_SPECS,
     I2_I4_OPERATIONS,
+    I5_OPERATIONS,
     INTERNAL_OPERATIONS,
     MATERIALISE_LESSON,
     PREPARE_SOURCE_PACK,
@@ -756,6 +758,21 @@ def test_the_search_key_and_the_provider_key_are_masked_by_every_rendering() -> 
     assert settings.search_api_key == SecretStr(SEARCH_SECRET)
 
 
+#: Compose interpolation variables `.env.example` documents beside the application settings.
+#:
+#: `deploy/compose.yaml` reads these three from the shell or a gitignored `deploy/.env`; they are
+#: not `Settings` fields and the application never reads them, so the drift check names them
+#: explicitly instead of pretending they belong to `SETTING_NAMES`. Adding a fourth is a reviewed
+#: change to this set and to the compose file together.
+DEPLOYMENT_VARIABLES: Final[frozenset[str]] = frozenset(
+    {
+        "ROLEWARD_DEPLOY_DB_PATH",
+        "ROLEWARD_DEPLOY_API_PORT",
+        "ROLEWARD_DEPLOY_WEB_PORT",
+    }
+)
+
+
 def test_the_environment_example_documents_every_setting_and_no_other() -> None:
     """`.env.example` carries names and safe defaults only, and drifts with the settings module."""
     example = Path(__file__).resolve().parents[3] / ".env.example"
@@ -763,13 +780,25 @@ def test_the_environment_example_documents_every_setting_and_no_other() -> None:
     lines = [line for line in content.splitlines() if line and not line.startswith("#")]
     documented = dict(line.split("=", 1) for line in lines)
 
-    assert set(documented) == set(SETTING_NAMES)
+    assert set(documented) == set(SETTING_NAMES) | DEPLOYMENT_VARIABLES
+    # The two sets are disjoint: a deployment variable that collided with a setting name would be
+    # read by the application under one meaning and by compose under another.
+    assert not DEPLOYMENT_VARIABLES & set(SETTING_NAMES)
     # Names and safe defaults only: the credential slots stay empty, so a copied template never
     # carries a value a later command could mistake for a real key.
     assert documented["ROLEWARD_LLM_API_KEY"] == ""
     assert documented["ROLEWARD_SEARCH_API_KEY"] == ""
     assert SECRET not in content
     assert SEARCH_SECRET not in content
+
+
+def test_the_compose_file_interpolates_only_the_documented_deployment_variables() -> None:
+    """The three names `.env.example` documents are exactly the ones compose reads."""
+    compose = Path(__file__).resolve().parents[3] / "deploy" / "compose.yaml"
+    pattern = re.compile(r"\$\{(ROLEWARD_DEPLOY_[A-Z0-9_]+)")
+    interpolated = set(pattern.findall(compose.read_text(encoding="utf-8")))
+
+    assert interpolated == set(DEPLOYMENT_VARIABLES)
 
 
 # --- Composition -------------------------------------------------------------------------------
@@ -780,7 +809,7 @@ def test_an_empty_composition_serves_the_probe_and_names_the_gap() -> None:
     composition = EngineComposition(settings=_settings(), new_run_id=SequenceRunIds())
 
     assert composition.operation_names() == (DESCRIBE_CONTRACTS,)
-    assert composition.unbound_operations() == I2_I4_OPERATIONS
+    assert composition.unbound_operations() == (*I2_I4_OPERATIONS, *I5_OPERATIONS)
     assert composition.live_model is None
 
 
@@ -794,7 +823,9 @@ def test_a_composition_binds_the_handlers_it_is_given_and_leaves_the_rest_unboun
 
     assert composition.operation_names() == (DESCRIBE_CONTRACTS, GET_NEXT_ACTION)
     assert GET_NEXT_ACTION not in composition.unbound_operations()
-    assert set(composition.unbound_operations()) == set(I2_I4_OPERATIONS) - {GET_NEXT_ACTION}
+    assert set(composition.unbound_operations()) == (
+        set(I2_I4_OPERATIONS) - {GET_NEXT_ACTION}
+    ) | set(I5_OPERATIONS)
 
 
 def test_live_mode_without_a_gateway_factory_is_refused_at_composition_time() -> None:

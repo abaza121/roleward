@@ -581,7 +581,13 @@ describe("ProgressPage", () => {
     expect(coverageCalls).toBe(0);
     fireEvent.click(screen.getByRole("button", { name: "Read progress again" }));
     expect(await recommendation()).toBeDefined();
-    expect(coverageCalls).toBe(1);
+    // The coverage read is a separate query started by the recovered state, so it can settle one
+    // microtask after the recommendation renders. Waiting for the count rather than reading it
+    // synchronously is what keeps this assertion from racing the query; the expected value is the
+    // same one, asserted deterministically.
+    await waitFor(() => {
+      expect(coverageCalls).toBe(1);
+    });
     expect(progressCalls).toBe(2);
   });
 

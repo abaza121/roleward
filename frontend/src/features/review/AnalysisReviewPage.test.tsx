@@ -703,7 +703,7 @@ describe("AnalysisReviewPage", () => {
   it("starts the three analyses over the server's journey and renders their authoritative results", async () => {
     // Arrange: one saved job advert, one saved experience text, and a complete run for each kind.
     const recorder = serve();
-    const router = renderRoute("/journey/review?journey_id=journey%3Aforeign");
+    const router = renderRoute("/app/journey/review?journey_id=journey%3Aforeign");
 
     // Act: start the chain from the protected page.
     await screen.findByRole("heading", { level: 1, name: "Review the analysis" });
@@ -778,7 +778,7 @@ describe("AnalysisReviewPage", () => {
     expect(window.localStorage.length).toBe(0);
     expect(window.sessionStorage.length).toBe(0);
     // The page read the journey from its own list and left the address exactly as it found it.
-    expect(router.state.location.pathname).toBe("/journey/review");
+    expect(router.state.location.pathname).toBe("/app/journey/review");
     expect(router.state.location.search).toBe("?journey_id=journey%3Aforeign");
   });
 
@@ -800,7 +800,7 @@ describe("AnalysisReviewPage", () => {
           : statusResponse(JOB_RUN_ID, "analyse_job");
       },
     });
-    renderRoute("/journey/review");
+    renderRoute("/app/journey/review");
 
     // Act: start once and let the page stop at the persisted needs-input state.
     fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
@@ -841,7 +841,7 @@ describe("AnalysisReviewPage", () => {
           error_code: "INVALID_MODEL_OUTPUT",
         }),
     });
-    renderRoute("/journey/review");
+    renderRoute("/app/journey/review");
 
     // Act
     fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
@@ -872,7 +872,7 @@ describe("AnalysisReviewPage", () => {
         return defaultStart(request);
       },
     });
-    renderRoute("/journey/review");
+    renderRoute("/app/journey/review");
 
     // Act: two activations while the first request is still in flight.
     fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
@@ -899,7 +899,7 @@ describe("AnalysisReviewPage", () => {
           }),
         ),
     });
-    renderRoute("/journey/review");
+    renderRoute("/app/journey/review");
 
     // Act
     fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
@@ -927,7 +927,7 @@ describe("AnalysisReviewPage", () => {
           : jsonResponse(200, successBody(gapDocument()));
       },
     });
-    renderRoute("/journey/review");
+    renderRoute("/app/journey/review");
 
     // Act
     fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
@@ -946,7 +946,7 @@ describe("AnalysisReviewPage", () => {
   it("names each mapping's review control with its visible text and opens the decision form", async () => {
     // Arrange: a complete run with two reviewable mappings, so both controls are on the page.
     serve();
-    renderRoute("/journey/review");
+    renderRoute("/app/journey/review");
     fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
     await screen.findByRole("region", { name: "Candidate mappings" });
 
@@ -1013,7 +1013,7 @@ describe("AnalysisReviewPage", () => {
           }),
         ),
     });
-    renderRoute("/journey/review");
+    renderRoute("/app/journey/review");
     fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
     await screen.findByRole("region", { name: "Candidate mappings" });
 
@@ -1087,7 +1087,7 @@ describe("AnalysisReviewPage", () => {
         return defaultReviewWrite(request);
       },
     });
-    renderRoute("/journey/review");
+    renderRoute("/app/journey/review");
     fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
     await screen.findByRole("region", { name: "Candidate mappings" });
     fireEvent.click(screen.getByRole("button", { name: `Review this mapping for ${SKILL_ID}` }));
@@ -1130,7 +1130,7 @@ describe("AnalysisReviewPage", () => {
     // Arrange: the self-reported finding carries the only claim a correction may cite.
     const note = "Synthetic correction in my own words.";
     const recorder = serve();
-    renderRoute("/journey/review");
+    renderRoute("/app/journey/review");
     fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
     await screen.findByRole("region", { name: "Candidate mappings" });
     fireEvent.click(screen.getByRole("button", { name: `Review this mapping for ${SELF_SKILL_ID}` }));
@@ -1173,7 +1173,7 @@ describe("AnalysisReviewPage", () => {
     // first decision creates, in the one layout the `profile:` grammar accepts.
     const note = "Synthetic first decision on a fresh account.";
     const recorder = serve();
-    renderRoute("/journey/review");
+    renderRoute("/app/journey/review");
     fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
     await screen.findByRole("region", { name: "Candidate mappings" });
 
@@ -1233,7 +1233,7 @@ describe("AnalysisReviewPage", () => {
           ),
         ),
     });
-    renderRoute("/journey/review");
+    renderRoute("/app/journey/review");
     fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
     await screen.findByRole("region", { name: "Candidate mappings" });
     fireEvent.click(screen.getByRole("button", { name: `Review this mapping for ${SKILL_ID}` }));
@@ -1272,7 +1272,7 @@ describe("AnalysisReviewPage", () => {
           : jsonResponse(200, successBody(storedReview(DOCUMENTED_GAP_ID, 1, null)));
       },
     });
-    renderRoute("/journey/review");
+    renderRoute("/app/journey/review");
     fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
     await screen.findByRole("region", { name: "Candidate mappings" });
     fireEvent.click(screen.getByRole("button", { name: `Review this mapping for ${SKILL_ID}` }));
@@ -1306,7 +1306,7 @@ describe("AnalysisReviewPage", () => {
           resumable: false,
         }),
     });
-    renderRoute("/journey/review");
+    renderRoute("/app/journey/review");
 
     // Act
     fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
@@ -1328,7 +1328,7 @@ describe("AnalysisReviewPage", () => {
     });
 
     // Act
-    renderRoute("/journey/review");
+    renderRoute("/app/journey/review");
 
     // Assert: the page states the journey is gone and offers the way back, with no start control.
     const alert = await screen.findByRole("alert");
@@ -1352,7 +1352,7 @@ describe("AnalysisReviewPage", () => {
     );
 
     // Act
-    renderRoute("/journey/review");
+    renderRoute("/app/journey/review");
 
     // Assert: the guard replaces the page with the sign-in form and no review control is rendered.
     await screen.findByRole("heading", { name: /sign in/i });

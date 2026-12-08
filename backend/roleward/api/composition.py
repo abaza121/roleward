@@ -34,6 +34,29 @@ validated limits and binds it to a caller-supplied `RunRepository` and clock. It
 and imports no storage adapter, so the lease length and attempt cap have one derivation from
 `Settings` and X.09 adds no second configuration layer; X.11 supplies the per-owner run budget
 through the same method.
+
+The I5 goal layer adds three composition members and no handler (card X5.05). `goal_catalog` is the
+merged L5.03 `load_goal_catalog()` result, built once per composition and read lazily so composing
+still opens no file; `list_skill_catalog`, `list_goal_templates`, `derive_goal_gap` and
+`derive_learning_path` read it from here rather than parsing a committed JSON document themselves.
+The mount card (W5.09a) supplies that catalogue to `compose_i2_i4` instead of leaving it lazy, so
+the handlers the application binds and the `CatalogService` it publishes project the one loaded
+document rather than two parses of the same committed bytes.
+`I2I4Stores` gains protocol-typed `profiles` and `goals` members, so I5.01 and I5.02 supply the two
+SQL adapters without editing this module again; both default to `None` because composing here binds
+no goal-layer handler of its own, and a placeholder adapter is exactly the silent default this
+codebase refuses. The mount card (W5.09a) fills both with the SQL adapters before composing, which
+is what gives the I5 handlers one store set shared with every mounted surface.
+
+**Where a write commits, and where a model call sits.** No operation is ever dispatched inside a
+write transaction. A handler prepares its validated payload, its timestamp and its expected version
+first; the adapter that owns the commit (`store.write_transaction`, the plan draft committer, the
+profile and goal stores) then opens the one short transaction that checks the expected version and
+writes the row, and closes it again. A model call therefore sits strictly *between* two
+transactions: read and prepare, call the model outside any transaction, validate the proposal, then
+commit. Holding a write transaction across a provider or search round trip would pin the database's
+single writer for the whole network latency (ADR-002; plan §6.6), which is the rule every handler
+below keeps and the goal-layer handlers must keep too.
 """
 
 from __future__ import annotations
@@ -47,7 +70,7 @@ from types import MappingProxyType
 from typing import Final, Protocol, cast
 
 from pydantic import SecretStr
-from sqlalchemy import Engine
+from sqlalchemy import Engine, select
 
 from roleward.adapters.extract.html import SafeHtmlExtractor
 from roleward.adapters.persistence.assessment import SqliteAttemptStore
@@ -79,7 +102,8 @@ from roleward.adapters.persistence.projections import (
 from roleward.adapters.persistence.runs import SqliteRunRepository
 from roleward.adapters.persistence.sessions import SqliteSessionStore
 from roleward.adapters.persistence.sqlite.knowledge_catalog import SqliteKnowledgeCatalog
-from roleward.adapters.persistence.sqlite.store import SqliteRecordStore
+from roleward.adapters.persistence.sqlite.metadata import OPERATION_RUNS
+from roleward.adapters.persistence.sqlite.store import SqliteRecordStore, read_transaction
 from roleward.adapters.search.composite import build_search_provider
 from roleward.api.settings import LlmMode, SearchMode, SearchProvider, Settings
 from roleward.api.telemetry import TelemetrySink, build_sink
@@ -120,6 +144,7 @@ from roleward.engine.contracts.planning import (
     Activity,
     LearningObjective,
     PlanApprovalState,
+    PlanGenerationResult,
     PlanVersion,
     Rubric,
 )
@@ -131,9 +156,11 @@ from roleward.engine.contracts.sources import (
 )
 from roleward.engine.ports.model_gateway import ModelGateway
 from roleward.engine.ports.store import (
+    GoalStore,
     InvalidDocumentFailure,
     NotFoundFailure,
     RecordType,
+    SkillProfileStore,
     payload_content_hash,
 )
 from roleward.engine.runtime.assessment import assess_attempt, submit_attempt
@@ -151,6 +178,7 @@ from roleward.engine.runtime.evidence import (
 )
 from roleward.engine.runtime.export import export_journey
 from roleward.engine.runtime.facade import OperationFacade
+from roleward.engine.runtime.goal_catalog import GoalCatalog, load_goal_catalog
 from roleward.engine.runtime.knowledge_seed import load_committed_seed
 from roleward.engine.runtime.lesson import LessonMaterialisationRequest, materialise_lesson
 from roleward.engine.runtime.notebook import (
@@ -176,6 +204,7 @@ from roleward.engine.runtime.operation_registry import (
     GET_NEXT_ACTION,
     GET_READINESS,
     I2_I4_OPERATIONS,
+    I5_OPERATIONS,
     INTERNAL_OPERATIONS,
     MATERIALISE_LESSON,
     PREPARE_SOURCE_PACK,
@@ -207,6 +236,7 @@ from roleward.engine.runtime.operation_registry import (
     SubmitAttemptPayload,
     TutorTurnPayload,
     bind_i2_i4_operations,
+    bind_i5_operations,
 )
 from roleward.engine.runtime.plan_projection import persist_plan_document
 from roleward.engine.runtime.planning import (
@@ -220,10 +250,12 @@ from roleward.engine.runtime.planning import (
 )
 from roleward.engine.runtime.readiness import get_next_action, get_readiness
 from roleward.engine.runtime.runner import (
+    RESULT_STAGE,
     OperationPolicy,
     OperationRunner,
     OwnerBudget,
     OwnerOperationLedger,
+    RunCheckpoint,
     RunRepository,
 )
 from roleward.engine.runtime.session import (
@@ -422,7 +454,9 @@ class EngineComposition:
         settings: Settings,
         new_run_id: Callable[[], RunId],
         handlers: Mapping[str, OperationHandler] = NO_HANDLERS,
+        i5_handlers: Mapping[str, OperationHandler] = NO_HANDLERS,
         gateway_factory: ModelGatewayFactory | None = None,
+        goal_catalog: GoalCatalog | None = None,
     ) -> None:
         """Compose the engine from one validated configuration and its collaborators.
 
@@ -432,9 +466,17 @@ class EngineComposition:
                 an injected authority, so the composition never generates one itself.
             handlers: Handler per I2–I4 catalogue name. A partial mapping is accepted: an entry
                 without a handler stays unregistered, and `unbound_operations` names it.
+            i5_handlers: Handler per I5 goal-layer catalogue name. The two catalogues are bound
+                separately so a goal-layer handler cannot be passed under an I2–I4 name, and a
+                partial mapping leaves the remaining I5 entries unregistered for their own cards.
             gateway_factory: Factory for the mode's gateway. It is required in live mode, so a live
                 deployment cannot start without an adapter, and optional in fixture mode, where a
                 read-only composition may serve no gateway yet.
+            goal_catalog: The already-loaded reviewed catalogue this composition serves, or `None`
+                to load it on first use. A caller that binds goal-layer handlers supplies the
+                instance those handlers were built over, so one composition cannot serve one
+                catalogue to its handlers and parse a second one for a reader. Supplying it does
+                not change the lazy default: composing opens no file either way.
 
         Raises:
             CompositionError: If the mode is live and no gateway factory was supplied.
@@ -457,10 +499,15 @@ class EngineComposition:
                 "factory or use ROLEWARD_LLM_MODE=fixture"
             )
         bound = bind_i2_i4_operations(handlers)
-        self._registry: OperationRegistry = INTERNAL_OPERATIONS.with_operations(bound)
+        bound_i5 = bind_i5_operations(i5_handlers)
+        self._registry: OperationRegistry = INTERNAL_OPERATIONS.with_operations((*bound, *bound_i5))
         self._facade: OperationFacade = OperationFacade(
             new_run_id=new_run_id, registry=self._registry
         )
+        # The goal catalogue is read on first use unless the caller supplied the instance its own
+        # handlers were built over: composing still opens no file, and a composition that never
+        # serves a goal-layer read never parses a document (X5.05; W5.09a).
+        self._goal_catalog: GoalCatalog | None = goal_catalog
         self._gateway: ModelGateway | None = (
             gateway_factory(live_model=self._live_model, limits=self._limits)
             if gateway_factory is not None
@@ -537,19 +584,51 @@ class EngineComposition:
         """Return every registered operation name, in registration order.
 
         Returns:
-            The probe first, then the bound I2–I4 entries in catalogue order.
+            The probe first, then the bound I2–I4 entries in catalogue order, then the bound I5
+            entries in theirs.
         """
         return self._registry.names()
+
+    @property
+    def goal_catalog(self) -> GoalCatalog:
+        """Return the composed, read-only goal catalogue this build serves.
+
+        One instance per composition and one parse on first use. The four operations that read it —
+        `list_skill_catalog`, `list_goal_templates`, `derive_goal_gap` and `derive_learning_path` —
+        therefore answer from the merged L5.03 loader's view rather than from a second read of the
+        committed JSON documents.
+
+        Returns:
+            The seed, graph and template documents composed by `load_goal_catalog()`, carrying the
+            versions and digests `describe`-style reads report.
+
+        Raises:
+            KnowledgeSeedError: If the committed seed is missing, unreadable or invalid.
+            KnowledgeGraphError: If the committed graph is missing, unreadable or invalid.
+            GoalTemplatesError: If the committed templates are missing, unreadable or invalid.
+            GoalCatalogError: If the graph or the templates declare another seed version. Every one
+                of these is a defect in this repository, so it surfaces rather than being
+                defaulted: a half-composed catalogue would serve one document's identifiers to
+                another document's rules.
+        """
+        if self._goal_catalog is None:
+            self._goal_catalog = load_goal_catalog()
+        return self._goal_catalog
 
     def unbound_operations(self) -> tuple[str, ...]:
         """Return the catalogue names this composition has no handler for.
 
+        Both catalogues are reported, in their own registration order, so the goal layer's gap is
+        as visible as the I2–I4 gap was: an I5 name stays a `POLICY_REJECTED` until I5.01–I5.08 and
+        I5.13 register its handler.
+
         Returns:
-            Names in catalogue order. Each is a `POLICY_REJECTED` until its vertical registers a
-            handler; X.10 can assert this is empty before mounting a surface that claims to serve
-            them.
+            The unbound I2–I4 names followed by the unbound I5 names. A composition with every
+            handler of both catalogues returns an empty tuple.
         """
-        return tuple(name for name in I2_I4_OPERATIONS if name not in self._registry)
+        return tuple(
+            name for name in (*I2_I4_OPERATIONS, *I5_OPERATIONS) if name not in self._registry
+        )
 
     @property
     def operation_ledger(self) -> OwnerOperationLedger:
@@ -729,6 +808,11 @@ class I2I4Stores:
         exports: Filed export notes.
         deletions: Journey deletion.
         accounts: Account deletion.
+        profiles: The owner-scoped, versioned skill-profile store, or `None` until I5.01 supplies
+            its SQL adapter. It is typed as the engine protocol, so this module names no class the
+            card has not written yet.
+        goals: The journey-scoped, versioned goal store, or `None` until I5.02 supplies its SQL
+            adapter, for the same reason and under the same protocol.
     """
 
     engine: Engine
@@ -751,6 +835,12 @@ class I2I4Stores:
     exports: SqliteExportStore
     deletions: SqliteJourneyDeletionStore
     accounts: SqliteAccountDeletionStore
+    # The two I5 stores are protocol-typed and default to `None`: X5.04 froze the ports and the
+    # tables, while I5.01 and I5.02 own the adapters, so nothing here can name a class that does not
+    # exist yet and no placeholder adapter silently answers for one. A handler needing one refuses
+    # with a typed composition failure rather than an `AttributeError`, exactly as `gateway` does.
+    profiles: SkillProfileStore | None = None
+    goals: GoalStore | None = None
 
     @classmethod
     def over(cls, engine: Engine, *, clock: Clock) -> I2I4Stores:
@@ -902,18 +992,30 @@ class I2I4Services:
 
     # -- Planning ----------------------------------------------------------------------------
 
-    def _generate_plan(self, request: OperationRequest) -> PlanVersion:
+    def _generate_plan(self, request: OperationRequest) -> PlanGenerationResult:
         """Generate and commit one draft plan version for the request's journey.
+
+        Returns the typed `PlanGenerationResult` the catalogue registers for `generate_plan`, not
+        the bare draft: the facade validates a handler's answer against the declared result model,
+        so a `PlanVersion` here would be refused on every call and the operation could only ever be
+        driven around the facade. The result is read back from the run the handler pinned before
+        dispatch, whose completed `result_ready` checkpoint holds the document the generation
+        itself returned. Reading it there rather than rebuilding it here keeps the answer the
+        operation publishes identical to the one the model call produced, and keeps a replay
+        identical too: a retried request replays the run and reads the same bytes.
 
         Args:
             request: The facade invocation, whose payload is a `GeneratePlanPayload`.
 
         Returns:
-            The committed draft `PlanVersion`, read back from the versions its receipt names.
+            The plan, the validated proposal it was scheduled from, the frozen rubrics, the
+            eight-section document and the schedule verdict of the committed draft version.
 
         Raises:
             NotFoundFailure: If the journey or a reviewed input is not visible in the scope.
             CompositionError: If no runner was attached or no reviewed catalogue is stored.
+            InvalidDocumentFailure: If the pinned run holds no `result_ready` checkpoint, or its
+                payload no longer decodes as a `PlanGenerationResult`.
             RolewardError: Whatever the generation runtime raises, unchanged.
         """
         scope = _journey_scope(request.scope, GENERATE_PLAN)
@@ -955,7 +1057,91 @@ class I2I4Services:
             draft.plan,
             objectives=draft.objectives,
         )
-        return draft.plan
+        # The result is read from the run this generation completed, located by the replay key it
+        # was pinned under: the facade mints a fresh envelope identifier per call, so only the key
+        # names the pinned run on a retry.
+        return self._generation_result(scope, replay_key=payload.replay_key)
+
+    def _generation_result(self, scope: Scope, *, replay_key: str) -> PlanGenerationResult:
+        """Read the result document one generation committed under its replay key.
+
+        The run pinned before dispatch is the one the runner completes, and it is pinned under this
+        operation and replay key, so its completed `result_ready` checkpoint is the operation's own
+        result rather than a second rendering of it. The lookup is by key because the facade mints
+        a fresh envelope identifier for every call: on a retry the identifier is new, while the
+        pinned run still carries the document the first attempt produced. Reading the checkpoint
+        rather than rebuilding the document keeps the published answer byte-identical across a
+        retry, which is what makes the operation replayable through the facade.
+
+        Args:
+            scope: Owner and journey the generation ran in; every run is read inside it.
+            replay_key: Replay key the generation was pinned under.
+
+        Returns:
+            The validated `PlanGenerationResult` the generation committed.
+
+        Raises:
+            InvalidDocumentFailure: If no completed run carries a `result_ready` checkpoint, or a
+                stored payload is not a `PlanGenerationResult`.
+        """
+        stored = self._stored_result(scope, replay_key=replay_key)
+        if stored is None:
+            raise InvalidDocumentFailure(
+                f"no generate_plan run for this replay key holds a {RESULT_STAGE} checkpoint, so "
+                "the operation has no result document to publish for the plan it committed",
+                field="result",
+            )
+        try:
+            return PlanGenerationResult.model_validate(dict(stored.payload))
+        except ValueError as error:
+            raise InvalidDocumentFailure(
+                "the stored generate_plan result document no longer decodes as the "
+                "PlanGenerationResult the catalogue declares, so it cannot be published",
+                field="result",
+            ) from error
+
+    def _stored_result(self, scope: Scope, *, replay_key: str) -> RunCheckpoint | None:
+        """Return the result checkpoint the generation pinned under one replay key, if any.
+
+        Candidates are tried newest first and the one carrying a `result_ready` checkpoint wins.
+        That order is not the decision: the draft committer records its own run under the same key
+        and never writes a checkpoint, so a run without one is skipped rather than read as a
+        generation that produced no result.
+
+        Args:
+            scope: Owner and journey the runs belong to; a foreign run reads as absent.
+            replay_key: Replay key the generation was pinned under.
+
+        Returns:
+            The completed result checkpoint, or `None` when this scope holds no run for the key or
+            none of them completed.
+
+        Raises:
+            InvalidDocumentFailure: If a stored checkpoint no longer decodes.
+        """
+        predicates = [
+            OPERATION_RUNS.c.owner_id == scope.owner_id,
+            OPERATION_RUNS.c.operation == GENERATE_PLAN,
+            OPERATION_RUNS.c.idempotency_key == replay_key,
+        ]
+        if scope.journey_id is not None:
+            predicates.append(OPERATION_RUNS.c.journey_id == scope.journey_id)
+        statement = (
+            select(OPERATION_RUNS.c.run_id)
+            .where(*predicates)
+            .order_by(OPERATION_RUNS.c.started_at.desc(), OPERATION_RUNS.c.run_id.desc())
+        )
+        with read_transaction(self._engine()) as connection:
+            candidates = [str(row[0]) for row in connection.execute(statement).all()]
+        for candidate in candidates:
+            try:
+                snapshot = self._stores.runs.snapshot(scope, candidate)
+            except NotFoundFailure:
+                continue
+            result = snapshot.checkpoint_at(RESULT_STAGE)
+            if result is not None:
+                return result
+        return None
 
     def _approve_plan(self, request: OperationRequest) -> PlanVersion:
         """Activate one reviewed draft plan version.
@@ -1358,6 +1544,11 @@ class I2I4Services:
             gateway=self._gateway,
             clock=self._clock,
             new_evaluation_id=lambda: _mint("evaluation"),
+            # The judgement, the suspected observations it mints and the suspicions a `met`
+            # aggregate resolves are one transaction, so a judgement never names a row that was
+            # never stored (Q-I5-014).
+            evaluations=self._stores.evaluations,
+            new_observation_id=lambda: _mint("observation"),
         )
         instant = self._clock()
         self._record_evaluation_evidence(scope, evaluation, instant)
@@ -2252,6 +2443,9 @@ def compose_i2_i4(
     clock: Clock,
     new_run_id: Callable[[], RunId],
     fixture_research: PackResearch | None = None,
+    i5_handlers: Mapping[str, OperationHandler] = NO_HANDLERS,
+    goal_catalog: GoalCatalog | None = None,
+    stores: I2I4Stores | None = None,
 ) -> BoundI2I4Composition:
     """Compose the engine and bind every I2–I4 catalogue operation over the SQLite stores.
 
@@ -2267,6 +2461,18 @@ def compose_i2_i4(
             search mode, for example `build_fixture_research()`. It is never built implicitly here:
             a composition without one still refuses a fixture preparation with a typed policy
             failure, so a caller decides where its corpus comes from.
+        i5_handlers: Handler per I5 goal-layer catalogue name. They are threaded into the engine
+            composition unchanged, so a goal-layer handler — `delete_source` is the first — reaches
+            the live facade through this one seam. A partial mapping leaves the remaining I5 entries
+            unregistered for their own cards.
+        goal_catalog: The reviewed catalogue the supplied I5 handlers were built over. It is
+            published on the composition so `CatalogService` and the handlers project the same
+            loaded document, and `None` keeps the lazy default of a composition that serves the
+            goal layer from a document it loads itself.
+        stores: The store set the supplied I5 handlers were built over, or `None` to build one
+            here. The application supplies its own set — the two X5.04 protocol members filled with
+            the SQL profile and goal adapters — so one adapter set serves both catalogues and a
+            handler cannot read a different view of the same database than the mounted surfaces.
 
     Returns:
         The composed engine and the services behind its handlers. The runner the generation claims
@@ -2278,7 +2484,7 @@ def compose_i2_i4(
             refuses at construction.
     """
     services = I2I4Services(
-        stores=I2I4Stores.over(engine, clock=clock),
+        stores=I2I4Stores.over(engine, clock=clock) if stores is None else stores,
         gateway=gateway,
         clock=clock,
         limits=RuntimeLimits.from_settings(settings),
@@ -2309,7 +2515,9 @@ def compose_i2_i4(
         settings=settings,
         new_run_id=new_run_id,
         handlers=services.handlers,
+        i5_handlers=i5_handlers,
         gateway_factory=gateway_factory,
+        goal_catalog=goal_catalog,
     )
     services.attach_runner(
         composition.build_operation_runner(

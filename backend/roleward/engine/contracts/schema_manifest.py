@@ -22,6 +22,13 @@ therefore publish in their own `schema/v3/` directory while every model still de
 `CONTRACT_SCHEMA_VERSION` of 1; `I2_I4_SET_VERSION` is that directory's ordinal, and a v1 or v2
 reader never sees these files unless it asks for one.
 
+The fourth set follows the same rule for the I5 goal layer (D-33). Plan §7.1 froze the skill
+profile, the goal and its targets, the derived path, the goal gap and the two reviewed catalogues as
+new documents, so they publish in `schema/v4/` while every one of them still declares
+`CONTRACT_SCHEMA_VERSION`; `I5_SET_VERSION` is that directory's ordinal. Publishing it added a
+directory and a manifest entry and moved no v1, v2 or v3 byte, which is what the drift gate proves
+rather than assumes.
+
 The error vocabulary is the one contract published under two spellings. `schema/v1/ErrorCode.json`
 is rendered from `V1_ERROR_CODES`, the frozen fourteen-value grammar the v1 set published, not from
 the live `ErrorCode`; the live vocabulary is v2's `schema/v2/ErrorCodeV2.json`, named by
@@ -57,8 +64,15 @@ from .assessment import (
     SkillProjection,
 )
 from .base import CONTRACT_SCHEMA_VERSION, StrictModel
+from .catalog import (
+    GoalTemplate,
+    GoalTemplateCatalog,
+    GoalTemplateTarget,
+    SkillCatalog,
+    SkillCatalogEntry,
+)
 from .claim import CLAIM_SCHEMA_VERSION, CompetencyClaim
-from .deletion import DeletionCount, DeletionReceipt, DeletionRequest
+from .deletion import DeleteSourceResult, DeletionCount, DeletionReceipt, DeletionRequest
 from .enums import (
     V1_ERROR_CODES,
     CoverageState,
@@ -73,6 +87,8 @@ from .envelope import CommitReceipt, OperationRefs, OperationResult, Usage, Warn
 from .evidence import Evidence
 from .export import JourneyExport, MasterPrompt, SourceManifestEntry
 from .gap_analysis import GapAnalysis
+from .goal import Goal, GoalTarget, GoalType, TargetBasis
+from .goal_gap import GoalGap, GoalGapItem, GoalGapState
 from .journey import Journey, JourneyConstraints
 from .knowledge import Concept, Relation, RelationV2, SharedEntity, Skill, Technology
 from .live import (
@@ -94,6 +110,8 @@ from .notebook import (
     LessonSourcePack,
     ManifestPassage,
     NotebookNote,
+    NotebookNoteList,
+    NotebookNoteVersion,
     NotebookSelectionRevision,
     ResearchBudget,
     ResearchRun,
@@ -106,6 +124,16 @@ from .notebook import (
     StudySession,
     TutorProposal,
     TutorTurn,
+)
+from .path import (
+    PathChangePreview,
+    PathChangeRequest,
+    PathStep,
+    ProgressCheck,
+    SkillPathVersion,
+    StepKind,
+    StepProgress,
+    StepState,
 )
 from .planning import (
     Activity,
@@ -136,6 +164,7 @@ from .profile import CandidateProfileVersion, Experience, ProfileCorrection
 from .requirements import GapRecord, JobSnapshot, Requirement
 from .research import ProposedResearchQuery, ResearchQueryProposal
 from .scope import Scope
+from .skill_profile import ProfileSkill, SelfReportedLevel, SkillProfileVersion
 from .sources import SourceSnapshot, SourceSpan
 
 #: JSON Schema dialect every exported file declares; matches pydantic's default dialect.
@@ -153,6 +182,9 @@ SCHEMA_V2_DIRECTORY: Final[Path] = SCHEMA_ROOT / "v2"
 #: Committed schema directory for the third publication set, added by the I2–I4 contract freeze.
 SCHEMA_V3_DIRECTORY: Final[Path] = SCHEMA_ROOT / "v3"
 
+#: Committed schema directory for the fourth publication set, added by the I5 goal-layer freeze.
+SCHEMA_V4_DIRECTORY: Final[Path] = SCHEMA_ROOT / "v4"
+
 #: Ordinal of the I2–I4 publication set, which is also its `v3` directory label.
 #:
 #: Not a wire contract version: every model in the set declares the unchanged
@@ -161,6 +193,16 @@ SCHEMA_V3_DIRECTORY: Final[Path] = SCHEMA_ROOT / "v3"
 #: distinct ordinal: `manifest_entries` and the drift report qualify a file by it, and two sets must
 #: never share one, or a committed file could be compared against another set's directory.
 I2_I4_SET_VERSION: Final[Literal[3]] = 3
+
+#: Ordinal of the I5 publication set, which is also its `v4` directory label.
+#:
+#: Not a wire contract version, for the same reason `I2_I4_SET_VERSION` is not one: every model in
+#: the set still declares the unchanged `CONTRACT_SCHEMA_VERSION` of 1, because the goal layer froze
+#: new documents rather than a new version of a published one (D-33). The value exists because a
+#: schema directory and its manifest entry need a distinct ordinal: `manifest_entries` and the drift
+#: report qualify a file by it, and two sets must never share one, or a committed file could be
+#: compared against another set's directory.
+I5_SET_VERSION: Final[Literal[4]] = 4
 
 #: A contract that is exported as one JSON Schema file.
 type SchemaTarget = type[StrictModel] | type[StrEnum] | FrozenEnumContract
@@ -384,6 +426,57 @@ SCHEMA_I2_I4_EXPORTS: Final[tuple[SchemaTarget, ...]] = (
     ResearchQueryProposal,
 )
 
+#: Every contract exported to `schema/v4/` — the additive I5 goal-layer contracts plan §7.1 froze.
+#:
+#: These are new documents, not new versions of a published one, so no v1, v2 or v3 file moves and
+#: no model here declares a wire version above 1 (D-33). The set is grouped by the module that owns
+#: each contract: the owner-scoped skill profile and its self-reported level (skill_profile), the
+#: versioned goal and its basis-labelled targets (goal), the derived path, its progress fold and its
+#: change preview (path), the derived goal gap (goal_gap), and the two reviewed catalogues a goal
+#: picker reads (catalog).
+#:
+#: Every new enum is exported here as well, unlike the v1 and v3 sets, which mirror their closed
+#: vocabularies through the models that use them. The reason is the card's own acceptance: the I5
+#: vocabularies are the contract the web client switches on — a goal type, a target basis, a
+#: self-reported level, a step kind, a step state and a gap state — so each publishes its own closed
+#: document and the client can validate one without holding a model.
+SCHEMA_I5_EXPORTS: Final[tuple[SchemaTarget, ...]] = (
+    # Skill profile: the owner-scoped, versioned self-report and its closed level vocabulary.
+    SelfReportedLevel,
+    ProfileSkill,
+    SkillProfileVersion,
+    # Goal: the closed goal and basis vocabularies, the labelled target and the version record.
+    GoalType,
+    TargetBasis,
+    GoalTarget,
+    Goal,
+    # Path: the derived path, its steps, the progress fold and the change preview (D-28–D-29, D-40).
+    StepKind,
+    StepState,
+    PathStep,
+    SkillPathVersion,
+    StepProgress,
+    ProgressCheck,
+    PathChangeRequest,
+    PathChangePreview,
+    # Goal gap: the derived coverage projection and its closed state vocabulary.
+    GoalGapState,
+    GoalGapItem,
+    GoalGap,
+    # Catalogues: the reviewed shared entities and the reviewed goal templates.
+    SkillCatalogEntry,
+    SkillCatalog,
+    GoalTemplateTarget,
+    GoalTemplate,
+    GoalTemplateCatalog,
+    # Source deletion: the content-free receipt of one removed source (B5.04).
+    DeleteSourceResult,
+    # Notes: the versioned private note and the newest-first listing the notes surface publishes
+    # (I5.14). Both are additive v4 documents, so the frozen v1 `NotebookNote` keeps its file.
+    NotebookNoteVersion,
+    NotebookNoteList,
+)
+
 
 @dataclass(frozen=True, slots=True)
 class SchemaSet:
@@ -431,8 +524,21 @@ SCHEMA_I2_I4_SET: Final[SchemaSet] = SchemaSet(
     exports=SCHEMA_I2_I4_EXPORTS,
 )
 
+#: The additive I5 publication set: the goal-layer documents plan §7.1 froze, published beside
+#: v1–v3 without moving one of their bytes.
+SCHEMA_I5_SET: Final[SchemaSet] = SchemaSet(
+    version=I5_SET_VERSION,
+    directory=SCHEMA_V4_DIRECTORY,
+    exports=SCHEMA_I5_EXPORTS,
+)
+
 #: Every committed set, in the order `export-schemas` writes them.
-SCHEMA_SETS: Final[tuple[SchemaSet, ...]] = (SCHEMA_V1_SET, SCHEMA_V2_SET, SCHEMA_I2_I4_SET)
+SCHEMA_SETS: Final[tuple[SchemaSet, ...]] = (
+    SCHEMA_V1_SET,
+    SCHEMA_V2_SET,
+    SCHEMA_I2_I4_SET,
+    SCHEMA_I5_SET,
+)
 
 
 @dataclass(frozen=True, slots=True)

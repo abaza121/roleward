@@ -1,13 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
-import { useId, useMemo } from "react";
-import type { JSX } from "react";
+import { useCallback, useId, useMemo, useState } from "react";
+import type { JSX, MouseEvent } from "react";
 import { useSession } from "../auth/sessionContext";
 import { privateQueryKey } from "../../api/queryKeys";
 import { readNotebook } from "../../api/notebook";
 import { LoadingState } from "../../components/LoadingState";
 import { EmptyState } from "../../components/EmptyState";
-import { AssessmentLink } from "./AssessmentLink";
-import { LessonPanel } from "./LessonPanel";
+import { useMediaQuery } from "../../components/useMediaQuery";
+import { Drawer } from "./Drawer";
+import { LessonCard } from "./LessonCard";
+import { NotebookRail } from "./NotebookRail";
 import { PanelFailure } from "./PanelFailure";
 import { PlanActivitiesPanel } from "./PlanActivitiesPanel";
 import { SourceInspector } from "./SourceInspector";
@@ -26,6 +28,16 @@ export type NotebookPageProps = {
   readonly journeyId: string;
 };
 
+/**
+ * The viewport below which the rail leaves the column and becomes a drawer.
+ *
+ * The value restates the `min-width: 60rem` breakpoint `NotebookPage.module.css` lays the third
+ * column out at, because the rail is a behavioural change and cannot be expressed in CSS alone: a
+ * closed rail drawer is not in the document and focus has to move into it when it opens. One value,
+ * written once, so the stylesheet and the behaviour cannot disagree.
+ */
+export const NARROW_NOTEBOOK_QUERY = "(max-width: 59.99rem)";
+
 /** The sentence the page shows when no session is presented. */
 const NO_SESSION =
   "No session is presented, so this page reads no recommendation, prepares no pack and starts no " +
@@ -40,9 +52,49 @@ const FAILURE_TITLES: Readonly<Record<BootstrapStep, string>> = {
   session: "The study session could not be started or resumed",
 };
 
+/** The one drawer the page has open, or null when every drawer is closed. */
+type OpenDrawer = "upload" | "research" | "activities" | "inspector" | "rail";
+
+/** Which drawer is open, the control that asked for it, and the two actions that change that. */
+type DrawerState = {
+  /** The drawer currently in the document, or null when none is. */
+  readonly open: OpenDrawer | null;
+  /**
+   * The control that opened the current drawer.
+   *
+   * Recorded at open time rather than looked up later, because a drawer returns focus to the control
+   * the learner actually activated and most of these drawers have more than one opener.
+   */
+  readonly opener: HTMLElement | null;
+  /** Opens one drawer, recording the activated control. */
+  readonly show: (drawer: OpenDrawer, opener: HTMLElement | null) => void;
+  /** Closes the open drawer, which returns focus to the recorded opener. */
+  readonly hide: () => void;
+};
+
 /**
- * The notebook and tutor page: the lesson, the rubric, the persistent conversation and the one
- * place a citation's exact passage is shown.
+ * Holds which drawer is open and the control that opened it.
+ * @returns The open drawer, its opener and the two actions.
+ */
+function useDrawerState(): DrawerState {
+  const [open, setOpen] = useState<OpenDrawer | null>(null);
+  const [opener, setOpener] = useState<HTMLElement | null>(null);
+
+  const show = useCallback((drawer: OpenDrawer, element: HTMLElement | null): void => {
+    setOpener(element);
+    setOpen(drawer);
+  }, []);
+
+  const hide = useCallback((): void => {
+    setOpen(null);
+  }, []);
+
+  return { open, opener, show, hide };
+}
+
+/**
+ * The notebook and tutor page: the tutor conversation as the main column with the lesson as a card
+ * in it, and one rail holding the sources and the private notes panel.
  *
  * The page owns no lesson, rubric, turn, citation or pack status of its own. It reads the progress
  * report, the plan's scheduled activities, then the pack, lesson and session for an activity the
@@ -53,25 +105,39 @@ const FAILURE_TITLES: Readonly<Record<BootstrapStep, string>> = {
  *
  * **The activity is chosen from the plan's read, not from its type.** The runtime's recommendation
  * may be a reading activity, which the lesson route refuses because the plan froze no rubric for
- * it. The activities panel lists every scheduled activity with its stored type and marks the one
- * this page teaches; an assessable activity that is not already being taught can be opened, which
- * re-runs the pack, lesson and session chain for that activity and its own objective.
+ * it. The activity list opens as a drawer from the lesson's context line: it lists every scheduled
+ * activity with its stored type and marks the one this page teaches, and an assessable activity
+ * that is not already being taught can be opened, which re-runs the pack, lesson and session chain
+ * for that activity and its own objective.
  *
- * The page also shares the notebook read with the sources panel and the upload flow, so the source
- * inspector's publisher, retrieval date, access state and rights come from the same record the
- * panel displays, and opening a passage never changes the panel's selection state.
+ * **Three columns, one navigation system.** The shell's own navigation stays the only navigation,
+ * so no destination is duplicated here and the rail is a region rather than a second menu. The
+ * chat column is a `main`-side region holding the lesson card and the conversation, and the rail is
+ * the `complementary` landmark holding `Sources` and `Your notes`. Below the breakpoint the rail
+ * becomes a drawer, so the conversation keeps the whole width.
+ *
+ * **Four drawers, not four more columns.** Source upload, the research and selection panel, the
+ * plan's activity list and the source inspector each open in a labelled dialog over the page. A
+ * citation marker opens the inspector itself, so one click still reaches any validated passage from
+ * the rail or from a tutor answer, and closing the drawer returns focus to the marker that opened
+ * it.
  * @param props Journey identifier the page studies.
- * @returns The page, its announced states and its five labelled regions when it is ready.
+ * @returns The page, its announced states and its three landmarks when it is ready.
  */
 export function NotebookPage({ journeyId }: NotebookPageProps): JSX.Element {
   const { session } = useSession();
   const bootstrap = useNotebookBootstrap({ journeyId, session });
   const inspector = useSourceInspector({ journeyId });
+  const drawers = useDrawerState();
+  const narrow = useMediaQuery(NARROW_NOTEBOOK_QUERY);
   const prefix = useId();
   const titleId = `${prefix}-title`;
   const failureTitleId = `${prefix}-failure-title`;
   const limitedStateTitleId = `${prefix}-limited-state-title`;
   const outcome = bootstrap.state.kind === "ready" ? bootstrap.state.outcome : null;
+  // The bootstrap reaches a ready state only for an activity the plan read proved assessable, so
+  // the card's rubric is what the learner's work is judged against and it opens by default.
+  const assessable = bootstrap.plan !== null && bootstrap.plan.chosen !== null;
 
   // The page, the sources panel and the upload flow read one notebook: the same key means one
   // request, and a committed selection or source invalidates it for all three.
@@ -92,6 +158,54 @@ export function NotebookPage({ journeyId }: NotebookPageProps): JSX.Element {
         pack: outcome?.preparation ?? null,
       }),
     [notebook.data, outcome],
+  );
+
+  // The inspector's two actions are stable callbacks, so they are named here and depended on
+  // directly: the hook returns a fresh model object on each render, which is not a dependency.
+  const { open: openPassage, close: closePassage } = inspector;
+
+  /**
+   * Opens the source inspector drawer for one citation's own stored passage.
+   * @param citation The citation whose passage the inspector reads.
+   * @param opener The marker that was activated, which regains focus when the drawer closes.
+   */
+  const openInspector = useCallback(
+    (citation: Parameters<typeof openPassage>[0], opener?: HTMLElement | null): void => {
+      openPassage(citation);
+      drawers.show("inspector", opener ?? focusedControl());
+    },
+    [drawers, openPassage],
+  );
+
+  const closeInspector = useCallback((): void => {
+    closePassage();
+    drawers.hide();
+  }, [closePassage, drawers]);
+
+  // A tutor answer's marker hands its citation back without the element, so the control that
+  // started the read is read from the document, which is what the drawer returns focus to.
+  const openTutorCitation = useCallback(
+    (citation: Parameters<typeof openPassage>[0]): void => {
+      openInspector(citation, focusedControl());
+    },
+    [openInspector],
+  );
+
+  const rail = outcome === null ? null : (
+    <NotebookRail
+      citations={outcome.start.lesson.citations}
+      journeyId={journeyId}
+      onOpenCitation={openInspector}
+      onOpenResearch={(event: MouseEvent<HTMLButtonElement>) =>
+        drawers.show("research", controlOf(event))
+      }
+      onOpenUpload={(event: MouseEvent<HTMLButtonElement>) =>
+        drawers.show("upload", controlOf(event))
+      }
+      session={session}
+      sources={notebook.data?.sources ?? null}
+      sourceOf={sourceOf}
+    />
   );
 
   return (
@@ -267,51 +381,182 @@ export function NotebookPage({ journeyId }: NotebookPageProps): JSX.Element {
         </section>
       ) : null}
 
-      {/* The plan's own activities, with the one this page teaches and the way to open another. */}
-      {session === null || bootstrap.plan === null ? null : (
-        <PlanActivitiesPanel
-          busy={bootstrap.state.kind === "reading"}
-          onChoose={bootstrap.chooseActivity}
-          plan={bootstrap.plan}
-        />
+      {/* The activity list stays reachable before a lesson exists: a plan that schedules no
+          assessable activity is exactly when its own list explains why, and the drawer below still
+          opens for it. In the ready state the same control is on the lesson's context line. */}
+      {session === null || bootstrap.plan === null || outcome !== null ? null : (
+        <div className={styles.actions}>
+          <button
+            className={styles.button}
+            onClick={(event) => drawers.show("activities", controlOf(event))}
+            type="button"
+          >
+            Choose a plan activity
+          </button>
+        </div>
       )}
 
-      {/* Ready: the pinned lesson, the conversation, the inspector and the source regions. */}
-      {session === null || outcome === null ? null : (
+      {/* The workspace: the tutor column, and the rail beside it on a wide viewport. */}
+      {outcome === null || session === null ? null : (
+        <div className={styles.workspace}>
+          <section aria-label="Tutor chat" className={styles.chatColumn}>
+            <LimitedBanner report={limitedReport(outcome)} />
+            {/* The lesson, as a card in the conversation, and the control that changes activity. */}
+            <LessonCard
+              activityControl={
+                <button
+                  className={styles.button}
+                  onClick={(event) => drawers.show("activities", controlOf(event))}
+                  type="button"
+                >
+                  Choose a plan activity
+                </button>
+              }
+              assessable={assessable}
+              journeyId={journeyId}
+              lesson={outcome.start.lesson}
+              rubric={outcome.start.rubric}
+              start={outcome.start}
+            />
+            {/* The rail is a drawer below the breakpoint, so its opener is offered there only. */}
+            {narrow ? (
+              <div className={styles.railOpener}>
+                <button
+                  className={styles.button}
+                  onClick={(event) => drawers.show("rail", controlOf(event))}
+                  type="button"
+                >
+                  Open the sources and your notes
+                </button>
+              </div>
+            ) : null}
+            <TutorChat
+              draft={outcome.start.session.draft ?? null}
+              csrfToken={session.csrf_token}
+              key={outcome.start.session.id}
+              lastTurn={outcome.start.last_turn ?? null}
+              lessonVersion={outcome.start.lesson.version}
+              objectiveId={outcome.start.lesson.objective_id}
+              onOpenCitation={openTutorCitation}
+              resumed={outcome.start.resumed}
+              sessionId={outcome.start.session.id}
+              sourceOf={sourceOf}
+            />
+          </section>
+
+          {/* The rail keeps its place in the document on a wide viewport and is a drawer below it.
+              It is a named complementary landmark, so one landmark jump reaches the sources the
+              lesson is taught from; on a narrow viewport the same content is the rail drawer. */}
+          {narrow ? null : (
+            <aside aria-label="Sources and your notes" className={styles.rail}>
+              {rail}
+            </aside>
+          )}
+        </div>
+      )}
+
+      {/* Drawers. Each is one labelled dialog over the page, opened from the control that asked. */}
+      {drawers.open === "activities" && bootstrap.plan !== null ? (
+        <Drawer
+          closeLabel="Close the plan activities drawer"
+          label="Plan activities"
+          onClose={drawers.hide}
+          opener={drawers.opener}
+        >
+          <PlanActivitiesPanel
+            busy={bootstrap.state.kind === "reading"}
+            onChoose={(activityId: string) => {
+              // Choosing replaces the lesson the page is teaching, so the drawer leaves with the
+              // page it belonged to rather than staying over a chain that is re-running.
+              bootstrap.chooseActivity(activityId);
+              drawers.hide();
+            }}
+            plan={bootstrap.plan}
+          />
+        </Drawer>
+      ) : null}
+
+      {outcome === null || session === null ? null : (
         <>
-          <LimitedBanner report={limitedReport(outcome)} />
-          <LessonPanel
-            lesson={outcome.start.lesson}
-            onOpenCitation={inspector.open}
-            rubric={outcome.start.rubric}
-            sourceOf={sourceOf}
-          />
-          {/* The one action into the assessment step, offered only in this ready state. */}
-          <AssessmentLink journeyId={journeyId} start={outcome.start} />
-          <TutorChat
-            draft={outcome.start.session.draft ?? null}
-            csrfToken={session.csrf_token}
-            key={outcome.start.session.id}
-            lastTurn={outcome.start.last_turn ?? null}
-            lessonVersion={outcome.start.lesson.version}
-            objectiveId={outcome.start.lesson.objective_id}
-            onOpenCitation={inspector.open}
-            resumed={outcome.start.resumed}
-            sessionId={outcome.start.session.id}
-            sourceOf={sourceOf}
-          />
-          <SourceInspector onClose={inspector.close} sourceOf={sourceOf} state={inspector.state} />
-          <SourcesPanel
-            activityId={outcome.chosen.activity_id}
-            journeyId={journeyId}
-            objectiveId={outcome.objectiveId}
-            session={session}
-          />
-          <SourceUpload journeyId={journeyId} session={session} />
+          {drawers.open === "upload" ? (
+            <Drawer
+              closeLabel="Close the source upload drawer"
+              label="Add a private source"
+              onClose={drawers.hide}
+              opener={drawers.opener}
+            >
+              <SourceUpload journeyId={journeyId} session={session} />
+            </Drawer>
+          ) : null}
+
+          {drawers.open === "research" ? (
+            <Drawer
+              closeLabel="Close the research and selection drawer"
+              label="Research and selection"
+              onClose={drawers.hide}
+              opener={drawers.opener}
+            >
+              <SourcesPanel
+                activityId={outcome.chosen.activity_id}
+                journeyId={journeyId}
+                objectiveId={outcome.objectiveId}
+                session={session}
+              />
+            </Drawer>
+          ) : null}
+
+          {drawers.open === "inspector" ? (
+            <Drawer
+              closeLabel="Close the source inspector drawer"
+              label="Source inspector"
+              onClose={closeInspector}
+              opener={drawers.opener}
+            >
+              <SourceInspector
+                onClose={closeInspector}
+                sourceOf={sourceOf}
+                state={inspector.state}
+              />
+            </Drawer>
+          ) : null}
+
+          {drawers.open === "rail" ? (
+            <Drawer
+              closeLabel="Close the sources and your notes drawer"
+              label="Sources and your notes"
+              onClose={drawers.hide}
+              opener={drawers.opener}
+            >
+              {rail}
+            </Drawer>
+          ) : null}
         </>
       )}
     </section>
   );
+}
+
+/**
+ * Reads the control one drawer-opening click came from.
+ * @param event The click on the control that opens a drawer.
+ * @returns The activated control.
+ */
+function controlOf(event: MouseEvent<HTMLButtonElement>): HTMLElement {
+  return event.currentTarget;
+}
+
+/**
+ * Reads the control that currently holds focus, when it is one.
+ *
+ * A citation marker opened from the transcript hands back its record without its element, so the
+ * focus ring is the record of which control started the read. Nothing is moved when no control is
+ * focused: the drawer then closes into the document rather than onto an element the reader never
+ * touched.
+ * @returns The focused control, or null when focus is not on one.
+ */
+function focusedControl(): HTMLElement | null {
+  const active = document.activeElement;
+  return active instanceof HTMLElement && active !== document.body ? active : null;
 }
 
 /**

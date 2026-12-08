@@ -1,12 +1,15 @@
-"""SQLite persistence for the rebuildable skill-state and readiness projections (I4.03, I4.05).
+"""SQLite persistence for the rebuildable skill-state, readiness and path-progress reads (I4–I5).
 
-The engine needs two families of derived rows from this adapter. `SqliteProjectionStore` implements
-`SkillProjectionStore`: the accepted evidence and observations of one skill at one scope together
-with the journal watermark they were read at, one stored projection row, and one idempotent write
-of a folded projection. `SqliteReadinessStore` implements `ReadinessStore`: one approved plan
+The engine needs three families of derived rows from this adapter. `SqliteProjectionStore`
+implements `SkillProjectionStore`: the accepted evidence and observations of one skill at one scope
+together with the journal watermark they were read at, one stored projection row, and one idempotent
+write of a folded projection. `SqliteReadinessStore` implements `ReadinessStore`: one approved plan
 version with the requirement, objective and stored skill-projection inputs of a readiness fold at
-one watermark, plus the idempotent readiness and next-action cache rows plan §7.2 reserves. Both
-sit behind engine ports, so the engine holds no SQL and no driver (ADR-001).
+one watermark, plus the idempotent readiness and next-action cache rows plan §7.2 reserves.
+`SqlitePathProgressStore` implements I5.07's `PathProgressStore`: one stored `skill_path` version
+with the approved plan and every recorded step fact — attempts, evaluations, accepted evidence,
+session records, exposure events and the journal's own skip/reopen events — at one watermark. All
+three sit behind engine ports, so the engine holds no SQL and no driver (ADR-001).
 
 What it reuses
 --------------
@@ -27,6 +30,9 @@ stamps. Replacing that with separate reads would let a commit land between the h
 produce a projection whose watermark does not cover its evidence. `readiness_records` follows the
 same shape: the head is read first, then the journey's active plan pointer, the exact plan version,
 the requirement and objective rows and every stored skill projection, all in that one transaction.
+`progress_records` is the third: the head, the stored path rows, the active plan pointer and its
+exact version, then the attempt, evaluation, evidence, session, exposure and step-event rows, all at
+one snapshot so a progress fold names a watermark that covers every fact it folded.
 
 The aggregate a record was minted under
 ---------------------------------------
@@ -63,12 +69,14 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterable
 from datetime import datetime
-from typing import Any, Final, NamedTuple
+from enum import StrEnum
+from typing import Any, Final, NamedTuple, cast
 
 from pydantic import ValidationError
 from sqlalchemy import ColumnElement, Connection, Engine, Row, Select, func, insert, select, update
 from sqlalchemy.engine import RowMapping
 
+from roleward.adapters.persistence.sqlite.journal import NewEvent, append
 from roleward.adapters.persistence.sqlite.metadata import EVENTS, JOURNEYS, PROJECTIONS, RECORDS
 from roleward.adapters.persistence.sqlite.store import (
     _RECORD_SELECT,  # pyright: ignore[reportPrivateUsage]
@@ -82,6 +90,7 @@ from roleward.adapters.persistence.sqlite.store import (
     write_transaction,
 )
 from roleward.engine.contracts.assessment import (
+    Attempt,
     Evaluation,
     EventWatermark,
     Observation,
@@ -92,6 +101,8 @@ from roleward.engine.contracts.enums import ErrorCode, RubricOutcome
 from roleward.engine.contracts.envelope import RecordVersion
 from roleward.engine.contracts.evidence import Evidence, EvidenceScope
 from roleward.engine.contracts.ids import AttemptId, PlanId, SkillId
+from roleward.engine.contracts.notebook import StudySession
+from roleward.engine.contracts.path import SkillPathVersion
 from roleward.engine.contracts.planning import LearningObjective, PlanVersion
 from roleward.engine.contracts.requirements import Requirement
 from roleward.engine.contracts.scope import Scope
@@ -112,6 +123,19 @@ from roleward.engine.runtime.evidence import (
     StoredProjection,
 )
 from roleward.engine.runtime.operation_registry import NextActionReport
+from roleward.engine.runtime.path_progress import (
+    EXPOSURE_RECORDED_EVENT,
+    PATH_STEP_AGGREGATE_TYPE,
+    PATH_STEP_REOPENED_EVENT,
+    PATH_STEP_SKIPPED_EVENT,
+    SKILL_PATH_PROJECTION_KIND,
+    PathStepSkip,
+    ProgressRecords,
+    StepEvent,
+    StepEventKind,
+)
+from roleward.engine.runtime.progress import SkillStateListing
+from roleward.engine.runtime.projection import JourneyMilestone
 from roleward.engine.runtime.readiness import (
     NEXT_ACTION_PROJECTION_KIND,
     READINESS_PROJECTION_KIND,
@@ -122,6 +146,7 @@ from roleward.engine.runtime.readiness import (
     StoredReadinessReport,
     report_key,
 )
+from roleward.engine.runtime.session import EXPOSURE_AGGREGATE_TYPE, ExposurePayload
 
 #: Columns one stored projection read selects, written out so a metadata change cannot widen them.
 _PROJECTION_SELECT: Final = select(
@@ -148,6 +173,42 @@ PROJECTION_WATERMARK_MESSAGE: Final[str] = (
     "the stored projection watermark column and its payload disagree, so neither can be trusted as "
     "the journal head this projection was built through"
 )
+
+
+#: Safe text a stored path row that is not a path version carries.
+INVALID_PATH_MESSAGE: Final[str] = (
+    "the stored path payload is not a learning-path version, so it cannot be read as derived state"
+)
+
+#: Safe text a stored path whose row hash no longer describes its payload carries.
+PATH_HASH_MESSAGE: Final[str] = (
+    "the stored path content hash does not describe its stored payload, so the row was changed "
+    "outside the path port"
+)
+
+#: Safe text a stored exposure event that is not one recorded exposure carries.
+INVALID_EXPOSURE_EVENT_MESSAGE: Final[str] = (
+    "the stored exposure event does not decode as one recorded exposure of an activity's lesson, "
+    "so it cannot be read as a completion"
+)
+
+#: Safe text a stored skip or reopen event that is not one learner step act carries.
+INVALID_STEP_EVENT_MESSAGE: Final[str] = (
+    "the stored step event does not decode as one explicit skip or reopen of a path step, so it "
+    "cannot be folded into a step state"
+)
+
+
+class _PathStepSkipped(StrEnum):
+    """The documented `path_step_skipped` journal step, named locally for the append it feeds.
+
+    C3's `JourneyMilestone` folds only the three journey steps a progress list shows, so this module
+    cannot add a member to it. `append` reads only the value's `.value` and applies its own scope,
+    duplicate and canonical-encoding rules to the payload, which is exactly how the session adapter
+    names the exposure step it writes.
+    """
+
+    PATH_STEP_SKIPPED = PATH_STEP_SKIPPED_EVENT
 
 
 class SqliteProjectionStore:
@@ -221,6 +282,49 @@ class SqliteProjectionStore:
             watermark=watermark,
             evidence=tuple(sorted(accepted, key=_evidence_id)),
             observations=tuple(sorted(observations, key=lambda item: item.id)),
+        )
+
+    def journey_skill_states(self, scope: Scope) -> SkillStateListing:
+        """Read every stored skill-state projection of one journey at one watermark (I5.08).
+
+        US-14's progress read reports skill evidence row by row, so it needs the journey's whole
+        `skill_state` family rather than one skill at one scope. The head is read first, so the
+        transaction's snapshot is fixed by it and every row returned was committed at or below the
+        watermark the report names; the rows themselves are decoded through the same codec the
+        single-row read uses, so a payload changed outside the projection port is still refused.
+
+        Args:
+            scope: Journey-scoped authorisation; its owner and journey filter both statements.
+
+        Returns:
+            The journal head and every stored projection of the journey, ordered by skill
+            identifier, then by the row's own watermark and scope so two reads of one state agree.
+
+        Raises:
+            ValueError: If the scope names no journey; a projection belongs to one journey.
+            InvalidDocumentFailure: If a stored row no longer decodes as a skill projection, or
+                disagrees with its key, content hash or watermark column, or if the journal head is
+                not a non-negative integer.
+        """
+        _require_journey_scope(scope)
+        with read_transaction(self._engine) as connection:
+            # The head is read first so the transaction's snapshot is fixed by it: every row read
+            # below was committed at or below the watermark the report will claim.
+            head = connection.execute(_watermark_statement(scope)).one()
+            rows = connection.execute(_skill_projection_statement(scope)).mappings().all()
+        watermark = _require_watermark(head[0])
+        return SkillStateListing(
+            watermark=watermark,
+            projections=tuple(
+                sorted(
+                    (_readiness_skill_projection(row) for row in rows),
+                    key=lambda projection: (
+                        projection.skill_id,
+                        projection.watermark,
+                        projection.scope,
+                    ),
+                )
+            ),
         )
 
     def stored_projection(
@@ -625,6 +729,175 @@ class SqliteReadinessStore:
         )
 
 
+class SqlitePathProgressStore:
+    """`PathProgressStore` over the `projections`, `records` and `events` tables (I5.07).
+
+    One instance wraps one engine and caches no row, so it is safe to build per request while the
+    engine and its pool are shared. It owns no clock, no identifier factory and no transaction
+    outside the short read one its single method opens.
+
+    Args:
+        engine: Engine returned by ``create_sqlite_engine``, already migrated to revision `0006`.
+    """
+
+    def __init__(self, engine: Engine) -> None:
+        """Store the engine every statement runs on.
+
+        Args:
+            engine: Engine returned by ``create_sqlite_engine``.
+        """
+        self._engine = engine
+
+    def progress_records(
+        self,
+        scope: Scope,
+        *,
+        path_version: RecordVersion | None,
+        plan_version: RecordVersion | None,
+    ) -> ProgressRecords:
+        """Read one path version, its approved plan and every recorded step fact at one watermark.
+
+        The read order is the contract. The head is read first, so the transaction's snapshot is
+        fixed by it and every row below was committed at or below the watermark the fold stamps. The
+        path rows, the active plan pointer and the exact plan version then follow, and only then the
+        recorded facts a step's state depends on, so a commit landing mid-read can never produce a
+        fold whose watermark does not cover the facts it reports.
+
+        The exposure and step-event rows are journal rows rather than records: an exposure is the
+        one event IDD §5.2 row 7 lets a completion rest on, and a skip or reopen is the learner's
+        own act rather than a record an operation commits. They are read here rather than through a
+        second journal handle so the whole fold rests on one snapshot.
+
+        Args:
+            scope: Journey-scoped authorisation; its owner and journey filter every statement.
+            path_version: Exact path version to fold, or `None` for the journey's current one.
+            plan_version: Exact approved plan version to read, or `None` for the active one.
+
+        Returns:
+            The journal head and the fold inputs, ordered by identifier — or `event_seq` for the
+            journal rows — so two folds of one record set fold the same values in the same order.
+
+        Raises:
+            ValueError: If the scope names no journey; progress belongs to one journey.
+            NotFoundFailure: If the journey holds no such path version, no path at all, no active
+                plan pointer or no such plan version. A foreign journey holds no row of this owner,
+                so it answers the identical failure an absent document does (D-06).
+            InvalidDocumentFailure: If a stored row no longer decodes as its contract, if a stored
+                path row disagrees with its watermark column, or if the journal head is not a
+                non-negative integer.
+        """
+        _require_journey_scope(scope)
+        with read_transaction(self._engine) as connection:
+            # The head is read first so the transaction's snapshot is fixed by it: every row read
+            # below was committed at or below the watermark the fold will claim.
+            head = connection.execute(_watermark_statement(scope)).one()
+            path = _stored_path(connection, scope, path_version)
+            plan = _progress_plan(connection, scope, plan_version)
+            attempt_rows = connection.execute(_record_statement(scope, RecordType.ATTEMPT)).all()
+            evaluation_rows = connection.execute(
+                _record_statement(scope, RecordType.EVALUATION)
+            ).all()
+            evidence_rows = connection.execute(_record_statement(scope, RecordType.EVIDENCE)).all()
+            session_rows = connection.execute(_record_statement(scope, RecordType.SESSION)).all()
+            exposure_rows = (
+                connection.execute(_progress_event_statement(scope, EXPOSURE_RECORDED_EVENT))
+                .mappings()
+                .all()
+            )
+            step_rows = (
+                connection.execute(
+                    _progress_event_statement(
+                        scope,
+                        PATH_STEP_SKIPPED_EVENT,
+                        PATH_STEP_REOPENED_EVENT,
+                    )
+                )
+                .mappings()
+                .all()
+            )
+        watermark = _require_watermark(head[0])
+        aggregates = _aggregates_by_attempt(evaluation_rows)
+        evidence: list[AcceptedEvidence] = []
+        for row in evidence_rows:
+            record = _require_payload(_decode_record(row), Evidence)
+            aggregate = None if record.attempt_id is None else aggregates.get(record.attempt_id)
+            evidence.append(AcceptedEvidence(evidence=record, aggregate=aggregate))
+        return ProgressRecords(
+            watermark=watermark,
+            path=path,
+            plan=plan,
+            attempts=tuple(
+                sorted(
+                    (_require_payload(_decode_record(row), Attempt) for row in attempt_rows),
+                    key=lambda attempt: attempt.id,
+                )
+            ),
+            evaluations=tuple(
+                sorted(
+                    (_require_payload(_decode_record(row), Evaluation) for row in evaluation_rows),
+                    key=lambda evaluation: evaluation.id,
+                )
+            ),
+            evidence=tuple(sorted(evidence, key=_evidence_id)),
+            sessions=tuple(
+                sorted(
+                    (_require_payload(_decode_record(row), StudySession) for row in session_rows),
+                    key=lambda session: session.id,
+                )
+            ),
+            exposures=tuple(_progress_exposure(row) for row in exposure_rows),
+            step_events=tuple(_progress_step_event(row) for row in step_rows),
+        )
+
+    def record_step_skip(self, scope: Scope, request: PathStepSkip) -> bool:
+        """Append one step-skip event unless this `(path_version, step_key)` pair is a replay.
+
+        The order inside the one write transaction is the contract, and it is one write followed by
+        the read the caller performs:
+
+        1. The replay guard reads the journal for a `path_step_skipped` row of this scope whose
+           payload names the same `path_version` and `step_key`. It reads rather than assumes
+           uniqueness — the journal has no constraint to lean on, because one step key may be
+           skipped again under a later path version — and it runs inside the write transaction, so
+           a concurrent duplicate cannot slip between the check and the append.
+        2. Only when that read found nothing is one `path_step_skipped` event appended, carrying
+           the step key, the path version and the recorded reason.
+
+        The row is committed by the transaction the caller's fold then reads, so the refreshed
+        `ProgressCheck` sees the event it just wrote instead of a snapshot taken before it. Nothing
+        else is written: no step row, no evidence and no skill projection, because ADR-014 §7 makes
+        a skip a recorded learner act rather than a state edit.
+
+        Args:
+            scope: Journey-scoped authorisation; a skip belongs to one journey.
+            request: The prepared event, step key, path version, reason and commit instant.
+
+        Returns:
+            True when this call appended the event, False when one for the same path version and
+            step key was already journaled, in which case nothing was written and the caller's
+            refreshed fold is byte-identical to the previous one.
+
+        Raises:
+            ValueError: If the scope names no journey, or `request` is not a `PathStepSkip`.
+            NotFoundFailure: If the scope names a journey this owner does not have. A foreign
+                journey and an unknown one raise the identical failure, before anything is appended.
+            InvalidDocumentFailure: If an existing row of this pair is not one coherent step event.
+        """
+        if type(request) is not PathStepSkip:
+            raise ValueError("record_step_skip needs one PathStepSkip")
+        _require_journey_scope(scope)
+        with write_transaction(self._engine) as connection:
+            if _step_skip_exists(connection, scope, request):
+                return False
+            append(
+                connection,
+                scope,
+                _step_skip_event(request),
+                occurred_at=request.occurred_at,
+            )
+            return True
+
+
 def _active_plan_statement(scope: Scope) -> Select[*tuple[Any, ...]]:
     """Build the statement that reads one journey's active plan pointer.
 
@@ -663,6 +936,331 @@ def _plan_statement(scope: Scope, plan_id: str, version: RecordVersion) -> Selec
         RECORDS.c.record_id == plan_id,
         RECORDS.c.version == version,
     )
+
+
+def _stored_path(
+    connection: Connection, scope: Scope, version: RecordVersion | None
+) -> SkillPathVersion:
+    """Read one stored `skill_path` row and prove it is the path its key names.
+
+    The path is a derived projection keyed by the versions it was derived from, so its page key is
+    not an identifier a caller supplies: the row is selected by family and, when the caller pinned
+    one, by the version the payload itself declares. A pinned version that is not stored answers the
+    same not-found an absent path does, so a pin cannot be used as an existence oracle.
+
+    Args:
+        connection: Connection inside the caller's read transaction.
+        scope: Journey-scoped authorisation; a foreign journey reads no row.
+        version: Exact path version to read, or `None` for the journey's current one.
+
+    Returns:
+        The decoded path, after its content hash and declared version were verified.
+
+    Raises:
+        NotFoundFailure: If the scope holds no path row, or none at the pinned version.
+        InvalidDocumentFailure: If the stored payload does not decode as a path, disagrees with its
+            own content hash, or declares another version than the pinned one.
+    """
+    rows = connection.execute(_path_statement(scope)).mappings().all()
+    if not rows:
+        raise NotFoundFailure()
+    paths = tuple(_stored_path_row(row) for row in rows)
+    if version is None:
+        # The current path is the highest stored version: a path change commits a new version and
+        # leaves the earlier one readable rather than replacing it.
+        return max(paths, key=lambda path: path.version)
+    for path in paths:
+        if path.version == version:
+            return path
+    raise NotFoundFailure()
+
+
+def _path_statement(scope: Scope) -> Select[*tuple[Any, ...]]:
+    """Build the statement that lists every stored path version of one scope.
+
+    Args:
+        scope: Journey-scoped authorisation.
+
+    Returns:
+        The projection rows of the `skill_path` family, ordered by page key so two reads of one
+        state return the same rows in the same order. A path document is small, so listing the
+        family and choosing the pinned version in the caller keeps the read to one statement.
+    """
+    return (
+        select(
+            PROJECTIONS.c.key,
+            PROJECTIONS.c.watermark,
+            PROJECTIONS.c.payload,
+            PROJECTIONS.c.content_hash,
+        )
+        .where(
+            PROJECTIONS.c.owner_id == scope.owner_id,
+            PROJECTIONS.c.journey_id == scope.journey_id,
+            PROJECTIONS.c.kind == SKILL_PATH_PROJECTION_KIND,
+        )
+        .order_by(PROJECTIONS.c.key)
+    )
+
+
+def _stored_path_row(row: RowMapping) -> SkillPathVersion:
+    """Decode one stored path row and prove its content hash describes its payload.
+
+    The document's own `content_hash` is the digest of its steps and `SkillPathVersion`'s validator
+    re-derives it on decode, so a row whose steps were edited cannot pass. The row's own digest is
+    the payload's canonical bytes, exactly as every other `projections` family stores it, and
+    comparing the two is what proves the row was written through the path port.
+
+    Args:
+        row: Mapping row of the path list select.
+
+    Returns:
+        The decoded and verified path version.
+
+    Raises:
+        InvalidDocumentFailure: If the payload does not decode as a path, or its stored row hash no
+            longer describes the stored payload. A row changed outside the path port is a document
+            failure rather than a served path.
+    """
+    try:
+        path = SkillPathVersion.model_validate(row.payload)
+    except ValidationError as error:
+        raise InvalidDocumentFailure(INVALID_PATH_MESSAGE, field="payload") from error
+    if payload_content_hash(path.model_dump(mode="json")) != _require_text(
+        row.content_hash, field="content_hash"
+    ):
+        raise InvalidDocumentFailure(PATH_HASH_MESSAGE, field="content_hash")
+    _require_watermark(row.watermark)
+    return path
+
+
+def _progress_plan(
+    connection: Connection, scope: Scope, version: RecordVersion | None
+) -> PlanVersion:
+    """Read the approved plan version a progress fold resolves its steps against.
+
+    Args:
+        connection: Connection inside the caller's read transaction.
+        scope: Journey-scoped authorisation; a foreign journey reads no pointer.
+        version: Exact plan version to read, or `None` for the journey's active one.
+
+    Returns:
+        The stored plan version, decoded and proved against the version its row carries.
+
+    Raises:
+        NotFoundFailure: If the journey is invisible, holds no active plan pointer or holds no
+            record at the requested version. A foreign journey and an unknown one answer the same.
+        InvalidDocumentFailure: If a pointer or stored row does not decode, or the payload declares
+            another version than its row.
+    """
+    pointer = connection.execute(_active_plan_statement(scope)).mappings().one_or_none()
+    if pointer is None:
+        raise NotFoundFailure()
+    plan_id_value = pointer.active_plan_id
+    plan_version_value = pointer.active_plan_version
+    if plan_id_value is None or plan_version_value is None:
+        raise NotFoundFailure()
+    plan_id = _require_text(plan_id_value, field="active_plan_id")
+    active_version = _require_positive_int(
+        plan_version_value, field="active_plan_version", record_id=None
+    )
+    selected_version = active_version if version is None else version
+    plan_row = connection.execute(_plan_statement(scope, plan_id, selected_version)).one_or_none()
+    if plan_row is None:
+        raise NotFoundFailure()
+    plan = _require_payload(_decode_record(plan_row), PlanVersion)
+    if plan.version != selected_version:
+        raise InvalidDocumentFailure(
+            "the stored plan payload does not declare the version its row does",
+            record_id=plan_id,
+            field="version",
+        )
+    return plan
+
+
+def _progress_event_statement(scope: Scope, *event_types: str) -> Select[*tuple[Any, ...]]:
+    """Build the statement that reads one scope's journal rows of the given event types.
+
+    Args:
+        scope: Journey-scoped authorisation; a foreign journey reads no row.
+        *event_types: The `events.event_type` values the read wants, one or more.
+
+    Returns:
+        The journal columns a step fold reads, ordered by `event_seq` so the latest event for one
+        step key is decided by the sequence rather than by row order.
+    """
+    return (
+        select(
+            EVENTS.c.event_seq,
+            EVENTS.c.event_type,
+            EVENTS.c.aggregate_type,
+            EVENTS.c.aggregate_id,
+            EVENTS.c.payload,
+        )
+        .where(
+            EVENTS.c.owner_id == scope.owner_id,
+            EVENTS.c.journey_id == scope.journey_id,
+            EVENTS.c.event_type.in_(event_types),
+        )
+        .order_by(EVENTS.c.event_seq)
+    )
+
+
+def _progress_exposure(row: RowMapping) -> ExposurePayload:
+    """Decode one recorded exposure event's payload.
+
+    Args:
+        row: Mapping row of the exposure event select.
+
+    Returns:
+        The exposure payload, after its aggregate type was proved to be the activity it names.
+
+    Raises:
+        InvalidDocumentFailure: If the payload does not decode as one exposure, or the row's
+            aggregate is not the activity the payload reports.
+    """
+    try:
+        payload = ExposurePayload.model_validate(row.payload)
+    except ValidationError as error:
+        raise InvalidDocumentFailure(INVALID_EXPOSURE_EVENT_MESSAGE, field="payload") from error
+    if _require_text(row.aggregate_type, field="aggregate_type") != EXPOSURE_AGGREGATE_TYPE:
+        raise InvalidDocumentFailure(INVALID_EXPOSURE_EVENT_MESSAGE, field="aggregate_type")
+    if _require_text(row.aggregate_id, field="aggregate_id") != payload.activity_id:
+        raise InvalidDocumentFailure(INVALID_EXPOSURE_EVENT_MESSAGE, field="aggregate_id")
+    return payload
+
+
+def _step_skip_exists(connection: Connection, scope: Scope, request: PathStepSkip) -> bool:
+    """Report whether this `(path_version, step_key)` pair is already journaled.
+
+    The check is a scoped read of the journal rather than a uniqueness assumption: the `events`
+    table has no constraint on a payload member, and a step key may legitimately be skipped again
+    under a later path version, so "one skip per path version and step" is a rule this read states
+    and not one the schema enforces. It runs inside the caller's write transaction, so the same
+    `BEGIN IMMEDIATE` lock that rejects a concurrent append is held while it decides.
+
+    Args:
+        connection: Connection inside the caller's write transaction.
+        scope: Journey-scoped authorisation; a foreign journey reads no row at all.
+        request: The prepared skip, whose step key and path version are the pair compared.
+
+    Returns:
+        True when this scope already holds a `path_step_skipped` event for the pair, so the caller
+        must append nothing.
+
+    Raises:
+        InvalidDocumentFailure: If a matching row's payload is not the mapping an event carries, or
+            its recorded path version is not a positive integer. A row changed outside the journal
+            is a document failure rather than a replay.
+    """
+    rows = (
+        connection.execute(
+            _progress_event_statement(scope, PATH_STEP_SKIPPED_EVENT).where(
+                EVENTS.c.aggregate_id == request.step_key
+            )
+        )
+        .mappings()
+        .all()
+    )
+    for row in rows:
+        payload = _step_event_payload(row.payload)
+        if payload.get("step_key") != request.step_key:
+            continue
+        recorded = payload.get("path_version")
+        if recorded is not None and not isinstance(recorded, int):
+            raise InvalidDocumentFailure(INVALID_STEP_EVENT_MESSAGE, field="path_version")
+        if recorded == request.path_version:
+            return True
+    return False
+
+
+def _step_skip_event(request: PathStepSkip) -> NewEvent:
+    """Build the journal event one recorded skip is written as.
+
+    Args:
+        request: The prepared skip, whose step key, path version and reason the event carries.
+
+    Returns:
+        The journal event, filed under the documented `path_step_skipped` milestone with the step
+        key as its aggregate identifier and no aggregate version, because a skip is a learner act
+        rather than a versioned change of a record.
+    """
+    milestone = cast("JourneyMilestone", _PathStepSkipped.PATH_STEP_SKIPPED)
+    return NewEvent(
+        event_id=request.event_id,
+        event_type=milestone,
+        aggregate_type=PATH_STEP_AGGREGATE_TYPE,
+        aggregate_id=request.step_key,
+        payload={
+            "step_key": request.step_key,
+            "path_version": request.path_version,
+            "reason": request.reason,
+        },
+        aggregate_version=None,
+    )
+
+
+def _progress_step_event(row: RowMapping) -> StepEvent:
+    """Decode one committed skip or reopen event into the fold's own event value.
+
+    Args:
+        row: Mapping row of the step-event select.
+
+    Returns:
+        The step event, with the sequence SQLite assigned and the reason the learner stated when
+        the row carries one.
+
+    Raises:
+        InvalidDocumentFailure: If the row's event type is not one of the two learner acts, if the
+            payload names no `step_key`, or if the reason is not text.
+    """
+    event_type = _require_text(row.event_type, field="event_type")
+    if event_type == PATH_STEP_SKIPPED_EVENT:
+        kind = StepEventKind.SKIPPED
+    elif event_type == PATH_STEP_REOPENED_EVENT:
+        kind = StepEventKind.REOPENED
+    else:
+        raise InvalidDocumentFailure(INVALID_STEP_EVENT_MESSAGE, field="event_type")
+    payload = _step_event_payload(row.payload)
+    raw_step_key = payload.get("step_key")
+    if not isinstance(raw_step_key, str) or not raw_step_key.strip():
+        raise InvalidDocumentFailure(INVALID_STEP_EVENT_MESSAGE, field="step_key")
+    raw_reason = payload.get("reason")
+    if raw_reason is not None and not isinstance(raw_reason, str):
+        raise InvalidDocumentFailure(INVALID_STEP_EVENT_MESSAGE, field="reason")
+    raw_path_version = payload.get("path_version")
+    if raw_path_version is not None and not isinstance(raw_path_version, int):
+        raise InvalidDocumentFailure(INVALID_STEP_EVENT_MESSAGE, field="path_version")
+    return StepEvent(
+        step_key=raw_step_key,
+        kind=kind,
+        sequence=_require_positive_int(row.event_seq, field="event_seq", record_id=None),
+        reason=raw_reason if isinstance(raw_reason, str) and raw_reason.strip() else None,
+        path_version=raw_path_version,
+    )
+
+
+def _step_event_payload(value: object) -> dict[str, object]:
+    """Narrow one decoded event payload to the string-keyed mapping a step event carries.
+
+    Args:
+        value: Raw `events.payload` value, already decoded by the driver's JSON type.
+
+    Returns:
+        The payload as a plain dictionary whose keys are proven to be text, so a lookup cannot be
+        answered by a key the stored JSON could not have carried.
+
+    Raises:
+        InvalidDocumentFailure: If the value is not a mapping, or any key is not text. Canonical
+            JSON always has text keys, so a row that fails this was written outside the journal.
+    """
+    if not isinstance(value, dict):
+        raise InvalidDocumentFailure(INVALID_STEP_EVENT_MESSAGE, field="payload")
+    narrowed: dict[str, object] = {}
+    for key, item in cast("dict[object, object]", value).items():
+        if not isinstance(key, str):
+            raise InvalidDocumentFailure(INVALID_STEP_EVENT_MESSAGE, field="payload")
+        narrowed[key] = item
+    return narrowed
 
 
 def _skill_projection_statement(scope: Scope) -> Select[*tuple[Any, ...]]:

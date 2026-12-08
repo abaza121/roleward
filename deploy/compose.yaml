@@ -1,0 +1,133 @@
+# Local production shape for Roleward (plan section 7.6, decision D-34).
+#
+# This file is not a deployment. It runs the reviewed images on one machine, over plain HTTP, on a
+# private bridge network, with a SQLite file on a named volume. No cloud provider, domain, TLS
+# certificate, managed database or worker topology is chosen here; those stay CP15 owner-gated.
+# `deploy/README.md` states the limitations and the commands a developer runs.
+#
+# Every value below is read as `${VAR:-default}` so a developer can override it from the shell or from
+# a gitignored `deploy/.env` without editing this file. The defaults are the safe ones: fixture model
+# mode, no provider key, no credential of any kind. Nothing here may name a real secret, and the API
+# image intentionally receives no `ROLEWARD_LLM_API_KEY`: the fixture mode this shape runs needs none.
+#
+# Nothing passes the repository's root `.env` into a container. That file holds the live-model key, and
+# an `env_file:` reference would hand it to a process that has no use for it in fixture mode. The three
+# deployment variables this file interpolates are documented in the root `.env.example` and are read
+# from the shell or from `deploy/.env`, which compose loads for interpolation only.
+name: roleward-local
+
+services:
+  # One-shot schema step. It runs the two commands the repository already documents — the manifest
+  # check that keeps a changed revision a reviewed decision, then `alembic upgrade head` — and it runs
+  # them before anything serves a request. A start never migrates (see `roleward/api/__main__.py`), so
+  # this service is the only thing that changes the schema, and `api` waits for it to *complete
+  # successfully* rather than merely to start. `sh -c` with `&&` means a failed check stops before
+  # the upgrade and a failed upgrade exits non-zero, which is what makes the condition meaningful:
+  # `api` cannot start against an unmigrated database.
+  migrate:
+    build:
+      # The context is the repository root because fixture mode reads `evaluations/`; the Dockerfile
+      # copies only the backend sources, `alembic.ini` and that reviewed corpus, so nothing else in
+      # the context can enter a layer. `deploy/Dockerfile.dockerignore` bounds the transfer.
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: roleward-api:local
+    # No restart policy: this service is meant to run once and exit. `docker compose up` reports the
+    # completed container, and `--exit-code-from` is unnecessary because a failure is visible here.
+    restart: "no"
+    working_dir: /app/backend
+    command:
+      - sh
+      - -c
+      - python -m roleward.dev check-migrations && alembic upgrade head
+    environment:
+      # The one database selector the application and Alembic both read. The container path is what
+      # the image already defaults to; naming it here keeps the volume mount and the setting visibly
+      # paired, so a reader can see the file the migrations write is the file the API opens. The
+      # private storage tree needs no entry: the image defaults it to `/app/data/private`, on the same
+      # volume, and a second variable for it would be a knob with one correct value.
+      ROLEWARD_DB_PATH: ${ROLEWARD_DEPLOY_DB_PATH:-/app/data/roleward.sqlite3}
+    volumes:
+      - roleward-data:/app/data
+
+  # The API container. It serves on the image's exposed port 8000, behind no reverse proxy except the
+  # web container's same-origin `/api/` forward, and its health check is the application's own
+  # `/healthz` — which reads no database, filesystem or provider.
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: roleward-api:local
+    restart: unless-stopped
+    environment:
+      # Fixture mode is the default in `.env.example` and needs no provider, so this shape can start
+      # with no key at all. `ROLEWARD_ENV=dev` enables the dev-only fixture routes the browser shell's
+      # fixture screen calls; it is the value the settings documentation says turns that flag on.
+      ROLEWARD_ENV: ${ROLEWARD_ENV:-dev}
+      ROLEWARD_LLM_MODE: ${ROLEWARD_LLM_MODE:-fixture}
+      ROLEWARD_DB_PATH: ${ROLEWARD_DEPLOY_DB_PATH:-/app/data/roleward.sqlite3}
+      ROLEWARD_TELEMETRY_MODE: ${ROLEWARD_TELEMETRY_MODE:-off}
+    ports:
+      # Host port 8000, so a developer's existing `http://127.0.0.1:8000` habits and the documented
+      # URL keep working. It is bound to the loopback interface only — publishing on `0.0.0.0` would
+      # put an unauthenticated fixture API on every interface of the machine, and no TLS or access
+      # control exists in this shape to justify that.
+      - "127.0.0.1:${ROLEWARD_DEPLOY_API_PORT:-8000}:8000"
+    volumes:
+      - roleward-data:/app/data
+    depends_on:
+      migrate:
+        # `service_completed_successfully`, not `service_started`: the API starts only after the
+        # migration process exited 0. A failed migration therefore leaves `api` unstarted instead of
+        # serving requests against a schema that does not exist.
+        condition: service_completed_successfully
+    healthcheck:
+      # Compose runs the image's own probe again rather than trusting it invisibly, so `docker compose
+      # ps` and `depends_on: service_healthy` both see the result. The command is the same one-liner
+      # the Dockerfile declares: no `curl`, no new package, and it checks the `status` the route's model
+      # declares rather than only an open socket.
+      test:
+        - CMD
+        - python
+        - -c
+        - "import json, urllib.request; body = json.load(urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)); raise SystemExit(0 if body.get('status') == 'ok' else 1)"
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+
+  # The built browser shell, served by nginx. The image builds `frontend/dist` from the reviewed
+  # lockfile and serves only those files.
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/web.Dockerfile
+    image: roleward-web:local
+    restart: unless-stopped
+    ports:
+      # Host port 8080 on the loopback interface: plain HTTP, local only, no TLS and no domain.
+      - "127.0.0.1:${ROLEWARD_DEPLOY_WEB_PORT:-8080}:80"
+    depends_on:
+      api:
+        # The shell's bundle is static, so this is not a build-order need; it is what makes `up`
+        # report a working pair rather than a page whose `/api/` forward answers 502 for a minute.
+        condition: service_healthy
+    healthcheck:
+      # nginx answering its own liveness endpoint proves the server can serve a request. It is not a
+      # dependency check: the document root and the API are not touched. Only short flags are used,
+      # because the nginx Alpine image's `/usr/bin/wget` is BusyBox's, which has no `--tries` or
+      # `--timeout` long option: `-q` silences the progress output, `-T 2` bounds the read and
+      # `-O /dev/null` discards the body. The probe also asserts the body, not only the exit status.
+      test:
+        - CMD-SHELL
+        - test "$(wget -q -T 2 -O - http://127.0.0.1/nginx-health)" = ok || exit 1
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+volumes:
+  # One named volume holds the single writable directory: the SQLite database, its `-wal`/`-shm`
+  # companions and the private storage tree. `docker compose down -v` is therefore the one command
+  # that discards local data, which `deploy/README.md` states explicitly.
+  roleward-data:

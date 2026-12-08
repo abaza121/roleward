@@ -1,0 +1,123 @@
+{
+  "corpus": {
+    "annotation_scenario": "backend-01",
+    "corpus_manifest": "evaluations/manifests/corpus.i2-i4.v1.json",
+    "corpus_version": 1,
+    "domains": 3,
+    "expectations_file": "benchmark/i2-i4.expectations.v1.json",
+    "expectations_sha256": "d8799888c7536c04bb431dcc795a8bb0708de344cff533c2cf7c825060d365a3",
+    "manifest_sha256": "fd175c37c0fe86233b97d615e37d47c9c14583c4a61e80d076cdb36d61766343",
+    "packs": 12,
+    "passages": 27,
+    "questions": 24,
+    "scenario": "i2-i4"
+  },
+  "cost": {
+    "measured": false,
+    "reason": "offline fixture corpus; no provider call"
+  },
+  "failures": [
+    "assessment.agreement: case:attempt-1-in-memory-flag judged not_met, expected insufficient_evidence"
+  ],
+  "generated_at": "2026-12-07T00:44:12.710781+00:00",
+  "labels": {
+    "pending": 1,
+    "reviewed": 12
+  },
+  "latency": {
+    "measured": false,
+    "reason": "offline fixture corpus; no provider request was made, so no latency was observed"
+  },
+  "metrics": [
+    {
+      "denominator": 3,
+      "excluded": 0,
+      "failures": [
+        "case:attempt-1-in-memory-flag judged not_met, expected insufficient_evidence"
+      ],
+      "measured": true,
+      "name": "assessment.agreement",
+      "numerator": 2,
+      "rate": 0.6667,
+      "source": "roleward.engine.contracts.assessment.aggregate_criterion_results over backend/roleward/prompts/tasks/assessor/v1",
+      "unjudged": 0
+    },
+    {
+      "denominator": 3,
+      "excluded": 0,
+      "failures": [],
+      "measured": true,
+      "name": "assessment.critical_false_pass",
+      "numerator": 3,
+      "rate": 1.0,
+      "source": "roleward.engine.contracts.assessment.aggregate_criterion_results over backend/roleward/prompts/tasks/assessor/v1",
+      "unjudged": 0
+    },
+    {
+      "denominator": 1,
+      "excluded": 0,
+      "failures": [],
+      "measured": true,
+      "name": "citation.structural_validity",
+      "numerator": 1,
+      "rate": 1.0,
+      "source": "roleward.engine.library.citations.validate_citation over evaluations/scenarios/backend-01/citations.json",
+      "unjudged": 0
+    },
+    {
+      "denominator": 0,
+      "excluded": 0,
+      "failures": [],
+      "measured": false,
+      "name": "citation.support",
+      "numerator": 0,
+      "rate": null,
+      "source": "evaluations/benchmark/i2-i4.expectations.v1.json citation labels",
+      "unjudged": 1
+    },
+    {
+      "denominator": 8,
+      "excluded": 0,
+      "failures": [],
+      "measured": true,
+      "name": "plan.feasibility",
+      "numerator": 8,
+      "rate": 1.0,
+      "source": "roleward.engine.runtime.planning.schedule_plan over backend/roleward/prompts/tasks/planner/v1/response-backend-01.json",
+      "unjudged": 0
+    },
+    {
+      "denominator": 4,
+      "excluded": 0,
+      "failures": [],
+      "measured": true,
+      "name": "requirement_extraction.agreement",
+      "numerator": 4,
+      "rate": 1.0,
+      "source": "backend/roleward/prompts/tasks/analyse-job/v2/response-backend-01.json against evaluations/benchmark/i2-i4.expectations.v1.json requirement labels",
+      "unjudged": 0
+    },
+    {
+      "denominator": 4,
+      "excluded": 0,
+      "failures": [],
+      "measured": true,
+      "name": "requirement_provenance.coverage",
+      "numerator": 4,
+      "rate": 1.0,
+      "source": "backend/roleward/prompts/tasks/analyse-job/v2/response-backend-01.json",
+      "unjudged": 0
+    },
+    {
+      "denominator": 19,
+      "excluded": 5,
+      "failures": [],
+      "measured": true,
+      "name": "retrieval.recall_at_5",
+      "numerator": 19,
+      "rate": 1.0,
+      "source": "roleward.engine.runtime.notebook.retrieve_passages over evaluations/scenarios/i2-i4",
+      "unjudged": 0
+    }
+  ]
+}

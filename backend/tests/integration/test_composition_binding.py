@@ -84,6 +84,7 @@ from roleward.engine.runtime.operation_registry import (
     DELETE_JOURNEY,
     I2_I4_OPERATION_SPECS,
     I2_I4_OPERATIONS,
+    I5_OPERATIONS,
     PREPARE_SOURCE_PACK,
     RECORD_EXPOSURE,
     START_SESSION,
@@ -464,7 +465,7 @@ def test_every_catalogue_operation_is_bound_to_its_own_models(
     composed: BoundI2I4Composition,
 ) -> None:
     """Prove the composition binds all sixteen operations with the catalogue's own models."""
-    assert composed.composition.unbound_operations() == ()
+    assert composed.composition.unbound_operations() == I5_OPERATIONS
     assert composed.composition.operation_names() == ("describe_contracts", *I2_I4_OPERATIONS)
     for spec in I2_I4_OPERATION_SPECS:
         operation = composed.composition.registry.require(spec.name)

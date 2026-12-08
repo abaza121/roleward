@@ -226,6 +226,8 @@ from roleward.engine.contracts.enums import CoverageState, ErrorCode
 from roleward.engine.contracts.envelope import Usage
 from roleward.engine.contracts.ids import (
     ActivityId,
+    NoteId,
+    ObjectiveId,
     PackId,
     PlanId,
     RunId,
@@ -243,6 +245,9 @@ from roleward.engine.contracts.notebook import (
     LearningNotebook,
     LessonSourcePack,
     LessonSourcePackStatus,
+    NotebookNote,
+    NotebookNoteList,
+    NotebookNoteVersion,
     NotebookSelectionRevision,
     OmissionKind,
     PassageOrigin,
@@ -399,6 +404,16 @@ MAX_DOMAIN_HINTS: Final[int] = 3
 
 #: Longest public domain hint, in characters.
 MAX_DOMAIN_HINT_CHARS: Final[int] = 48
+
+#: Largest private note this module stores, in UTF-8 bytes.
+#:
+#: Plan §7.3 and D-42 bound a note at 8 KiB. The bound is on the encoded bytes rather than on the
+#: code points, because a note is stored exactly as the learner wrote it and the storage cost of
+#: the text is its byte length: a note of a thousand four-byte characters is a quarter of a
+#: megabyte of stored payload, and counting characters would let it through. A note over this bound
+#: is refused and never truncated, because a silently shortened note would store text the learner
+#: did not write.
+MAX_NOTE_TEXT_BYTES: Final[int] = 8 * 1024
 
 #: Instructional verbs a criterion usually opens with. They describe the assessment, not the facet.
 _INSTRUCTION_VERBS: Final[frozenset[str]] = frozenset(
@@ -832,6 +847,121 @@ class NotebookLibrary(Protocol):
             InvalidDocumentFailure: If a stored notebook row or a held source row no longer decodes.
             ValueError: If the scope names no journey, the payload names another journey, or
                 `created_at` is naive.
+        """
+        ...
+
+    def stored_note(self, scope: Scope, note_id: NoteId) -> StoredNote:
+        """Read one stored private note with the version it carries.
+
+        A note is a versioned `note:<uuid7>` record, not a column of the notebook row, so this is a
+        scoped record read rather than a notebook read. It exists on the library because the notes
+        operations read a note the same way they read a notebook: through the one adapter that owns
+        the scope predicates and the record codec.
+
+        Args:
+            scope: Owner and journey-scoped authorisation.
+            note_id: `note:<uuid7>` identifier to read.
+
+        Returns:
+            The stored note beside its current version.
+
+        Raises:
+            NotFoundFailure: If the identifier is not a note this caller's owner and journey scope
+                holds. A note of another owner, another journey and an unknown identifier raise the
+                identical failure, so a read is never an existence oracle (D-06/T22).
+            InvalidDocumentFailure: If the stored row does not decode as a `NotebookNote` beside a
+                positive version.
+            ValueError: If the scope names no journey; a note belongs to exactly one journey.
+        """
+        ...
+
+    def notes(self, scope: Scope) -> tuple[StoredNote, ...]:
+        """Return the private notes this scope's journey holds, newest first.
+
+        The order is the stored commit instant, which is row metadata rather than a note field, so
+        the adapter owns it: a note carries no timestamp of its own and this read must not invent
+        one. Each identifier appears once, because it names the current version of one note.
+
+        Args:
+            scope: Owner and journey-scoped authorisation.
+
+        Returns:
+            One entry per stored note, newest first. A journey with no notes returns an empty
+            tuple, and a note removed with its journey is simply absent.
+
+        Raises:
+            ValueError: If the scope names no journey; a note belongs to exactly one journey.
+            InvalidDocumentFailure: If a stored note row no longer decodes as a `NotebookNote`
+                beside a positive version.
+        """
+        ...
+
+    def reference_exists(self, scope: Scope, reference: str) -> bool:
+        """Report whether one optional reference a note names is held inside the scope.
+
+        A note may point at a source or an objective. Both are records the store already holds, so
+        the question is a scoped existence check rather than a second lookup path: the answer is
+        `False` for a reference another owner or another journey holds and for one nothing holds,
+        which is what keeps a save from being an existence oracle (D-06/T22).
+
+        Args:
+            scope: Owner and journey-scoped authorisation.
+            reference: `source:<uuid7>` or `objective:<slug>` value the note names.
+
+        Returns:
+            True only when this scope's owner and journey hold a record with that identifier.
+
+        Raises:
+            ValueError: If the scope names no journey; a note belongs to exactly one journey.
+            InvalidDocumentFailure: If the matched row does not decode as its record type.
+        """
+        ...
+
+    def commit_note(
+        self,
+        scope: Scope,
+        note: NotebookNote,
+        *,
+        expected_version: int | None,
+        notebook: LearningNotebook | None,
+        expected_notebook_version: int | None,
+        created_at: datetime,
+    ) -> int:
+        """Commit one note version and, when given, the notebook version that references it.
+
+        The two writes are one commit, in one transaction, because a note the notebook does not
+        reference would be unreachable through the panel it was written for, and a notebook
+        referencing a note nothing stores would be a dangling reference. Either both rows land or
+        neither does.
+
+        Args:
+            scope: Owner and journey the note belongs to.
+            note: The note payload to store. A create and an update carry the same payload shape;
+                the version is the row's, never the payload's.
+            expected_version: Version the caller read, or `None` when it asserts the note does not
+                exist yet. A stale expectation is refused rather than overwritten.
+            notebook: The notebook payload whose `note_ids` must reference this note, or `None` when
+                the journey does not need a new notebook version for this save.
+            expected_notebook_version: Version of the notebook row `notebook` replaces. It is
+                required exactly when `notebook` is given: a notebook write without the version it
+                replaces would overwrite a revision the learner has not seen.
+            created_at: Commit timestamp supplied by the operation's clock.
+
+        Returns:
+            The committed note version: `1` for a create, otherwise `expected_version + 1`.
+
+        Raises:
+            ConflictFailure: If the stored version differs from `expected_version`, including a
+                create for an identifier that already holds a version, or if the notebook moved on
+                from `expected_notebook_version`. Both versions travel in the details and nothing is
+                written.
+            NotFoundFailure: If the journey is not visible in the scope, or a snapshot or objective
+                reference the note names is not one this scope holds.
+            InvalidDocumentFailure: If a stored row no longer decodes, or the committed version
+                disagrees with the version the payload was built for.
+            ValueError: If the scope names no journey, the note names another journey, the notebook
+                payload and its expected version disagree about being present, or `created_at` is
+                naive.
         """
         ...
 
@@ -2319,6 +2449,37 @@ class StoredNotebook:
 
 
 @dataclass(frozen=True, slots=True)
+class StoredNote:
+    """One stored private note beside the version the store row carries.
+
+    `NotebookNote` has no version field because D-04 puts a record's version on the row, not inside
+    the payload. The notes surface must answer a version and compare an expected one, so the two
+    travel together here rather than in a payload that would have widened a published document.
+
+    Attributes:
+        note: The stored note: its identifier, its text exactly as written and its optional source
+            and objective references.
+        version: Version of the stored note row, at least 1. An update replaces it with
+            `version + 1` in the same statement that writes the new text.
+    """
+
+    note: NotebookNote
+    version: int
+
+    def __post_init__(self) -> None:
+        """Prove the row holds one note and a positive version.
+
+        Raises:
+            ValueError: If the payload is not a `NotebookNote` or the version is not a positive
+                integer. Both are adapter defects rather than learner outcomes.
+        """
+        if type(self.note) is not NotebookNote:
+            raise ValueError("a stored note carries one NotebookNote")
+        if type(self.version) is not int or self.version < 1:
+            raise ValueError("a stored note version is a positive integer")
+
+
+@dataclass(frozen=True, slots=True)
 class NotebookSelectionRequest:
     """One revision of one journey's notebook selection (LKRES §5; §6).
 
@@ -2477,6 +2638,371 @@ def select_notebook_sources(
         active_packs=notebook.active_packs,
         reason=request.reason,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class NotebookNoteRequest:
+    """One save of one private note, as the notes surface asks for it (LKRES §3, §8; plan §7.3).
+
+    A create and an update are the same request shape: `note_id` is `None` when the caller has no
+    note yet, and the operation mints one; it names the note being rewritten otherwise. The
+    expected version is the other half of that distinction — `None` asserts the note does not exist
+    yet, and a version asserts the one the learner read. Neither is accepted on the other path, so a
+    create can never silently overwrite a note and an update can never create one.
+
+    Attributes:
+        text: The learner's own text, stored exactly as written. The operation refuses a blank note
+            and one over `MAX_NOTE_TEXT_BYTES` encoded bytes, and never truncates either.
+        note_id: `note:<uuid7>` identifier of the note being rewritten, or `None` for a create.
+        expected_version: Version the caller read, or `None` for a create. A different stored
+            version is a `STALE_VERSION` refusal and the stored note is left exactly as it was.
+        source_id: Optional `source:<uuid7>` the note is attached to. It must be a source this
+            caller's owner and journey scope holds, or the save is `UNKNOWN_REFERENCE`.
+        objective_id: Optional objective the note was written against. It must be an objective this
+            scope holds, or the save is `UNKNOWN_REFERENCE`.
+    """
+
+    text: str
+    note_id: NoteId | None = None
+    expected_version: int | None = None
+    source_id: SourceId | None = None
+    objective_id: ObjectiveId | None = None
+
+    def __post_init__(self) -> None:
+        """Prove the request names one note or none, and a version consistent with that.
+
+        Raises:
+            ValueError: If the expected version is not a positive integer or `None`, or if the
+                identifier and the expectation disagree about whether this is a create. Both are
+                caller defects, refused before storage is read.
+        """
+        if self.expected_version is not None and (
+            type(self.expected_version) is not int or self.expected_version < 1
+        ):
+            raise ValueError("an expected note version is a positive integer, or None")
+        if (self.note_id is None) != (self.expected_version is None):
+            raise ValueError(
+                "a note save either creates a note, naming neither an identifier nor a version, "
+                "or updates the note it names at the version the learner read"
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class _NoteSave:
+    """The validated inputs one note save derives before it touches storage.
+
+    Attributes:
+        note_id: The identifier this save writes, minted for a create.
+        note: The payload to store, already carrying the identifier and the references.
+        notebook: The revised notebook payload that references this note, or `None` when the
+            journey's notebook already references it and needs no new version.
+        expected_notebook_version: Version of the notebook row `notebook` replaces, or `None`.
+    """
+
+    note_id: NoteId
+    note: NotebookNote
+    notebook: LearningNotebook | None
+    expected_notebook_version: int | None
+
+
+def save_note(
+    scope: Scope,
+    request: NotebookNoteRequest,
+    *,
+    library: NotebookLibrary,
+    clock: Callable[[], datetime],
+    new_note_id: Callable[[], NoteId],
+) -> StoredNote:
+    """Create or rewrite one private note and reference it from the journey's notebook.
+
+    A note is private preparation text, never assessment evidence (LKRES §3, §8): this operation
+    writes a `NotebookNote` and nothing else. It records no assistance, claims no method, appends no
+    event and returns no projection, so no fold can read the save as work done, and the note's
+    `note:<uuid7>` identifier cannot satisfy an `Evidence` record.
+
+    Four refusals are ordered so the cheapest and most private answer comes first:
+
+    1. The scope must name a journey, and the text must be blank-free and inside
+       `MAX_NOTE_TEXT_BYTES` encoded bytes. The text is never truncated and never echoed, so a
+       refusal states a length and no learner content.
+    2. A named source or objective must exist inside the caller's owner and journey scope, refused
+       as `UNKNOWN_REFERENCE`. Nothing is written for a reference this scope does not hold.
+    3. An update must name a note this scope holds, refused as the `NOT_FOUND` a scoped read
+       raises so a foreign identifier and an unknown one are indistinguishable.
+    4. An update must name the version the learner read. A different stored version is
+       `STALE_VERSION` with both versions, and the stored note keeps its text.
+
+    The note row and the notebook version that references it are one commit: a note nothing
+    references would be unreachable through the panel it was written for, and a notebook referencing
+    a note nothing stores would be a dangling reference. The identifier is added to the notebook's
+    `note_ids` exactly once, so a repeat save of the same note does not append it twice.
+
+    Args:
+        scope: Journey-scoped authorisation; a note belongs to exactly that journey.
+        request: The text, the optional references and the version the caller read.
+        library: Scoped storage for the note record and the notebook row.
+        clock: Operation clock, read once for this commit's timestamp.
+        new_note_id: Authority minting the `note:<uuid7>` identifier of a create. Identity stays
+            application-owned, so this operation never generates one itself.
+
+    Returns:
+        The stored note with the version the commit produced: `1` for a create.
+
+    Raises:
+        ValueError: If the scope is not journey-scoped, the request is not a
+            `NotebookNoteRequest`, the text is not text, or the minted identifier is not a
+            `note:<uuid7>` value.
+        ValidationFailure: `INVALID_DOCUMENT` when the note is blank or over its byte bound, and
+            `UNKNOWN_REFERENCE` when a named source or objective is not in this scope. Nothing was
+            written either way.
+        ConflictFailure: `STALE_VERSION` when the expected version is not the stored one,
+            including a create for an identifier that already holds a version. Both versions travel
+            in the details and the stored note is unchanged.
+        NotFoundFailure: If the journey is not visible in the caller's scope, or the note identifier
+            names another journey's note: the identical failure an unknown identifier raises.
+        InvalidDocumentFailure: If a stored note or notebook row no longer decodes.
+    """
+    journey_id = scope.journey_id
+    if journey_id is None:
+        raise ValueError("save_note needs a journey-scoped Scope")
+    if type(request) is not NotebookNoteRequest:
+        raise ValueError("save_note needs one NotebookNoteRequest")
+    text = _bounded_note_text(request.text)
+    if request.note_id is not None:
+        # An update proves the note exists inside this scope before anything is built, so another
+        # journey's note and an identifier nothing holds are refused as the one `NotFoundFailure` a
+        # scoped read raises. Without this the adapter's version check would answer `STALE_VERSION`
+        # for an absent note, which would tell the caller the identifier exists elsewhere (D-06).
+        library.stored_note(scope, request.note_id)
+    created_at = clock()
+    plan = _note_save_plan(
+        scope,
+        request,
+        text=text,
+        library=library,
+        new_note_id=new_note_id,
+    )
+    committed = library.commit_note(
+        scope,
+        plan.note,
+        expected_version=request.expected_version,
+        notebook=plan.notebook,
+        expected_notebook_version=plan.expected_notebook_version,
+        created_at=created_at,
+    )
+    expected = 1 if request.expected_version is None else request.expected_version + 1
+    if committed != expected:
+        raise InvalidDocumentFailure(
+            "the committed note version disagrees with the version this save names",
+            field="version",
+        )
+    return StoredNote(note=plan.note, version=committed)
+
+
+def list_notes(scope: Scope, *, library: NotebookLibrary) -> NotebookNoteList:
+    """Read the journey's private notes, newest first, with the version each one carries.
+
+    The read is journey-scoped inside the statement that fetches it, so a note of another owner or
+    another journey is never fetched and discarded. A note deleted with its journey is simply
+    absent from the listing rather than reported as a tombstone, because the journey's deletion is
+    what removed it (plan §6.5, the cascade on `records.journey_id`).
+
+    Nothing here folds, scores or counts: the listing publishes text the learner wrote and the
+    versions addressing it, so a note can never be read as evidence of anything.
+
+    Args:
+        scope: Journey-scoped authorisation.
+        library: Scoped storage that owns the ordering.
+
+    Returns:
+        The listing: `document_version` and one versioned note per stored note, newest first.
+
+    Raises:
+        ValueError: If the scope names no journey; a note belongs to exactly one journey.
+        InvalidDocumentFailure: If a stored note row no longer decodes.
+    """
+    if scope.journey_id is None:
+        raise ValueError("list_notes needs a journey-scoped Scope")
+    stored = library.notes(scope)
+    return NotebookNoteList(
+        document_version=_listing_version(stored),
+        notes=tuple(
+            NotebookNoteVersion(
+                id=entry.note.id,
+                text=entry.note.text,
+                source_id=entry.note.source_id,
+                objective_id=entry.note.objective_id,
+                version=entry.version,
+            )
+            for entry in stored
+        ),
+    )
+
+
+def _bounded_note_text(text: str) -> str:
+    """Return the note text unchanged, refusing a blank or oversize note.
+
+    Args:
+        text: Text exactly as the learner submitted it. Nothing here trims, normalises or rewrites
+            it, because a note is stored as written.
+
+    Returns:
+        The same text, so a caller can pass the validated value on without a second copy of the
+        bound.
+
+    Raises:
+        ValidationFailure: `INVALID_DOCUMENT` when the text holds no non-whitespace character, or
+            when its UTF-8 encoding is longer than `MAX_NOTE_TEXT_BYTES`. The refusal carries the
+            bound and the measured length and never the text itself (D-06).
+    """
+    if not text.strip():
+        raise ValidationFailure(
+            ErrorCode.INVALID_DOCUMENT,
+            "a note carries at least one non-whitespace character; an empty note would store "
+            "nothing the learner wrote.",
+            details={"field": "text"},
+        )
+    length = len(text.encode("utf-8"))
+    if length > MAX_NOTE_TEXT_BYTES:
+        # The text is refused rather than truncated: a shortened note would store words the learner
+        # did not write, and the measured length is a count, never the content (D-06).
+        raise ValidationFailure(
+            ErrorCode.INVALID_DOCUMENT,
+            f"a note is at most {MAX_NOTE_TEXT_BYTES} bytes of UTF-8 text; this one is {length} "
+            "bytes, so it is refused rather than stored short.",
+            details={"field": "text", "limit": MAX_NOTE_TEXT_BYTES},
+        )
+    return text
+
+
+def _note_save_plan(
+    scope: Scope,
+    request: NotebookNoteRequest,
+    *,
+    text: str,
+    library: NotebookLibrary,
+    new_note_id: Callable[[], NoteId],
+) -> _NoteSave:
+    """Build the note and notebook payloads one save commits.
+
+    The references are proved before the note is built, so a save naming a source or objective this
+    scope does not hold writes nothing at all. The note identifier is added to the notebook's
+    `note_ids` only when the stored notebook does not already reference it, and the notebook row is
+    versioned only then: a repeat save of one note updates that note and leaves the notebook's own
+    version alone.
+
+    Args:
+        scope: Journey-scoped authorisation, already proved to name a journey.
+        request: The save, whose `note_id` decides create against update.
+        text: The already bounded note text.
+        library: Scoped storage the references and the notebook are read through.
+        new_note_id: Authority minting a create's identifier.
+
+    Returns:
+        The identifier, the note payload and the notebook version that references it.
+
+    Raises:
+        ValueError: If the minted identifier is not a `note:<uuid7>` value, which is a composition
+            defect rather than a learner outcome.
+        ValidationFailure: `UNKNOWN_REFERENCE` when a named source or objective is not in this
+            scope.
+        InvalidDocumentFailure: If a stored notebook row no longer decodes.
+    """
+    _require_note_references(scope, request, library=library)
+    note_id = request.note_id if request.note_id is not None else new_note_id()
+    if not is_instance_id(note_id) or not note_id.startswith("note:"):
+        raise ValueError("the note identifier authority must mint note:<uuid7> identifiers")
+    note = NotebookNote(
+        id=note_id,
+        text=text,
+        source_id=request.source_id,
+        objective_id=request.objective_id,
+    )
+    current = library.current_notebook(scope)
+    if current is not None and note_id in current.notebook.note_ids:
+        return _NoteSave(
+            note_id=note_id,
+            note=note,
+            notebook=None,
+            expected_notebook_version=None,
+        )
+    if current is None:
+        # A journey writes a note before it has a notebook row. There is nothing to reference it
+        # from yet, and inventing a plan pin here would be a decision this operation does not own,
+        # so the note is stored on its own and the first notebook version references it later.
+        return _NoteSave(
+            note_id=note_id,
+            note=note,
+            notebook=None,
+            expected_notebook_version=None,
+        )
+    referenced = LearningNotebook(
+        journey_id=current.notebook.journey_id,
+        plan_id=current.notebook.plan_id,
+        plan_version=current.notebook.plan_version,
+        selected_snapshot_ids=current.notebook.selected_snapshot_ids,
+        excluded_snapshot_ids=current.notebook.excluded_snapshot_ids,
+        active_packs=current.notebook.active_packs,
+        note_ids=(*current.notebook.note_ids, note_id),
+    )
+    return _NoteSave(
+        note_id=note_id,
+        note=note,
+        notebook=referenced,
+        expected_notebook_version=current.version,
+    )
+
+
+def _require_note_references(
+    scope: Scope, request: NotebookNoteRequest, *, library: NotebookLibrary
+) -> None:
+    """Prove the source and objective a note names exist inside the caller's scope.
+
+    The references are optional and checked only when present. Each is resolved through the
+    library's own scoped read, so a source or objective of another owner or another journey is
+    refused exactly like one that does not exist, and the refusal names the field rather than the
+    value.
+
+    Args:
+        scope: Journey-scoped authorisation.
+        request: The save whose optional references are checked.
+        library: Scoped storage the references are resolved through.
+
+    Raises:
+        ValidationFailure: `UNKNOWN_REFERENCE` when a named reference is not held in this scope.
+            Nothing is written.
+    """
+    for reference_field, reference in (
+        ("source_id", request.source_id),
+        ("objective_id", request.objective_id),
+    ):
+        if reference is None:
+            continue
+        if library.reference_exists(scope, reference):
+            continue
+        raise ValidationFailure(
+            ErrorCode.UNKNOWN_REFERENCE,
+            f"the {reference_field} this note names is not one this journey holds, so the note "
+            "would point at material the learner cannot open; nothing was written.",
+            details={"field": reference_field},
+        )
+
+
+def _listing_version(stored: Sequence[StoredNote]) -> int:
+    """Return the version of one note listing, derived from the notes it lists.
+
+    A listing has no stored version of its own and this operation adds no column for one, so the
+    version is derived: the sum of the versions it reports, at least 1. Every create adds a version
+    of 1 and every update raises one note's version by one, so any change to the notes the journey
+    holds advances this value by at least one, and two reads of an unchanged listing agree exactly.
+
+    Args:
+        stored: The stored notes the listing publishes, newest first.
+
+    Returns:
+        The derived document version, always at least 1.
+    """
+    return max(1, sum(entry.version for entry in stored))
 
 
 @dataclass(frozen=True, slots=True)

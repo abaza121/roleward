@@ -636,7 +636,7 @@ export function AssessmentPage(): JSX.Element {
             and no activity. Opening the assessment from your lesson supplies all three.
           </p>
           <p>
-            <Link className={styles.link} to="/journey">
+            <Link className={styles.link} to="/app/journey">
               Back to your journey
             </Link>
           </p>

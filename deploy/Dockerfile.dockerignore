@@ -1,0 +1,43 @@
+# Build-context exclusions for `deploy/Dockerfile`, whose context is the repository root.
+#
+# BuildKit looks for `<Dockerfile name>.dockerignore` beside the Dockerfile, so this file applies only
+# to the API image and never to the web build (which has its own `web.Dockerfile.dockerignore`). The
+# Dockerfile copies named paths and never `COPY . .`, so these patterns are not what keeps a secret out
+# of a layer; they keep the *context* small and reproducible, so a developer's environment, caches,
+# worktrees and test output cannot influence a build or slow it to a crawl.
+#
+# The root context is required because fixture mode reads `evaluations/`. The named copies are
+# `backend/pyproject.toml`, `backend/uv.lock`, `backend/roleward`, `backend/migrations`,
+# `backend/alembic.ini` and `evaluations`; everything else below is excluded from transfer.
+.git/
+.github/
+.venv/
+**/.venv/
+**/__pycache__/
+**/.pytest_cache/
+**/.ruff_cache/
+**/.mypy_cache/
+**/*.egg-info/
+backend/tests/
+backend/openapi.json
+backend/data/
+data/
+frontend/
+node_modules/
+logs/
+tasks/
+docs/
+reference/
+.orca/
+.pi/
+.agents/
+.playwright-mcp/
+deploy/.env
+.env
+.env.*
+!backend/.env.example
+!deploy/.env.example
+*.sqlite3
+*.sqlite3-*
+*.log
+*.junit.xml

@@ -1704,7 +1704,7 @@ export function AnalysisReviewPage(): JSX.Element {
         journey for this session. Nothing was changed here.
       </p>
       <p>
-        <Link className={shellStyles.textLink} to="/journey">
+        <Link className={shellStyles.textLink} to="/app/journey">
           Open your journey
         </Link>
       </p>
@@ -1724,7 +1724,7 @@ export function AnalysisReviewPage(): JSX.Element {
         saved.
       </p>
       <p>
-        <Link className={shellStyles.textLink} to="/journey/inputs">
+        <Link className={shellStyles.textLink} to="/app/journey/inputs">
           Add your job and experience
         </Link>
       </p>
@@ -1754,7 +1754,7 @@ export function AnalysisReviewPage(): JSX.Element {
             yet.
           </p>
           <p>
-            <Link className={shellStyles.textLink} to="/journey">
+            <Link className={shellStyles.textLink} to="/app/journey">
               Set up your journey
             </Link>
           </p>

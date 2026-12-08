@@ -1,5 +1,6 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Goal } from "../../api/goal";
 import type { JourneyDetail, JourneySummary } from "../../api/client";
 import {
   failureBody,
@@ -14,6 +15,7 @@ import {
 } from "../../test/apiStubs";
 import type { ApiStub, StubbedRequest } from "../../test/apiStubs";
 import { renderRoute } from "../../test/renderRoute";
+import styles from "./JourneyForm.module.css";
 import { todayIso } from "./journeyConstraints";
 
 /**
@@ -37,6 +39,8 @@ type JourneyServer = {
   createResponseGate?: Promise<void>;
   /** Overrides the replacement answer when a test needs a refusal. */
   patchAnswer: ((request: StubbedRequest) => Response) | null;
+  /** Overrides the goal read the start card performs, when a test needs a refused or absent goal. */
+  goalAnswer: (() => Response) | null;
 };
 
 /**
@@ -51,6 +55,11 @@ function journeyStubs(server: JourneyServer): ApiStub[] {
     {
       path: "/api/v1/auth/session",
       respond: () => jsonResponse(200, successBody(SESSION_VIEW)),
+    },
+    {
+      // The start card reads the journey's goal kind, which decides whether it is enabled.
+      path: `${detailPath}/goal`,
+      respond: () => server.goalAnswer?.() ?? jsonResponse(200, successBody(roleGoal())),
     },
     {
       path: "/api/v1/journeys",
@@ -232,11 +241,41 @@ function summaryOf(detail: JourneyDetail, hoursPerWeek: number): JourneySummary 
 }
 
 /**
+ * Builds the role goal the start card needs to enable its one action.
+ *
+ * The goal is synthetic and carries no target: this file proves the journey page mounts one start
+ * card from the journey it read, and the card's own decisions per goal kind belong to
+ * `StartLearning.test.tsx`.
+ * @returns The goal document the route publishes.
+ */
+function roleGoal(): Goal {
+  return {
+    schema_version: 1,
+    type: "role",
+    title: "Backend service engineer",
+    outcome: "Design, ship and operate one documented HTTP service.",
+    job_snapshot_ref: null,
+    template_slug: null,
+    template_version: null,
+    graph_version: "knowledge-graph/v1",
+    version: 1,
+    targets: [],
+  };
+}
+
+/**
  * Builds a server with no journey yet.
  * @returns Empty server state.
  */
 function emptyServer(): JourneyServer {
-  return { detail: null, summary: null, writes: [], createAnswer: null, patchAnswer: null };
+  return {
+    detail: null,
+    summary: null,
+    writes: [],
+    createAnswer: null,
+    patchAnswer: null,
+    goalAnswer: null,
+  };
 }
 
 /**
@@ -251,6 +290,7 @@ function savedServer(): JourneyServer {
     writes: [],
     createAnswer: null,
     patchAnswer: null,
+    goalAnswer: null,
   };
 }
 
@@ -323,6 +363,61 @@ async function expectWrites(server: JourneyServer, count: number): Promise<void>
   }, { timeout: 4000 });
 }
 
+/**
+ * The one member of Node's file-system module the focus-indicator rule is read with.
+ *
+ * The module name is held in a variable because the application's `tsconfig` types the browser build
+ * only: a literal `import("node:fs")` would need Node's ambient types, which this package
+ * deliberately does not install.
+ */
+const NODE_FILE_SYSTEM = "node:fs";
+
+/**
+ * Reads the module stylesheet the form's controls are written to.
+ *
+ * The file is read from the test process rather than imported, because the focus indicator is a
+ * declaration and not a rendered style: jsdom computes no layout and applies no module stylesheet, so
+ * the browser leg in `i5-golden.spec.ts` measures the painted ring while this reading proves the rule
+ * exists and names the control it applies to.
+ * @returns The stylesheet text, or null when the file is not beside this test.
+ */
+async function readFormStylesheet(): Promise<string | null> {
+  const loaded: unknown = await import(NODE_FILE_SYSTEM);
+  if (
+    typeof loaded !== "object" ||
+    loaded === null ||
+    typeof (loaded as Record<string, unknown>).readFileSync !== "function"
+  ) {
+    return null;
+  }
+  const reader = loaded as { readFileSync: (path: string, encoding: "utf8") => string };
+  const testPath = expect.getState().testPath;
+  if (testPath === undefined) {
+    return null;
+  }
+  const directory = testPath.split(/[\\/]/u).slice(0, -1).join("/");
+  try {
+    return reader.readFileSync(`${directory}/JourneyForm.module.css`, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Splits a stylesheet into one entry per block, so a rule's own declarations can be read.
+ * @param css Stylesheet text.
+ * @returns One entry per selector block, with its declarations joined into one string.
+ */
+function blocksOf(css: string): readonly { selector: string; body: string }[] {
+  // A block comment sits between one rule and the next, so it is stripped first: otherwise a rule's
+  // selector would begin with the comment that explains it and no lookup would match.
+  const withoutComments = css.replace(/\/\*[\s\S]*?\*\//gu, "");
+  return [...withoutComments.matchAll(/([^{}]+)\{([^{}]*)\}/gu)].map((match) => ({
+    selector: (match[1] ?? "").trim(),
+    body: match[2] ?? "",
+  }));
+}
+
 /** Identifiers a write must present. */
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -337,7 +432,7 @@ describe("JourneyPage", () => {
     const server = serve(emptyServer());
 
     // Act
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByRole("button", { name: "Create journey" });
 
     // Assert: today's date, the default mode and horizon, and no invented numbers.
@@ -355,7 +450,7 @@ describe("JourneyPage", () => {
   it("offers the review page beside the intake link before anything is saved", async () => {
     // Arrange: a signed-in account with no journey, so nothing has been saved yet.
     serve(emptyServer());
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByRole("button", { name: "Create journey" });
 
     // Act
@@ -366,8 +461,8 @@ describe("JourneyPage", () => {
 
     // Assert: a real anchor at the review address, in the same paragraph as the intake link and
     // outside the form, so a keyboard user reaches it with Tab before saving anything.
-    expect(review.getAttribute("href")).toBe("/journey/review");
-    expect(intake.getAttribute("href")).toBe("/journey/inputs");
+    expect(review.getAttribute("href")).toBe("/app/journey/review");
+    expect(intake.getAttribute("href")).toBe("/app/journey/inputs");
     expect(review.parentElement).toBe(intake.parentElement);
     expect(review.closest("form")).toBeNull();
     review.focus();
@@ -377,7 +472,7 @@ describe("JourneyPage", () => {
   it("creates the journey once with an idempotency key and the session's CSRF token", async () => {
     // Arrange
     const server = serve(emptyServer());
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByRole("button", { name: "Create journey" });
 
     // Act
@@ -413,16 +508,16 @@ describe("JourneyPage", () => {
   it("reopens a newly created journey after navigating away and back", async () => {
     // Arrange
     serve(emptyServer());
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByRole("button", { name: "Create journey" });
     typeInto("Duration (weeks)", "6");
     typeInto("Hours per week", "4");
     fireEvent.click(screen.getByRole("button", { name: "Create journey" }));
     await screen.findByText(/Saved at .*\(version 1\)/);
 
-    // Act: keep the application and its query cache mounted during navigation.
-    fireEvent.click(screen.getByRole("link", { name: "Start" }));
-    await screen.findByRole("heading", { name: "Roleward foundation build" });
+    // Act: keep the workspace and its query cache mounted during navigation.
+    fireEvent.click(screen.getByRole("link", { name: "Contracts preview" }));
+    await screen.findByRole("heading", { name: "Contracts preview" });
     fireEvent.click(screen.getByRole("link", { name: "Journey" }));
 
     // Assert
@@ -450,7 +545,7 @@ describe("JourneyPage", () => {
         },
       }))),
     });
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     const create = await screen.findByRole("button", { name: "Create journey" });
     fireEvent.click(radio("End on a target date"));
     typeInto("Target date", "2026-12-12");
@@ -485,7 +580,7 @@ describe("JourneyPage", () => {
         },
       }))),
     });
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     const create = await screen.findByRole("button", { name: "Create journey" });
     fireEvent.click(radio("End on a target date"));
     typeInto("Target date", "2026-12-11");
@@ -512,7 +607,7 @@ describe("JourneyPage", () => {
     server.createResponseGate = new Promise<void>((resolve) => {
       finishCreate = resolve;
     });
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByRole("button", { name: "Create journey" });
     typeInto("Duration (weeks)", "6");
     typeInto("Hours per week", "4");
@@ -559,10 +654,11 @@ describe("JourneyPage", () => {
       writes: [],
       createAnswer: null,
       patchAnswer: null,
+      goalAnswer: null,
     });
 
     // Act
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByText(/Resuming your journey/);
 
     // Assert: every value came from the record, and the derived horizon is reported as server output.
@@ -589,7 +685,7 @@ describe("JourneyPage", () => {
       },
     });
     const server = serve({ ...saved, detail });
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByText(/Resuming your journey/);
 
     typeInto("Duration (weeks)", "8");
@@ -605,7 +701,7 @@ describe("JourneyPage", () => {
   it("autosaves one changed field after the debounce and reports the advanced version", async () => {
     // Arrange
     const server = serve(savedServer());
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByText(/Resuming your journey/);
 
     // Act
@@ -630,16 +726,16 @@ describe("JourneyPage", () => {
   it("reopens with the autosaved constraints and uses their version for the next edit", async () => {
     // Arrange: change fields supplied by the detail and the list respectively.
     const server = serve(savedServer());
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByText(/Resuming your journey/);
     typeInto("Duration (weeks)", "8");
     typeInto("Hours per week", "5");
     await expectWrites(server, 1);
     await screen.findByText(/Saved at .*\(version 2\)/);
 
-    // Act
-    fireEvent.click(screen.getByRole("link", { name: "Start" }));
-    await screen.findByRole("heading", { name: "Roleward foundation build" });
+    // Act: navigate away and back inside the workspace, so the cache stays mounted.
+    fireEvent.click(screen.getByRole("link", { name: "Contracts preview" }));
+    await screen.findByRole("heading", { name: "Contracts preview" });
     fireEvent.click(screen.getByRole("link", { name: "Journey" }));
 
     // Assert: the reopened form can immediately build its next write from the saved version.
@@ -657,7 +753,7 @@ describe("JourneyPage", () => {
     server.patchAnswer = () =>
       jsonResponse(503, failureBody("PROVIDER_UNAVAILABLE", "The service is unavailable.", { retryable: true }));
     serve(server);
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByText(/Resuming your journey/);
 
     // Act
@@ -685,7 +781,7 @@ describe("JourneyPage", () => {
       throw new Error("the connection was reset");
     };
     serve(server);
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByText(/Resuming your journey/);
 
     // Act
@@ -736,7 +832,7 @@ describe("JourneyPage", () => {
       );
     };
     serve(server);
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByText(/Resuming your journey/);
 
     // Act
@@ -790,7 +886,7 @@ describe("JourneyPage", () => {
       );
     };
     serve(server);
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByRole("button", { name: "Create journey" });
     typeInto("Duration (weeks)", "6");
     typeInto("Hours per week", "4");
@@ -818,7 +914,7 @@ describe("JourneyPage", () => {
         failureBody("ACCESS_DENIED", "The request could not be verified."),
       );
     serve(server);
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByText(/Resuming your journey/);
 
     // Act
@@ -839,7 +935,7 @@ describe("JourneyPage", () => {
     server.patchAnswer = () =>
       jsonResponse(401, failureBody("UNAUTHENTICATED", "Authentication is required."));
     serve(server);
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByText(/Resuming your journey/);
 
     // Act
@@ -855,7 +951,7 @@ describe("JourneyPage", () => {
   it("announces every invalid field, focuses the summary and sends nothing", async () => {
     // Arrange
     const server = serve(emptyServer());
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByRole("button", { name: "Create journey" });
 
     // Act
@@ -877,5 +973,78 @@ describe("JourneyPage", () => {
     expect(
       server.writes.filter((write) => write.method === "POST"),
     ).toHaveLength(0);
+  });
+
+  it("keeps a visible focus indicator on the start date's field for every sub-field", async () => {
+    // Arrange: a form with the start date on screen, which is a date input the browser renders as
+    // four focusable sub-fields inside one element.
+    serve(emptyServer());
+    renderRoute("/app/journey");
+    await screen.findByRole("button", { name: "Create journey" });
+    const date = input("Start date");
+
+    // Assert: the control sits in the field the rule names, and it is the element the rule matches.
+    const field = date.parentElement;
+    expect(field).not.toBeNull();
+    expect(field?.tagName).toBe("DIV");
+    expect(field?.className).toBe(styles.field);
+    expect(date.className).toBe(styles.input);
+    expect(date.getAttribute("type")).toBe("date");
+
+    // Assert: the stylesheet rings that field for `:focus-within`, which is the state every one of
+    // the four sub-fields reaches — including the picker stop, where Chromium matches
+    // `:focus-visible` false and the shell's own rule therefore paints nothing.
+    const css = await readFormStylesheet();
+    expect(css).not.toBeNull();
+    const blocks = blocksOf(css ?? "");
+    const rule = blocks.find((entry) =>
+      entry.selector.includes(":has(> .input[type=\"date\"]:focus-within)"),
+    );
+    expect(rule, "the date field has no :focus-within rule").toBeDefined();
+    // The selector is the stylesheet's own `.field` name, which the module hashes into the class the
+    // rendered control's wrapper carries; the two are the same rule, so the reading names both.
+    expect(rule?.selector).toMatch(/\.field(?=[\s:>])/u);
+    expect(rule?.body).toMatch(/outline:\s*2px solid var\(--roleward-focus\)/u);
+    expect(rule?.body).toMatch(/outline-offset:\s*2px/u);
+    // The ring is painted outside the box, so it adds no layout: no size, padding or margin changes.
+    expect(rule?.body).not.toMatch(/(?:^|[;\s])(?:width|height|padding|margin|border):/u);
+
+    // Assert: the target date the horizon's second radio reveals gets the same treatment, so the
+    // second date control on the form is not left out of the rule.
+    fireEvent.click(radio("End on a target date"));
+    const target = input("Target date");
+    expect(target.parentElement?.className).toBe(styles.field);
+    expect(target.getAttribute("type")).toBe("date");
+  });
+
+  it("mounts one start action for the saved journey it already read", async () => {
+    // Arrange: a saved journey whose goal read answers with a role goal, so the action is enabled.
+    const server = serve(savedServer());
+    renderRoute("/app/journey");
+    await screen.findByText(/Resuming your journey/);
+
+    // Act
+    const start = await screen.findByRole("button", { name: "Start learning" });
+
+    // Assert: one card for the journey this page read, no second journey read, and no write.
+    expect(start).toBeDefined();
+    expect(screen.getAllByRole("button", { name: "Start learning" })).toHaveLength(1);
+    await waitFor(() => {
+      expect((start as HTMLButtonElement).disabled).toBe(false);
+    }, { timeout: 4000 });
+    expect(screen.getByText(/This click is the approval/i)).toBeDefined();
+    expect(server.writes).toHaveLength(0);
+  });
+
+  it("offers no start action before a journey has been saved", async () => {
+    // Arrange: an account with no journey has nothing a starter plan could be planned from.
+    serve(emptyServer());
+
+    // Act
+    renderRoute("/app/journey");
+    await screen.findByRole("button", { name: "Create journey" });
+
+    // Assert
+    expect(screen.queryByRole("button", { name: "Start learning" })).toBeNull();
   });
 });

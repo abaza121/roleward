@@ -1,0 +1,12 @@
+{
+  "algorithm": "sha256",
+  "created_at": "2026-12-07T09:00:00+00:00",
+  "files": {
+    "i2-i4.expectations.v1.json": {
+      "bytes": 8198,
+      "sha256": "d8799888c7536c04bb431dcc795a8bb0708de344cff533c2cf7c825060d365a3"
+    }
+  },
+  "notes": "Pins the exact committed bytes of every file under evaluations/benchmark, so a drifted expectation fails the harness instead of silently changing a metric. The manifest cannot hash itself; evaluations/** is pinned to -text, so the recorded length and digest describe the committed LF bytes. A changed expectation is recorded here by hand in the same reviewed change, exactly as a scenario manifest is.",
+  "synthetic": true
+}

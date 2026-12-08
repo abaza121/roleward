@@ -808,7 +808,7 @@ describe("AssessmentPage", () => {
     expect(empty.textContent).toContain("no rubric");
     expect(empty.textContent).toContain("none of them can be supplied by an address");
     const back = within(empty).getByRole("link", { name: "Back to your journey" });
-    expect(back.getAttribute("href")).toBe("/journey");
+    expect(back.getAttribute("href")).toBe("/app/journey");
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(
       screen.queryByRole("region", { name: "The rubric your response is judged against" }),

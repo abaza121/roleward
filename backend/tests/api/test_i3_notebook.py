@@ -74,6 +74,7 @@ from roleward.api.notebook import (
     NotebookAdmissionService,
     NotebookDocument,
     NotebookMaterialOutcome,
+    NotebookNoteBody,
     NotebookPdfPreviewRequest,
     NotebookSelectionBody,
     NotebookSelectionResult,
@@ -94,6 +95,7 @@ from roleward.engine.contracts.enums import CoverageState, ErrorCode, OperationS
 from roleward.engine.contracts.ids import (
     ActivityId,
     JourneyId,
+    NoteId,
     ObjectiveId,
     PackId,
     PlanId,
@@ -107,6 +109,8 @@ from roleward.engine.contracts.notebook import (
     LearningNotebook,
     LessonSourcePack,
     LessonSourcePackStatus,
+    NotebookNoteList,
+    NotebookNoteVersion,
     NotebookSelectionRevision,
     ResearchRun,
     SourceAuthority,
@@ -185,6 +189,7 @@ SPAN: Final[SpanId] = "span:0190f3a0-9000-7000-8000-000000000205"
 FOREIGN_SPAN: Final[SpanId] = "span:0190f3a0-9000-7000-8000-000000000215"
 UNKNOWN_SPAN: Final[SpanId] = "span:0190f3a0-9000-7000-8000-0000000002ff"
 RUN: Final[str] = "run:0190f3a0-9000-7000-8000-000000000206"
+NOTE: Final[str] = "note:0190f3a0-9000-7000-8000-000000000207"
 RUBRIC: Final[str] = "rubric:synthetic-notebook"
 
 #: Replay keys inside the documented 8..128 character URL-safe set.
@@ -567,6 +572,7 @@ class _Surface:
         self.prepare_error: Exception | None = None
         self.notebook_error: Exception | None = None
         self.pack_requests: list[PackPrepareBody] = []
+        self.note_requests: list[tuple[NoteId | None, NotebookNoteBody]] = []
 
     def _require(self, scope: Scope) -> None:
         """Refuse a scope that names another journey.
@@ -674,6 +680,48 @@ class _Surface:
         if excerpt is None:
             raise NotFoundFailure()
         return excerpt
+
+    def save_note(
+        self, scope: Scope, note_id: NoteId | None, request: NotebookNoteBody
+    ) -> NotebookNoteVersion:
+        """Answer one note save inside the caller's journey.
+
+        Args:
+            scope: Owner and journey the note belongs to.
+            note_id: The note the request rewrites, or `None` to create one.
+            request: The validated note body.
+
+        Returns:
+            The stored synthetic note, at version 1 for a create and at the next version for an
+            update.
+        """
+        self.calls.append(("save_note", scope))
+        self.note_requests.append((note_id, request))
+        self._require(scope)
+        version = 1 if note_id is None else 2
+        return NotebookNoteVersion(
+            id=NOTE if note_id is None else note_id,
+            text=request.text,
+            source_id=request.source_id,
+            objective_id=request.objective_id,
+            version=version,
+        )
+
+    def list_notes(self, scope: Scope) -> NotebookNoteList:
+        """Answer the journey's note listing.
+
+        Args:
+            scope: Owner and journey to read inside.
+
+        Returns:
+            One synthetic note that is never evidence, newest first.
+        """
+        self.calls.append(("list_notes", scope))
+        self._require(scope)
+        return NotebookNoteList(
+            document_version=1,
+            notes=(NotebookNoteVersion(id=NOTE, text="Synthetic private note", version=1),),
+        )
 
 
 class _Admission(NotebookAdmissionService):
@@ -1047,6 +1095,32 @@ def _passage_path(journey: str, span: str = SPAN) -> str:
     return f"/api/v1/journeys/{journey}/passages/{span}"
 
 
+def _notes_path(journey: str) -> str:
+    """Build the private note collection path of one journey.
+
+    Args:
+        journey: Journey whose notes are read or created.
+
+    Returns:
+        The request path. The collection serves the listing read and the create write, so one path
+        appears twice in a route table with two methods.
+    """
+    return f"/api/v1/journeys/{journey}/notes"
+
+
+def _note_path(journey: str, note: str = NOTE) -> str:
+    """Build the private note path of one journey and one note.
+
+    Args:
+        journey: Journey the note belongs to.
+        note: `note:<uuid7>` note the path names.
+
+    Returns:
+        The request path of the update write.
+    """
+    return f"/api/v1/journeys/{journey}/notes/{note}"
+
+
 def _pack_body(**overrides: object) -> dict[str, object]:
     """Build one pack-preparation body.
 
@@ -1170,6 +1244,9 @@ def test_router_is_complete_and_the_factory_mounts_every_notebook_path(
             _pdf_preview_path("{journey_id}"),
             _confirm_path("{journey_id}"),
             _passage_path("{journey_id}", "{span_id}"),
+            _notes_path("{journey_id}"),
+            _notes_path("{journey_id}"),
+            _note_path("{journey_id}", "{note_id}"),
         ]
     )
     for route in notebook.router.routes:

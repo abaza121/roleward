@@ -38,6 +38,18 @@ that reaches nothing. The result models name authoritative records and derived d
 provisional model proposal can never be committed as a result, and no payload declares an
 identifier or an attempt ordinal for a model to mint: the runtime assigns both.
 
+The I5 goal-layer surface (plan §7.3 and Engine Spec §4.2's M5 rows, card X5.05) is the same
+pattern a third time. Twelve operations are listed once as an `OperationSpec` and bound through
+`bind_i5_operations`, so the nine cards that implement the goal layer code against one frozen
+payload/result pair and cannot widen it. Two rules make this catalogue stricter than its
+predecessors: every skill a payload names must be a canonical identifier the reviewed catalogue
+holds, refused as `UNKNOWN_REFERENCE` at validation rather than dropped, and every read answers
+with the frozen v4 document its own contract module defines — `SkillProfileVersion`, `Goal`,
+`GoalGap`, `SkillPathVersion`, `ProgressCheck`, `PathChangePreview`, `SkillCatalog` or
+`GoalTemplateCatalog` — instead of a second envelope that restated those fields. One input is a
+frozen document too: `preview_path_change` takes the committed `PathChangeRequest` unchanged,
+because a proposal and its expectation are exactly what that contract already says.
+
 `describe_contracts` is the probe operation that proves the seam: it takes no input, reads the
 versioned contract manifest and returns the schema version with the exported contract names. It
 performs no I/O, opens no connection, reads no file and calls no gateway; it is pure data read from
@@ -50,6 +62,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import cache
 from types import MappingProxyType
 from typing import Annotated, Final, Literal, Self
 
@@ -66,26 +79,41 @@ from roleward.engine.contracts.assessment import (
     ReadinessReport,
 )
 from roleward.engine.contracts.base import CONTRACT_SCHEMA_VERSION, PlainProse, StrictModel
-from roleward.engine.contracts.deletion import DeletionReceipt
+from roleward.engine.contracts.catalog import GoalTemplateCatalog, SkillCatalog
+from roleward.engine.contracts.deletion import DeleteSourceResult, DeletionReceipt
 from roleward.engine.contracts.enums import ErrorCode
 from roleward.engine.contracts.envelope import RecordVersion
 from roleward.engine.contracts.evidence import AssistanceLevel, Evidence, RubricVersion
 from roleward.engine.contracts.export import JourneyExport
+from roleward.engine.contracts.goal import (
+    Goal,
+    GoalOutcome,
+    GoalTitle,
+    GoalType,
+    LearnerAction,
+    TemplateSlug,
+)
+from roleward.engine.contracts.goal_gap import GoalGap
 from roleward.engine.contracts.ids import (
     ActivityId,
     AttemptId,
     EvaluationId,
+    NoteId,
     ObjectiveId,
     PlanId,
     ResourceId,
     RubricId,
     RunId,
     SessionId,
+    SkillId,
     SourceId,
 )
+from roleward.engine.contracts.knowledge import ContractValidationError
 from roleward.engine.contracts.notebook import (
     Lesson,
     LessonSourcePack,
+    NotebookNoteList,
+    NotebookNoteVersion,
     NotebookProse,
     NotebookSelectionRevision,
     RetrievalManifest,
@@ -96,10 +124,19 @@ from roleward.engine.contracts.notebook import (
     TurnText,
     TutorTurn,
 )
+from roleward.engine.contracts.path import (
+    PathChangePreview,
+    PathChangeRequest,
+    ProgressCheck,
+    SkillPathVersion,
+    StepReason,
+)
 from roleward.engine.contracts.planning import PlanGenerationResult, PlanVersion
 from roleward.engine.contracts.schema_manifest import SCHEMA_EXPORTS
 from roleward.engine.contracts.scope import Scope
+from roleward.engine.contracts.skill_profile import LearnerNote, ProfileSkill, SkillProfileVersion
 from roleward.engine.runtime.errors import PermissionFailure
+from roleward.engine.runtime.knowledge_seed import load_committed_seed
 
 #: Registered name of the read-only contract description operation.
 DESCRIBE_CONTRACTS: Final[str] = "describe_contracts"
@@ -987,5 +1024,672 @@ def bind_i2_i4_operations(handlers: Mapping[str, OperationHandler]) -> tuple[Ope
             handler=handlers[spec.name],
         )
         for spec in I2_I4_OPERATION_SPECS
+        if spec.name in handlers
+    )
+
+
+# --- The I5 goal-layer operation catalogue (plan §7.3; card X5.05) ----------------------------
+#
+# The same shape as the I2–I4 catalogue above: one registered name per operation, one payload and
+# result pair, then the catalogue that binds them and the bind function a composition calls. The
+# nine cards that implement the goal layer (I5.01–I5.08, I5.13) code against these models and may
+# not widen them, which is what keeps one closed surface for the profile, the goal, the gap, the
+# path, progress and the two reviewed catalogues.
+#
+# Three choices are deliberate and stated once here rather than repeated per model:
+#
+# * **Scope is never a field.** Every payload below has no owner, journey or raw scope key: the
+#   facade passes the authenticated `Scope` as its own argument, so a profile is the owner's and a
+#   goal is the journey's without either being addressable from the request body.
+# * **A result is the frozen document, not a copy of it.** Nine of the twelve operations answer
+#   with a v4 contract exactly as `schema/v4/` publishes it — `SkillProfileVersion`, `Goal`,
+#   `GoalGap`, `SkillPathVersion`, `ProgressCheck`, `PathChangePreview`, `SkillCatalog`,
+#   `GoalTemplateCatalog` — because a second envelope restating those fields is a second contract
+#   nobody reviewed. `preview_path_change` takes one too: `PathChangeRequest` already states a
+#   proposed change against the versions the learner read.
+# * **A canonical skill is resolved, never dropped.** Every skill a payload names must exist in the
+#   committed reviewed seed, so an identifier outside the catalogue is `UNKNOWN_REFERENCE` at
+#   validation (ADR-014 §9) instead of a target, a step or a report quietly losing a skill.
+
+#: Registered name of the skill-profile save operation.
+SAVE_SKILL_PROFILE: Final[str] = "save_skill_profile"
+
+#: Registered name of the current skill-profile read operation.
+GET_SKILL_PROFILE: Final[str] = "get_skill_profile"
+
+#: Registered name of the goal statement operation.
+SET_GOAL: Final[str] = "set_goal"
+
+#: Registered name of the current goal read operation.
+GET_GOAL: Final[str] = "get_goal"
+
+#: Registered name of the goal target revision operation.
+EDIT_GOAL_TARGETS: Final[str] = "edit_goal_targets"
+
+#: Registered name of the derived goal-gap operation.
+DERIVE_GOAL_GAP: Final[str] = "derive_goal_gap"
+
+#: Registered name of the deterministic learning-path derivation operation.
+DERIVE_LEARNING_PATH: Final[str] = "derive_learning_path"
+
+#: Registered name of the progress-fold operation.
+GET_PROGRESS: Final[str] = "get_progress"
+
+#: Registered name of the read-only path-change preview operation.
+PREVIEW_PATH_CHANGE: Final[str] = "preview_path_change"
+
+#: Registered name of the approved path-change application operation.
+APPLY_PATH_CHANGE: Final[str] = "apply_path_change"
+
+#: Registered name of the source deletion operation (plan §7.3; B5.04).
+#:
+#: It is one of the I5 catalogue names rather than a fourth catalogue, because plan §7.3 lists it in
+#: the same goal-layer table: the journey's goal and path are what make a source reachable, so
+#: removing one source is a goal-layer data control. It takes no model call and writes no journey
+#: receipt.
+DELETE_SOURCE: Final[str] = "delete_source"
+
+#: Registered name of the reviewed skill-and-concept catalogue read operation.
+LIST_SKILL_CATALOG: Final[str] = "list_skill_catalog"
+
+#: Registered name of the reviewed goal-template catalogue read operation.
+LIST_GOAL_TEMPLATES: Final[str] = "list_goal_templates"
+
+#: Registered name of the private notebook note save operation (plan §7.3; I5.14).
+#:
+#: A note is not goal-layer state and is not evidence (LKRES §3, §8), but plan §7.3 lists
+#: `save_note` in the same table, so it is an I5 catalogue name rather than a fourth catalogue. It
+#: takes no model call, writes no evidence and appends no event a fold reads as work.
+SAVE_NOTE: Final[str] = "save_note"
+
+#: Registered name of the journey's private note listing operation (plan §7.3; I5.14).
+LIST_NOTES: Final[str] = "list_notes"
+
+#: Registered name of the step-skip write that records one learner act (ADR-014 §7; F-PATH-SKIP-01).
+#:
+#: It is the write half of the skip I5.07 folds: `path_step_skipped` was already the journal type
+#: the progress fold reads, so this operation appends one such event and answers the refreshed
+#: fold. It is
+#: appended after the plan §7.3 order rather than inside it, because the plan's table froze the
+#: goal-layer surface before this write was carded and reordering it would relabel eight released
+#: operations for a name that sits beside `get_progress` semantically anyway.
+SKIP_PATH_STEP: Final[str] = "skip_path_step"
+
+#: The closed I5 operation surface plan §7.3 freezes, in registration order.
+I5_OPERATIONS: Final[tuple[str, ...]] = (
+    SAVE_SKILL_PROFILE,
+    GET_SKILL_PROFILE,
+    SET_GOAL,
+    GET_GOAL,
+    EDIT_GOAL_TARGETS,
+    DERIVE_GOAL_GAP,
+    DERIVE_LEARNING_PATH,
+    GET_PROGRESS,
+    PREVIEW_PATH_CHANGE,
+    APPLY_PATH_CHANGE,
+    DELETE_SOURCE,
+    LIST_SKILL_CATALOG,
+    LIST_GOAL_TEMPLATES,
+    SAVE_NOTE,
+    LIST_NOTES,
+    SKIP_PATH_STEP,
+)
+
+
+@cache
+def reviewed_skill_ids() -> frozenset[str]:
+    """Return the canonical identifiers of the reviewed catalogue this build serves.
+
+    A skill identifier is only meaningful against the reviewed catalogue ADR-014 §9 forbids
+    inventing knowledge outside, so the payload models below resolve every id they carry against
+    these very entries. The seed is the committed, read-only document the goal catalog composes, so
+    reading it here adds no second source of truth and no configuration.
+
+    Returns:
+        The `skill:` and `concept:` identifiers of the committed seed, as a frozenset the validator
+        can test in constant time.
+
+    Notes:
+        The result is cached for the life of the process: the document is committed, reviewed and
+        immutable at runtime, so a second parse would only repeat a file read. Nothing is cached
+        before the first payload that needs it, which keeps an import of this module free of I/O.
+    """
+    return frozenset(load_committed_seed().by_id)
+
+
+def _require_catalogued(skill_ids: Iterable[str], *, field: str) -> None:
+    """Refuse skill identifiers the reviewed catalogue does not hold.
+
+    Args:
+        skill_ids: Canonical identifiers a payload carries.
+        field: Payload field the identifiers came from, for the error detail.
+
+    Raises:
+        ContractValidationError: With `UNKNOWN_REFERENCE` naming the first identifier the catalogue
+            does not hold. A canonical identifier outside the reviewed seed would otherwise become a
+            goal target, a path step or a gap item nothing can ever teach or evidence (ADR-014 §9).
+            The message names the identifier the caller sent, which is the caller's own canonical
+            value and never another actor's content.
+    """
+    known = reviewed_skill_ids()
+    for skill_id in skill_ids:
+        if skill_id not in known:
+            raise ContractValidationError(
+                ErrorCode.UNKNOWN_REFERENCE,
+                f"{skill_id} is not in the reviewed catalogue this build serves, so it cannot "
+                "become a goal target, a path step or a gap item; ADR-014 §9 allows a learner to "
+                "add only canonical skills the reviewed catalogue already holds.",
+            )
+    del field
+
+
+class SaveSkillProfilePayload(StrictModel):
+    """Input of `save_skill_profile`: one version of the owner's self-reported skills.
+
+    The learner states skills they already have, each with the closed self-reported level, the
+    experience claims behind it and an optional note, plus any corrections they want recorded. A
+    self-report is a starting point and a priority hint: it never becomes evidence and never moves a
+    projection (D-26; ADR-014 §3), so this payload has no level vocabulary of its own and reuses
+    `ProfileSkill` unchanged.
+
+    Attributes:
+        skills: The learner's skills, each canonical identifier once, in ascending identifier order
+            — the order `SkillProfileVersion` itself requires, so the version this payload becomes
+            serialises identically to the one a reader compares it with.
+        corrections: The learner's own corrections, each a bounded statement of what changed and
+            why. They are an audit trail of intent, not a copy of the corrected payload.
+        expected_version: Version the learner last saw, or `None` for the first save. A stale
+            expectation is a `STALE_VERSION` refusal rather than a silent overwrite.
+    """
+
+    skills: tuple[ProfileSkill, ...]
+    corrections: tuple[LearnerNote, ...] = ()
+    expected_version: RecordVersion | None = None
+
+    @model_validator(mode="after")
+    def _skills_are_catalogued(self) -> Self:
+        """Require every stated skill to exist in the reviewed catalogue.
+
+        Returns:
+            The validated payload unchanged.
+
+        Raises:
+            ContractValidationError: With `UNKNOWN_REFERENCE` for a skill identifier the reviewed
+                catalogue does not hold. A self-report never mints canonical knowledge, so the
+                identifier is refused here rather than dropped from the stored profile.
+        """
+        _require_catalogued((skill.skill_id for skill in self.skills), field="skills")
+        return self
+
+
+class GetSkillProfilePayload(StrictModel):
+    """Input of `get_skill_profile`: no fields, because the owner is the whole scope.
+
+    A profile is identified by its owner and its version (ADR-015 §3), and the owner arrives as the
+    facade's `Scope`. The empty model still rejects unknown fields, so a request that adds
+    `owner_id`, `journey_id` or a version to select fails before the handler runs.
+    """
+
+
+class SetGoalPayload(StrictModel):
+    """Input of `set_goal`: the goal the learner states, with the provenance its type allows.
+
+    The type decides provenance, not difficulty: a `role` goal may name the journey's saved job
+    snapshot, and a `project` or `new_stack` goal names the reviewed template it is built from
+    (ADR-014 §1). The template's document version is deliberately absent: the handler pins it from
+    the reviewed template it reads, so a caller cannot claim a goal was built from a template
+    version the catalogue does not serve.
+
+    Attributes:
+        type: Closed goal kind (see `GoalType`).
+        title: Short bounded title shown in the rail and the goal header.
+        outcome: What reaching the goal looks like; the statement a path is aimed at.
+        job_snapshot_ref: `source:<uuid7>` identifier of the journey's saved job-text snapshot, for
+            a `role` goal only. It is `JobSnapshot.snapshot_id`, so no second grammar is invented.
+        template_slug: Slug of the reviewed goal template a `project` or `new_stack` goal is built
+            from; present exactly for those two types.
+        expected_version: Version the learner last saw, or `None` for the journey's first goal.
+    """
+
+    type: GoalType
+    title: GoalTitle
+    outcome: GoalOutcome
+    job_snapshot_ref: SourceId | None = None
+    template_slug: TemplateSlug | None = None
+    expected_version: RecordVersion | None = None
+
+    @model_validator(mode="after")
+    def _provenance_matches_the_goal_type(self) -> Self:
+        """Require the provenance fields the stated goal type allows, and refuse the others.
+
+        Returns:
+            The validated payload unchanged.
+
+        Raises:
+            ContractValidationError: With `UNKNOWN_REFERENCE` when a `project` or `new_stack` goal
+                names no reviewed template, because the targets would have to be invented; with
+                `INVALID_DOCUMENT` when a `role` goal names a template or a template-derived goal
+                names a job snapshot, because either would label the goal's provenance wrongly
+                (ADR-014 §1). `Goal` refuses the same two combinations, so this check states the
+                refusal with the code a caller can act on before a goal version exists.
+        """
+        if self.type is GoalType.ROLE:
+            if self.template_slug is not None:
+                raise ContractValidationError(
+                    ErrorCode.INVALID_DOCUMENT,
+                    f"a role goal names no goal template, but {self.template_slug!r} was given; a "
+                    "project or new_stack goal is the one built from a reviewed template "
+                    "(ADR-014 §1).",
+                )
+            return self
+        if self.template_slug is None:
+            raise ContractValidationError(
+                ErrorCode.UNKNOWN_REFERENCE,
+                f"a {self.type.value} goal is built from a reviewed goal template, and none was "
+                "named; without one there is no reviewed source for its targets, and ADR-014 §9 "
+                "forbids inventing them.",
+            )
+        if self.job_snapshot_ref is not None:
+            raise ContractValidationError(
+                ErrorCode.INVALID_DOCUMENT,
+                f"a {self.type.value} goal names no job snapshot; only a role goal targets an "
+                "employer advert, and a snapshot here would suggest an employer basis this goal "
+                "does not have (ADR-014 §1).",
+            )
+        return self
+
+
+class GetGoalPayload(StrictModel):
+    """Input of `get_goal`: no fields, because the journey is the whole scope.
+
+    A goal is journey data (ADR-014 §1) and the journey arrives as the facade's `Scope`, so the
+    payload cannot name another journey's goal. An unknown field fails validation.
+    """
+
+
+class EditGoalTargetsPayload(StrictModel):
+    """Input of `edit_goal_targets`: one add-and-remove revision of the goal's targets.
+
+    Removing a target writes a new goal version without it and keeps the employer requirement the
+    target pointed at, which the gap then reports as uncovered by the learner's choice (ADR-014 §4).
+    Both halves travel together so one revision of intent is one new version rather than two.
+
+    Attributes:
+        add_skill_ids: Canonical skills to add as learner-added targets, each once.
+        remove_skill_ids: Canonical skills whose target is removed, each once and disjoint from the
+            added ones: one revision cannot both ask for a skill and drop it.
+        learner_action: What the learner does to demonstrate the added targets, when they say so.
+            It is bounded prose from `GoalTarget.learner_action`, never an identifier.
+        expected_version: Goal version the learner last saw, so a concurrent revision is a
+            `STALE_VERSION` refusal instead of a silent overwrite.
+    """
+
+    add_skill_ids: tuple[SkillId, ...] = ()
+    remove_skill_ids: tuple[SkillId, ...] = ()
+    learner_action: LearnerAction | None = None
+    expected_version: RecordVersion
+
+    @model_validator(mode="after")
+    def _revision_changes_one_target_set(self) -> Self:
+        """Require one real, non-contradictory, catalogued target revision.
+
+        Returns:
+            The validated payload unchanged.
+
+        Raises:
+            ContractValidationError: With `UNKNOWN_REFERENCE` for an added skill the reviewed
+                catalogue does not hold, and with `INVALID_DOCUMENT` when the revision names no
+                skill, repeats one, or both adds and removes the same one. An empty revision would
+                mint a goal version recording no decision, and a contradictory one could never be
+                applied.
+        """
+        for label, identifiers in (
+            ("adds", self.add_skill_ids),
+            ("removes", self.remove_skill_ids),
+        ):
+            if len(set(identifiers)) != len(identifiers):
+                raise ContractValidationError(
+                    ErrorCode.INVALID_DOCUMENT,
+                    f"one goal revision {label} each skill once; a repeated identifier would count "
+                    "one decision twice (ADR-014 §4).",
+                )
+        overlap = set(self.add_skill_ids) & set(self.remove_skill_ids)
+        if overlap:
+            raise ContractValidationError(
+                ErrorCode.INVALID_DOCUMENT,
+                "one goal revision cannot add and remove the same skill; the two halves describe "
+                "one target set after the revision, so each skill lands on one side (ADR-014 §4).",
+            )
+        if not (self.add_skill_ids or self.remove_skill_ids):
+            raise ContractValidationError(
+                ErrorCode.INVALID_DOCUMENT,
+                "a goal revision adds or removes at least one target; an empty revision would mint "
+                "a goal version that records no decision (ADR-014 §4).",
+            )
+        _require_catalogued(self.add_skill_ids, field="add_skill_ids")
+        return self
+
+
+class DeriveGoalGapPayload(StrictModel):
+    """Input of `derive_goal_gap`: the versions to derive against, or the current ones.
+
+    Attributes:
+        goal_version: Goal version to derive the gap for, or `None` for the journey's current one.
+            Pinning it lets a learner re-read the report a path was derived from after the goal
+            moved on.
+        profile_version: Skill profile version whose self-reports shape the report, or `None` for
+            the owner's current one. Pinning it keeps the `self_reported` states explainable.
+    """
+
+    goal_version: RecordVersion | None = None
+    profile_version: RecordVersion | None = None
+
+
+class DeriveLearningPathPayload(StrictModel):
+    """Input of `derive_learning_path`: the versions the deterministic order is read from.
+
+    Attributes:
+        goal_version: Goal version the path is derived for, or `None` for the current one.
+        profile_version: Skill profile version whose self-reports add the `validate` steps, or
+            `None` for the owner's current one.
+        gap_watermark: Event watermark of the stored goal gap the path starts from, or `None` when
+            the derivation reads the current gap. `GoalGap` carries the watermark it was rebuilt to,
+            so a caller that reviewed one can pin exactly it rather than a version the gap does not
+            have.
+    """
+
+    goal_version: RecordVersion | None = None
+    profile_version: RecordVersion | None = None
+    gap_watermark: EventWatermark | None = None
+
+
+class GetProgressPayload(StrictModel):
+    """Input of `get_progress`: the path and plan versions the fold describes, or the current ones.
+
+    Attributes:
+        path_version: Path version to fold, or `None` for the current one. Pinning it keeps a state
+            recorded against the earlier path readable after a change was applied.
+        plan_version: Approved plan version whose activity completions and evaluations are read, or
+            `None` for the journey's active one.
+    """
+
+    path_version: RecordVersion | None = None
+    plan_version: RecordVersion | None = None
+
+
+class ApplyPathChangePayload(StrictModel):
+    """Input of `apply_path_change`: the preview the learner approved, and that approval.
+
+    The preview is the frozen `PathChangePreview` a previous call returned, carried whole rather
+    than as a diff a caller could retype: what is applied is exactly what was shown. Nothing else
+    about the change travels, so a caller cannot attach a second, unapproved edit to an approval.
+
+    Attributes:
+        preview: The read-only difference the learner reviewed, as `preview_path_change` returned
+            it.
+        expected_path_version: Path version the approval was given against. It must be the version
+            the preview was computed from, which is what makes the approval address one path rather
+            than whichever path is current when the call arrives.
+        approved: Always true. A declined preview writes nothing, so a declination is not
+            representable here and the transport can refuse one before it reaches this model.
+    """
+
+    preview: PathChangePreview
+    expected_path_version: RecordVersion
+    approved: Literal[True]
+
+    @model_validator(mode="after")
+    def _approval_addresses_the_previewed_path(self) -> Self:
+        """Require the approval to name the path version the preview was computed from.
+
+        Returns:
+            The validated payload unchanged.
+
+        Raises:
+            ContractValidationError: With `STALE_VERSION` when the two disagree. The preview already
+                states its expected version, so a differing field here would let one request approve
+                a change against a path nobody previewed (ADR-014 §8).
+        """
+        if self.expected_path_version != self.preview.expected_path_version:
+            raise ContractValidationError(
+                ErrorCode.STALE_VERSION,
+                f"the approval names path version {self.expected_path_version} but the preview was "
+                f"computed against version {self.preview.expected_path_version}; ADR-014 §8 "
+                "applies the change the learner actually reviewed, against the path it described.",
+            )
+        return self
+
+
+class DeleteSourcePayload(StrictModel):
+    """Input of `delete_source`: which source to remove, at the version the learner saw.
+
+    The journey is never a field: it arrives as the facade's `Scope`, so this payload cannot be
+    asked to delete a source of one journey while acting under another. The source identifier is a
+    path-bound value the route validated, and the expected version is the one the learner last read,
+    so a source that changed after the decision is refused rather than removed.
+
+    There is no raw locator and no `confirmed` flag here. A captured source's locator is private
+    provenance the store already holds, and the confirmation is a transport concern the route
+    enforces before this model is reached, exactly as the journey-deletion route does.
+
+    Attributes:
+        source_id: `source:<uuid7>` identifier of the captured source to remove.
+        expected_version: Source record version the learner last read. A different stored version is
+            `STALE_VERSION` with both versions and nothing is removed.
+    """
+
+    source_id: SourceId
+    expected_version: RecordVersion
+
+
+class ListSkillCatalogPayload(StrictModel):
+    """Input of `list_skill_catalog`: no fields, because the catalogue is shared knowledge.
+
+    The reviewed skills and concepts are the same for every caller (ADR-014 §9), so no field could
+    narrow the answer without inventing a filter the catalogue does not have. An unknown field
+    fails validation.
+    """
+
+
+class ListGoalTemplatesPayload(StrictModel):
+    """Input of `list_goal_templates`: no fields, because the templates are shared knowledge.
+
+    A project or new-stack goal picks from the whole reviewed set, so the read lists every template
+    the document holds. An unknown field fails validation.
+    """
+
+
+class SaveNotePayload(StrictModel):
+    """Input of `save_note`: the note text, its optional references and the version it replaces.
+
+    A create and an update are one payload shape. `note_id` is absent on a create, because the
+    runtime mints the `note:<uuid7>` identifier and the transport cannot choose one; it names the
+    note being rewritten otherwise, and then `expected_version` is the version the learner read. The
+    journey is never a field: it arrives as the facade's `Scope`, so a note can never be written
+    into a journey other than the one the session proved.
+
+    Attributes:
+        text: The learner's own text, stored exactly as written. The operation refuses a blank note
+            and one over its byte bound, and never truncates either.
+        note_id: `note:<uuid7>` identifier the save rewrites, or `None` to create one.
+        expected_version: Version the caller read, or `None` on a create. A stale version is
+            `STALE_VERSION` and the stored note keeps its text.
+        source_id: Optional `source:<uuid7>` the note is attached to.
+        objective_id: Optional objective the note was written against, standing in for the optional
+            lesson reference D-04 has no prefix for (finding F-03).
+    """
+
+    text: Annotated[str, StringConstraints(min_length=1)]
+    note_id: NoteId | None = None
+    expected_version: RecordVersion | None = None
+    source_id: SourceId | None = None
+    objective_id: ObjectiveId | None = None
+
+    @model_validator(mode="after")
+    def _create_and_update_name_what_they_need(self) -> Self:
+        """Require an identifier and a version together, or neither.
+
+        Returns:
+            The validated payload unchanged.
+
+        Raises:
+            ValueError: If a note identifier is given without the version it replaces, or a version
+                is given without an identifier. The first would overwrite a note the learner has not
+                seen; the second would assert a version of a note that does not exist yet.
+        """
+        if (self.note_id is None) != (self.expected_version is None):
+            raise ValueError(
+                "a note save either creates a note, naming neither an identifier nor a version, "
+                "or updates the note it names at the version the learner read"
+            )
+        return self
+
+
+class SkipPathStepPayload(StrictModel):
+    """Input of `skip_path_step`: one `validate` step the learner chose to skip, and why.
+
+    A skip is a learner act recorded as one journal event, never an edit of a step: the payload
+    carries no state, no minutes and no skill, so a caller cannot assert `skipped` itself. The
+    journey is never a field either — it arrives as the facade's `Scope` — and the response is the
+    progress fold re-read after the write, which is the authoritative answer to what the step's
+    state now is (ADR-014 §7).
+
+    Attributes:
+        step_key: Key of the step the learner skipped, exactly as the path spells it,
+            `f"{skill_id}:{kind}"`. A key the pinned path does not carry is `NOT_FOUND`, the same
+            body an unknown journey answers.
+        path_version: Path version the skip is recorded against, and the row the event files it
+            under. It must be the journey's current path version: a skip against a path the learner
+            is no longer looking at is `STALE_VERSION` and nothing is written.
+        reason: The learner's own words, bounded to the contract's reason length, or `None` when
+            they typed none — in which case the operation records one fixed sentence rather than
+            an unexplained skip. ADR-014 §7 refuses a silent omission.
+        expected_version: Optional second statement of the path version the caller believes is
+            current. When given it must agree with `path_version`, so a call that reads the fold,
+            then posts, cannot record a skip against a path that moved between the two.
+    """
+
+    step_key: Annotated[str, StringConstraints(min_length=1, max_length=128, strip_whitespace=True)]
+    path_version: RecordVersion
+    reason: StepReason | None = None
+    expected_version: RecordVersion | None = None
+
+    @model_validator(mode="after")
+    def _both_version_statements_agree(self) -> Self:
+        """Require the optional expectation to repeat the path version the skip is filed under.
+
+        Returns:
+            The validated payload unchanged.
+
+        Raises:
+            ContractValidationError: With `INVALID_DOCUMENT` when the two disagree. A skip names
+                one path version, so a caller that states two has a frame defect the engine cannot
+                resolve on its behalf — the alternative would be silently choosing one of the two
+                versions to record the act against.
+        """
+        if self.expected_version is None or self.expected_version == self.path_version:
+            return self
+        raise ContractValidationError(
+            ErrorCode.INVALID_DOCUMENT,
+            f"the skip names path version {self.path_version} and expects version "
+            f"{self.expected_version}; a skip is recorded against one path version, so the two "
+            "statements have to agree (ADR-014 §7).",
+        )
+
+
+class ListNotesPayload(StrictModel):
+    """Input of `list_notes`: no fields, because the journey arrives as the facade's `Scope`.
+
+    The listing is every note the journey holds, newest first, so no field could narrow it without
+    inventing a filter LKRES §3 does not define. An unknown field fails validation.
+    """
+
+
+def _checked_i5_specs(specs: Sequence[OperationSpec]) -> tuple[OperationSpec, ...]:
+    """Verify the I5 catalogue is exactly the closed goal-layer surface, once each, in plan order.
+
+    Args:
+        specs: Candidate catalogue, in intended registration order.
+
+    Returns:
+        The same specs as a tuple, after proving they can serve as the catalogue.
+
+    Raises:
+        ValueError: If a name is not identifier-shaped, or the names are not exactly
+            `I5_OPERATIONS` in order. Both are programmer errors that would otherwise register a
+            widened or unreachable surface, so they fail at import rather than at the first call
+            that needed the missing entry.
+    """
+    for spec in specs:
+        if OPERATION_NAME_PATTERN.fullmatch(spec.name) is None:
+            raise ValueError(f"operation name {spec.name!r} is not identifier-shaped")
+    if tuple(spec.name for spec in specs) != I5_OPERATIONS:
+        raise ValueError(
+            "the I5 catalogue must name every plan §7.3 goal-layer operation exactly once, in plan "
+            "order"
+        )
+    return tuple(specs)
+
+
+#: The closed I5 catalogue: one entry per registered operation, with no handler yet.
+#:
+#: A composition turns the entries it has handlers for into `Operation` triples through
+#: `bind_i5_operations`. Keeping the handler out of the spec is what lets this module own the
+#: boundary models while the application owns the profile, goal, path and catalogue collaborators.
+I5_OPERATION_SPECS: Final[tuple[OperationSpec, ...]] = _checked_i5_specs(
+    (
+        OperationSpec(SAVE_SKILL_PROFILE, SaveSkillProfilePayload, SkillProfileVersion),
+        OperationSpec(GET_SKILL_PROFILE, GetSkillProfilePayload, SkillProfileVersion),
+        OperationSpec(SET_GOAL, SetGoalPayload, Goal),
+        OperationSpec(GET_GOAL, GetGoalPayload, Goal),
+        OperationSpec(EDIT_GOAL_TARGETS, EditGoalTargetsPayload, Goal),
+        OperationSpec(DERIVE_GOAL_GAP, DeriveGoalGapPayload, GoalGap),
+        OperationSpec(DERIVE_LEARNING_PATH, DeriveLearningPathPayload, SkillPathVersion),
+        OperationSpec(GET_PROGRESS, GetProgressPayload, ProgressCheck),
+        OperationSpec(PREVIEW_PATH_CHANGE, PathChangeRequest, PathChangePreview),
+        OperationSpec(APPLY_PATH_CHANGE, ApplyPathChangePayload, SkillPathVersion),
+        OperationSpec(DELETE_SOURCE, DeleteSourcePayload, DeleteSourceResult),
+        OperationSpec(LIST_SKILL_CATALOG, ListSkillCatalogPayload, SkillCatalog),
+        OperationSpec(LIST_GOAL_TEMPLATES, ListGoalTemplatesPayload, GoalTemplateCatalog),
+        OperationSpec(SAVE_NOTE, SaveNotePayload, NotebookNoteVersion),
+        OperationSpec(LIST_NOTES, ListNotesPayload, NotebookNoteList),
+        OperationSpec(SKIP_PATH_STEP, SkipPathStepPayload, ProgressCheck),
+    )
+)
+
+
+def bind_i5_operations(handlers: Mapping[str, OperationHandler]) -> tuple[Operation, ...]:
+    """Bind one handler per I5 catalogue entry that has one, in catalogue order.
+
+    Partial binding is deliberate and is the visible gap: the catalogue ships before the nine
+    implementing cards land, so a composition can serve the entries it has handlers for and leave
+    the rest unregistered. An unregistered name stays a `POLICY_REJECTED` rather than a route that
+    reaches nothing, and no placeholder handler exists to return a default for one.
+
+    Args:
+        handlers: Handler per registered name. A name no I5 catalogue entry declares is refused.
+
+    Returns:
+        One `Operation` per handler, in catalogue order, ready for
+        `OperationRegistry.with_operations`.
+
+    Raises:
+        ValueError: If a supplied name is not in the I5 catalogue. Registering it would widen the
+            goal-layer surface beyond plan §7.3, and silently ignoring it would leave a handler
+            unreachable.
+    """
+    unknown = sorted(set(handlers) - set(I5_OPERATIONS))
+    if unknown:
+        raise ValueError(
+            f"no I5 catalogue entry declares {', '.join(repr(name) for name in unknown)}"
+        )
+    return tuple(
+        Operation(
+            name=spec.name,
+            payload_model=spec.payload_model,
+            result_model=spec.result_model,
+            handler=handlers[spec.name],
+        )
+        for spec in I5_OPERATION_SPECS
         if spec.name in handlers
     )

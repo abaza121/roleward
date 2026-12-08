@@ -16,9 +16,22 @@ a content identity, which is why the fixture is approved by what it contains rat
 it is stored; a renamed copy of the same bytes is still the approved fixture and an edited file no
 longer is.
 
-The operational scanner is a later adapter behind the same `PdfScanner` protocol (S2-02/S6-04). When
-one exists, a scanner outage reports `unavailable` and this adapter keeps refusing: an unavailable
-scanner must never degrade into an unscanned preview.
+No operational scanner, and that is the safe default
+-----------------------------------------------------
+This milestone configures no operational scanner, so the adapter also ships
+`UnconfiguredDocumentScanner`: it implements the same `PdfScanner` port and answers `UNAVAILABLE`
+for every payload. It holds no endpoint, binary path, credential or settings object and imports no
+network, process or shell module, so it cannot execute or transmit a document at all. A stale
+deployment built against it therefore refuses every private PDF instead of degrading to an
+unscanned preview, which is the whole point of the fail-closed seam. `build_document_scanner` is
+the small composition point: supply registered digests and it returns a `FixturePdfScanner`,
+supply nothing and it returns the unconfigured scanner.
+
+A future operational adapter is a new class behind the same `PdfScanner` protocol (S2-02/S6-04);
+it must return `UNAVAILABLE` on any operational failure — an outage, a timeout, a malformed answer
+or an unexpected exception — and it may never execute, render or otherwise act on document
+content. That adapter is CP15/S2-02 residual work, recorded as such in
+`docs/evidence/i5/cp15/limitations.md`.
 
 Bounded, in-memory parsing
 --------------------------
@@ -156,6 +169,68 @@ class FixturePdfScanner:
             return ScanVerdict.UNKNOWN
         digest = hashlib.sha256(content).hexdigest()
         return ScanVerdict.CLEAN if digest in self._approved else ScanVerdict.UNKNOWN
+
+
+class UnconfiguredDocumentScanner:
+    """Fail-closed scanner for a deployment with no operational scanner configured.
+
+    No operational document scanner exists in this milestone, so the safe default is a scanner
+    that refuses: every payload, whatever its bytes, gets `ScanVerdict.UNAVAILABLE`, which the
+    port's scan gate turns into `SCAN_UNAVAILABLE` and therefore into paste fallback. A scanner
+    outage in a later deployment must report exactly the same verdict, so this class is also the
+    behaviour a future operational adapter has to fall back to instead of guessing.
+
+    The class deliberately holds no endpoint, binary path, credential or settings object, and this
+    module imports no network, process or shell module, so nothing here can execute, transmit or
+    store the document it was handed. It takes no arguments, which is what lets a composition pick
+    it as the safe default without configuring anything.
+    """
+
+    def scan(self, content: bytes) -> ScanVerdict:
+        """Refuse one payload because no operational scanner is configured.
+
+        Args:
+            content: Bytes the caller already gated on declared type and size. They are not
+                inspected, hashed or retained.
+
+        Returns:
+            `ScanVerdict.UNAVAILABLE` for every input, including an empty payload; never `CLEAN`.
+        """
+        del content
+        return ScanVerdict.UNAVAILABLE
+
+
+#: Alias naming the unconfigured scanner the way a composition may expect to call it.
+UnconfiguredPdfScanner = UnconfiguredDocumentScanner
+
+
+def build_document_scanner(approved_digests: Iterable[str] | None = None) -> PdfScanner:
+    """Choose the scanner a composition may use for this milestone.
+
+    The caller owns configuration: this factory takes the registered digests as an argument
+    instead of reading settings, so the adapter module stays free of configuration, transport and
+    environment access. With one or more digests it returns a `FixturePdfScanner` registered for
+    exactly those; with `None` or an empty collection it returns `UnconfiguredDocumentScanner`,
+    which refuses everything.
+
+    Args:
+        approved_digests: SHA-256 hex digests of approved synthetic fixtures, or `None` when the
+            caller has registered none.
+
+    Returns:
+        A fixture scanner when at least one digest is registered, otherwise the unconfigured
+        scanner that answers `UNAVAILABLE` for every payload.
+
+    Raises:
+        ValueError: If a supplied digest is not a 64-character hexadecimal SHA-256 string, which
+            is a configuration defect rather than a scan outcome.
+    """
+    registered = () if approved_digests is None else tuple(approved_digests)
+    if not registered:
+        # No registration is not "approve nothing by default": it means no scanner is configured,
+        # which must read as an outage rather than as a document-specific unknown verdict.
+        return UnconfiguredDocumentScanner()
+    return FixturePdfScanner(approved_digests=registered)
 
 
 class PypdfTextParser:

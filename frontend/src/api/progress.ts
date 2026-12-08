@@ -13,6 +13,14 @@
  * list, no attempt history, no study time and no skill state on this document, so this module adds
  * none of them: a caller that needs those facts has to read a route that publishes them.
  *
+ * **The step-progress fold is published beside the report, not on this route.** `ProgressCheck` is
+ * the frozen `schema/v4/ProgressCheck.json` — pinned path and goal versions, watermark, one state per
+ * step key, the next step and the reason — and I5.10 publishes it on
+ * `GET .../journeys/{journey_id}/path/progress` beside the US-14 report, which `api/pathProgress.ts`
+ * reads. This module therefore reads only the next-action document and publishes the fold's type for
+ * the pages that render it; it invents no fold of its own and asks this route for none. A step state
+ * is never a skill state, so neither document promotes a skill here (D-29).
+ *
  * **Untrusted payload.** The response is parsed as `unknown` and the envelope is proved before the
  * report is read, exactly as `api/client.ts` does. The report's members are then proved one by one
  * — the plan identifier, the two pinning integers, and the optional recommendation with its own
@@ -33,6 +41,50 @@ import type { components, paths } from "./generated";
 
 /** The one activity the runtime recommends next, or the shape of its absent recommendation. */
 export type NextAction = components["schemas"]["NextAction"];
+
+/**
+ * The closed state of one path step, exactly as the generated document names it.
+ *
+ * The five members are ADR-014 §7's list. None of them is a skill state: what `done` means depends
+ * on the step's kind, and no member here promotes the skill the step teaches (D-29).
+ */
+export type StepState = components["schemas"]["StepState"];
+
+/**
+ * The recorded state of one step, as this client reads it from the generated document.
+ *
+ * The generated document publishes `reason` as optional because the wire allows an absent member.
+ * The route always serialises it — the frozen contract declares a `null` default — and the guard in
+ * `api/pathProgress.ts` refuses a document that omits it rather than reading an absence as "no
+ * reason stated". The type therefore states the member the guard proves, so a page renders the
+ * reason or the honest absence of one without a second check.
+ */
+export type StepProgress = components["schemas"]["StepProgress"] & {
+  /** Why the step is in this state; the contract requires one for `blocked` and `skipped`. */
+  readonly reason: string | null;
+};
+
+/**
+ * The read-only progress fold over one path version, as this client reads it from the generated
+ * document.
+ *
+ * It is **not** the document this route publishes: that route answers `NextActionReport` (above), and
+ * the fold is published beside the US-14 report by `GET .../path/progress`, which
+ * `api/pathProgress.ts` reads and guards. `next_step` and `reason` are the same case as the step
+ * entry's: optional on the wire, always serialised in practice, and proved present by that guard, so
+ * the type states them and the page reads a stated absence rather than an `undefined`.
+ */
+export type ProgressCheck = Omit<
+  components["schemas"]["ProgressCheck"],
+  "next_step" | "reason" | "steps"
+> & {
+  /** One entry per step key of the path, each once, exactly as the fold published them. */
+  readonly steps: readonly StepProgress[];
+  /** Key of the step the learner should open next, or null when none is actionable. */
+  readonly next_step: string | null;
+  /** Why that step is the one named, or why no step is named. */
+  readonly reason: string | null;
+};
 
 /** The whole document the progress route returns: one recommendation pinned to plan and watermark. */
 export type NextActionReport = components["schemas"]["NextActionReport"];

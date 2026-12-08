@@ -5,7 +5,7 @@ import { RouterProvider, createMemoryRouter, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppProviders } from "../../app/providers";
 import { SessionProvider } from "../../features/auth/SessionProvider";
-import { NotebookPage } from "./NotebookPage";
+import { NARROW_NOTEBOOK_QUERY, NotebookPage } from "./NotebookPage";
 import { readAssessmentTarget } from "../assessment/assessmentTarget";
 import type {
   ActivityLesson,
@@ -192,6 +192,9 @@ const SESSIONS_PATH = `${JOURNEY_BASE}/sessions`;
 /** Path of the shared notebook read. */
 const NOTEBOOK_PATH = `${JOURNEY_BASE}/notebook`;
 
+/** Path of the journey's private-note listing, which the notes panel reads on mount. */
+const NOTES_PATH = `${JOURNEY_BASE}/notes`;
+
 /** Path of the scoped passage read for the synthetic citation. */
 const PASSAGE_PATH = `${JOURNEY_BASE}/passages/${encodeURIComponent(SPAN_ID)}`;
 
@@ -237,6 +240,8 @@ type Recorder = {
   readonly sessions: StubbedRequest[];
   /** Shared notebook reads. */
   readonly notebookReads: StubbedRequest[];
+  /** Private-note listing reads, one per mount of the rail's notes panel. */
+  readonly noteReads: StubbedRequest[];
   /** Scoped passage reads. */
   readonly passages: StubbedRequest[];
   /** Accepted tutor turns. */
@@ -1029,6 +1034,7 @@ function serve(answers: Answers = {}): Recorder {
     lessons: [],
     sessions: [],
     notebookReads: [],
+    noteReads: [],
     passages: [],
     turns: [],
     streams: [],
@@ -1118,6 +1124,20 @@ function serve(answers: Answers = {}): Recorder {
       },
     },
     {
+      // The notes panel reads its listing when it mounts, as every rail region reads on mount. The
+      // page's own contract is unchanged: this answer is an empty journey listing, which is the
+      // honest state for these fixtures and is what a real server returns for a journey with none.
+      path: NOTES_PATH,
+      respond: (request) => {
+        recorder.noteReads.push(request);
+        return ok({
+          schema_version: 1,
+          document_version: 1,
+          notes: [],
+        });
+      },
+    },
+    {
       path: PASSAGE_PATH,
       respond: (request) => {
         recorder.sequence.push("passage");
@@ -1169,10 +1189,10 @@ function serve(answers: Answers = {}): Recorder {
 }
 
 /** Base path the notebook page is mounted at in the test's router. */
-const NOTEBOOK_ROUTE = "/journey/notebook";
+const NOTEBOOK_ROUTE = "/app/journey/notebook";
 
 /** Path the assessment action must navigate to; the shell wires that route later. */
-const ASSESSMENT_PATH = "/journey/assessment";
+const ASSESSMENT_PATH = "/app/journey/assessment";
 
 /** What the assessment action says it opens. */
 const ASSESSMENT_LABEL = "Write an answer for this lesson";
@@ -1262,6 +1282,18 @@ function regionText(name: string): string {
 async function waitForReady(): Promise<void> {
   await screen.findByRole("region", { name: "Lesson" });
   await screen.findByRole("region", { name: "Tutor conversation" });
+}
+
+/**
+ * Opens the plan's activity list from the control the page offers for it.
+ *
+ * The list is a drawer now, so a test that reads it opens it the way a learner does instead of
+ * asserting a region the page deliberately keeps out of the column until it is asked for.
+ * @returns The list's region, once the drawer is open.
+ */
+function openPlanActivities(): HTMLElement {
+  fireEvent.click(screen.getByRole("button", { name: "Choose a plan activity" }));
+  return screen.getByRole("region", { name: "Plan activities" });
 }
 
 /**
@@ -1746,15 +1778,18 @@ describe("NotebookPage citations", () => {
     const recorder = serve();
     renderPage();
     await waitForReady();
-    // The notebook listing supplies the source's selection state the inspector names.
-    await screen.findByRole("region", { name: "Notebook sources" });
+    // The rail lists the notebook's material, which supplies the selection state the inspector names.
+    await screen.findByRole("region", { name: "Material for this activity" });
     await waitFor(() => expect(recorder.notebookReads.length).toBeGreaterThanOrEqual(1));
 
-    const lessonRegion = screen.getByRole("region", { name: "Lesson" });
-    const marker = within(lessonRegion).getByRole("button", {
+    // The rail keeps every lesson citation one click away now that the card prints no markers.
+    const railCitations = screen.getByRole("region", { name: "Citations in this activity" });
+    const marker = within(railCitations).getByRole("button", {
       name: /Source 1: Synthetic documentation page/,
     });
     fireEvent.click(marker);
+    // The inspector opens as a labelled dialog, which is where the stored passage is read.
+    expect(screen.getByRole("dialog", { name: "Source inspector" })).not.toBeNull();
     await waitFor(() => {
       expect(regionText("Source inspector")).toContain(PASSAGE_TEXT);
     });
@@ -1789,9 +1824,8 @@ describe("NotebookPage citations", () => {
     renderPage();
     await waitForReady();
 
-    const lessonRegion = screen.getByRole("region", { name: "Lesson" });
     fireEvent.click(
-      within(lessonRegion).getByRole("button", {
+      within(screen.getByRole("region", { name: "Citations in this activity" })).getByRole("button", {
         name: /Source 1: Synthetic documentation page/,
       }),
     );
@@ -1988,6 +2022,7 @@ describe("NotebookPage activity choice", () => {
     expect(regionText("Lesson")).toContain(RUBRIC.id);
 
     // The reading activity is named as the runtime's recommendation, described as reading.
+    openPlanActivities();
     const panel = regionText("Plan activities");
     expect(panel).toContain(READING_TITLE);
     expect(panel).toContain("The runtime recommended this activity next.");
@@ -2032,6 +2067,8 @@ describe("NotebookPage activity choice", () => {
     expect(screen.queryByRole("region", { name: "Lesson" })).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByRole("button", { name: `Open ${READING_TITLE}` })).toBeNull();
+    // The list is still reachable, which is what tells the learner why nothing was taught.
+    openPlanActivities();
     expect(regionText("Plan activities")).toContain("no rubric");
   });
 
@@ -2044,6 +2081,7 @@ describe("NotebookPage activity choice", () => {
     await waitForReady();
     expect(regionText("Lesson")).toContain(RUBRIC.id);
 
+    openPlanActivities();
     fireEvent.click(screen.getByRole("button", { name: `Open ${PROJECT_TITLE}` }));
     // The chain re-ran for the project, so its own preparation was requested before the page was
     // ready again; the old lesson had stopped rendering by then.
@@ -2076,6 +2114,7 @@ describe("NotebookPage activity choice", () => {
 
     // The list marks the project as the one taught, names its rubric, and keeps the reading activity
     // as the runtime's own recommendation.
+    openPlanActivities();
     const panel = regionText("Plan activities");
     expect(panel).toContain(PROJECT_TITLE);
     expect(panel).toContain(PROJECT_RUBRIC_ID);
@@ -2091,5 +2130,326 @@ describe("NotebookPage activity choice", () => {
     expect(normalised(readingRow?.textContent)).not.toContain(PROJECT_RUBRIC_ID);
     const requested = [...recorder.preparations, ...recorder.lessons].map((request) => request.url);
     expect(requested.some((url) => url.includes(encodeURIComponent(READING_ID)))).toBe(false);
+  });
+});
+
+/*
+ * The chat-first layout.
+ *
+ * These tests own the three columns, the lesson card, the drawers and the notes region. The
+ * bootstrap, the conversation, the assistance, the citations and the activity choice are proven by
+ * the suites above; nothing here restates them, and every existing assertion those suites make is
+ * kept. What is asserted here is what this change introduced: which landmarks exist, what the card's
+ * disclosure does, where the assessment action lives, what a drawer does to focus, and that the
+ * notes region is the private preparation panel, which reads its listing on mount as the other rail
+ * regions do and offers a read control only as the retry after a refused read.
+ */
+
+/** The viewport query the rail becomes a drawer below; restated so a rename fails this file too. */
+const RAIL_QUERY = NARROW_NOTEBOOK_QUERY;
+
+/**
+ * Installs a `matchMedia` that answers one query and reports the answer a test changes.
+ *
+ * The rail's shape is a behavioural decision rather than a stylesheet one, so the layout tests
+ * decide it the way a resize does: `useMediaQuery` reads the query once during the first render and
+ * subscribes to its change event, and this stub supplies both.
+ * @param matches The answer the query gives when a component first reads it.
+ * @returns A setter that changes the answer and dispatches the event a resize would.
+ */
+function installViewport(matches: boolean): (next: boolean) => void {
+  let current = matches;
+  const listeners = new Set<(event: MediaQueryListEvent) => void>();
+  const list = {
+    get matches() {
+      return current;
+    },
+    media: RAIL_QUERY,
+    /** Registers one listener the setter below calls. */
+    addEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
+      listeners.add(listener);
+    },
+    /** Removes the listener the hook's cleanup drops. */
+    removeEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
+      listeners.delete(listener);
+    },
+  } as unknown as MediaQueryList;
+
+  vi.stubGlobal("matchMedia", (query: string) => {
+    expect(query).toBe(RAIL_QUERY);
+    return list;
+  });
+
+  return (next: boolean): void => {
+    current = next;
+    for (const listener of listeners) {
+      listener({ matches: next, media: RAIL_QUERY } as MediaQueryListEvent);
+    }
+  };
+}
+
+describe("NotebookPage layout", () => {
+  it("renders three named landmarks and keeps the lesson and the chat inside the tutor column", async () => {
+    const recorder = serve();
+    renderPage();
+    await waitForReady();
+
+    // The three regions a reader navigates between: the chat, the rail, and the notes region in it.
+    const chat = screen.getByRole("region", { name: "Tutor chat" });
+    const rail = screen.getByRole("complementary", { name: "Sources and your notes" });
+    const sources = within(rail).getByRole("region", { name: "Sources" });
+    expect(within(rail).getByRole("region", { name: "Your notes" })).not.toBeNull();
+
+    // The lesson card and the conversation are both inside the chat column, not beside it.
+    expect(within(chat).getByRole("region", { name: "Lesson" })).not.toBeNull();
+    expect(within(chat).getByRole("region", { name: "Tutor conversation" })).not.toBeNull();
+    expect(within(rail).queryByRole("region", { name: "Lesson" })).toBeNull();
+
+    // The source list is the rail's, and it is the same notebook read the page made once.
+    expect(within(sources).getByRole("region", { name: "Material for this activity" })).not.toBeNull();
+    expect(recorder.notebookReads).toHaveLength(1);
+
+    // The assessment action lives inside the lesson card rather than beside it.
+    const lesson = within(chat).getByRole("region", { name: "Lesson" });
+    expect(within(lesson).getByRole("link", { name: ASSESSMENT_LABEL })).not.toBeNull();
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+  });
+
+  it("opens the lesson card by default for an assessable activity and collapses it from the keyboard", async () => {
+    serve();
+    renderPage();
+    await waitForReady();
+
+    const lesson = screen.getByRole("region", { name: "Lesson" });
+    const toggle = within(lesson).getByRole("button", { name: "Collapse the lesson" });
+    // The rubric is visible before anything is submitted, and the toggle says the region is open.
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(within(lesson).getByRole("region", { name: "How the work will be judged" })).not.toBeNull();
+    expect(within(lesson).getByRole("heading", { name: /Criterion 1:/ })).not.toBeNull();
+
+    // The disclosure names the region it controls and the sentence that states its state.
+    const bodyId = toggle.getAttribute("aria-controls");
+    expect(bodyId).not.toBeNull();
+    const describedBy = toggle.getAttribute("aria-describedby");
+    expect(describedBy).not.toBeNull();
+    expect(normalised(document.getElementById(describedBy ?? "")?.textContent)).toContain(
+      "are showing",
+    );
+
+    // Collapsing removes the body, its exercise and the rubric together, and says so politely.
+    fireEvent.click(toggle);
+    const expand = within(lesson).getByRole("button", { name: "Expand the lesson" });
+    expect(expand.getAttribute("aria-expanded")).toBe("false");
+    expect(document.getElementById(bodyId ?? "")).toBeNull();
+    expect(within(lesson).queryByRole("region", { name: "Exercise" })).toBeNull();
+    expect(within(lesson).queryByRole("region", { name: "How the work will be judged" })).toBeNull();
+    expect(normalised(document.getElementById(describedBy ?? "")?.textContent)).toContain(
+      "collapsed",
+    );
+    // The context line stays: a collapsed card still says which lesson is being taught.
+    expect(normalised(lesson.textContent)).toContain(EXERCISE_TITLE);
+    expect(normalised(lesson.textContent)).toContain(RUBRIC.id);
+
+    // Expanding restores the same three regions, with no request behind either change.
+    fireEvent.click(expand);
+    expect(
+      within(lesson).getByRole("button", { name: "Collapse the lesson" }).getAttribute(
+        "aria-expanded",
+      ),
+    ).toBe("true");
+    expect(within(lesson).getByRole("region", { name: "Reading" })).not.toBeNull();
+  });
+
+  it("keeps the lesson's citations in the rail and prints no marker list inside the card", async () => {
+    serve();
+    renderPage();
+    await waitForReady();
+
+    const lesson = screen.getByRole("region", { name: "Lesson" });
+    // The card carries no inline marker and no citation list: the passage is one click away.
+    expect(within(lesson).queryByRole("button", { name: /Source [0-9]+:/ })).toBeNull();
+    expect(normalised(lesson.textContent)).not.toContain("Section 3");
+
+    // The rail lists the citation the lesson declares, with the marker that opens the passage.
+    const citations = screen.getByRole("region", { name: "Citations in this activity" });
+    expect(
+      within(citations).getByRole("button", { name: /Source 1: Synthetic documentation page/ }),
+    ).not.toBeNull();
+    expect(normalised(citations.textContent)).toContain("Section 3");
+    // The card holds no second citation list of its own, and no heading names one.
+    expect(within(lesson).queryByRole("region", { name: "Citations in this activity" })).toBeNull();
+  });
+
+  it("replaces the notes placeholder with the panel that reads the journey's notes on mount", async () => {
+    const recorder = serve();
+    renderPage();
+    await waitForReady();
+
+    const notes = screen.getByRole("region", { name: "Your notes" });
+    const text = normalised(notes.textContent);
+    // The placeholder is gone; the panel states the rule in words and lists what the read returned.
+    expect(text).not.toContain("not part of this page yet");
+    expect(text).toContain("Private preparation, never evidence.");
+    expect(text).toContain("no note reaches the assessment record");
+
+    // The panel read the listing on mount, as the other rail regions do, with no control pressed.
+    await waitFor(() => {
+      expect(recorder.noteReads).toHaveLength(1);
+    });
+    expect(recorder.noteReads[0]?.url).toBe(NOTES_PATH);
+    expect(recorder.noteReads[0]?.method).toBe("GET");
+    // No read control is offered beside a listing that was already read, and no write was sent.
+    expect(within(notes).queryByRole("button", { name: /^Read your notes/u })).toBeNull();
+    expect(normalised(notes.textContent)).toContain(
+      "You have written no note for this journey yet, so the listing is empty.",
+    );
+    const written = [
+      ...recorder.progress,
+      ...recorder.activityReads,
+      ...recorder.preparations,
+      ...recorder.lessons,
+      ...recorder.sessions,
+      ...recorder.notebookReads,
+      ...recorder.noteReads,
+      ...recorder.passages,
+      ...recorder.turns,
+      ...recorder.streams,
+      ...recorder.operations,
+      ...recorder.exposures,
+    ].filter((request) => request.method !== "GET");
+    expect(written.some((request) => /notes/iu.test(request.url))).toBe(false);
+  });
+});
+
+describe("NotebookPage drawers", () => {
+  it("opens the research and selection drawer, moves focus in, and closes on Escape to the opener", async () => {
+    const recorder = serve();
+    renderPage();
+    await waitForReady();
+    const sources = screen.getByRole("region", { name: "Sources" });
+    const opener = within(sources).getByRole("button", { name: "Research and selection" });
+
+    // Act: the drawer the rail's control opens.
+    opener.focus();
+    expect(document.activeElement).toBe(opener);
+    fireEvent.click(opener);
+
+    // Assert: one labelled dialog, focus on its close control, and the panel's own regions inside.
+    const dialog = screen.getByRole("dialog", { name: "Research and selection" });
+    const close = within(dialog).getByRole("button", {
+      name: "Close the research and selection drawer",
+    });
+    expect(document.activeElement).toBe(close);
+    expect(within(dialog).getByRole("region", { name: "Sources for this objective" })).not.toBeNull();
+
+    // Act: Escape closes it.
+    fireEvent.keyDown(close, { key: "Escape" });
+
+    // Assert: the drawer left the document and focus returned to the control that opened it.
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(opener);
+    // Two notebook reads only: the page's own and the panel's shared cached one.
+    expect(recorder.notebookReads.length).toBeLessThanOrEqual(2);
+  });
+
+  it("opens the source upload drawer and closes it from its own control", async () => {
+    serve();
+    renderPage();
+    await waitForReady();
+    const opener = within(screen.getByRole("region", { name: "Sources" })).getByRole("button", {
+      name: "Add a private source",
+    });
+
+    fireEvent.click(opener);
+    const dialog = screen.getByRole("dialog", { name: "Add a private source" });
+    const close = within(dialog).getByRole("button", {
+      name: "Close the source upload drawer",
+    });
+    expect(within(dialog).getByRole("heading", { level: 2, name: "Add a private source" })).not.toBeNull();
+
+    fireEvent.click(close);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it("opens the plan activities drawer from the lesson's context line and lists every activity", async () => {
+    serve({
+      progress: () => ok(readingReport()),
+      activities: () => ok(planActivities(READING_FIRST_PLAN)),
+    });
+    renderPage();
+    await waitForReady();
+
+    const lesson = screen.getByRole("region", { name: "Lesson" });
+    const opener = within(lesson).getByRole("button", { name: "Choose a plan activity" });
+    fireEvent.click(opener);
+
+    const dialog = screen.getByRole("dialog", { name: "Plan activities" });
+    const rows = within(dialog).getAllByRole("listitem");
+    expect(rows.length).toBe(READING_FIRST_PLAN.length);
+
+    // Escape closes it and returns focus to the lesson's own control.
+    fireEvent.keyDown(
+      within(dialog).getByRole("button", { name: "Close the plan activities drawer" }),
+      { key: "Escape" },
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it("opens the source inspector as a drawer from a tutor answer and returns focus to its marker", async () => {
+    const recorder = serve();
+    renderPage();
+    await waitForReady();
+    await sendMessage(recorder, LEARNER_MESSAGE);
+
+    const conversation = screen.getByRole("region", { name: "Tutor conversation" });
+    const marker = await within(conversation).findByRole("button", {
+      name: /Source 1: Synthetic documentation page/,
+    });
+    marker.focus();
+    fireEvent.click(marker);
+
+    const dialog = screen.getByRole("dialog", { name: "Source inspector" });
+    await waitFor(() => {
+      expect(normalised(dialog.textContent)).toContain(PASSAGE_TEXT);
+    });
+
+    fireEvent.keyDown(within(dialog).getByRole("button", { name: "Close the source inspector drawer" }), {
+      key: "Escape",
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(marker);
+  });
+
+  it("makes the rail a drawer below the breakpoint and keeps the chat the whole width", async () => {
+    const setMatches = installViewport(true);
+    try {
+      serve();
+      renderPage();
+      await waitForReady();
+
+      // The rail is not a second column on a narrow viewport; its opener is offered instead.
+      expect(screen.queryByRole("complementary", { name: "Sources and your notes" })).toBeNull();
+      const opener = screen.getByRole("button", { name: "Open the sources and your notes" });
+      expect(within(screen.getByRole("region", { name: "Tutor chat" })).getByRole(
+        "region",
+        { name: "Tutor conversation" },
+      )).not.toBeNull();
+
+      fireEvent.click(opener);
+      const dialog = screen.getByRole("dialog", { name: "Sources and your notes" });
+      expect(within(dialog).getByRole("region", { name: "Sources" })).not.toBeNull();
+      expect(within(dialog).getByRole("region", { name: "Your notes" })).not.toBeNull();
+
+      setMatches(false);
+      fireEvent.keyDown(
+        within(dialog).getByRole("button", { name: "Close the sources and your notes drawer" }),
+        { key: "Escape" },
+      );
+      expect(screen.queryByRole("dialog")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

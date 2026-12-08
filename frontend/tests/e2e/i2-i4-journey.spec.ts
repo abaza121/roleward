@@ -117,43 +117,43 @@ type AuditedRoute = {
  */
 const AUDITED_ROUTES: readonly AuditedRoute[] = [
   {
-    path: "/journey/plan",
+    path: "/app/journey/plan",
     label: "Plan",
     readyText: "No plan version is filed yet",
     firstControl: "Generate a draft plan",
   },
   {
-    path: "/journey/notebook",
+    path: "/app/journey/notebook",
     label: "Notebook and tutor",
     readyText: "The notebook could not be built",
     firstControl: "Try the five steps again",
   },
   {
-    path: "/journey/assessment",
+    path: "/app/journey/assessment",
     label: "Assess your work",
     readyText: "Open this assessment from the lesson",
     firstControl: "Back to your journey",
   },
   {
-    path: "/journey/progress",
+    path: "/app/journey/progress",
     label: "Progress",
     readyText: "No approved plan to read progress from",
     firstControl: "Read progress again",
   },
   {
-    path: "/journey/readiness",
+    path: "/app/journey/readiness",
     label: "Readiness",
     readyText: "No approved plan to report on",
     firstControl: "Read the report again",
   },
   {
-    path: "/journey/export",
+    path: "/app/journey/export",
     label: "Export",
     readyText: "No export to render for this plan version",
     firstControl: null,
   },
   {
-    path: "/settings/data",
+    path: "/app/settings/data",
     label: "Data and privacy",
     readyText: "Delete your account",
     firstControl: "Go to the account deletion control",
@@ -221,6 +221,24 @@ function isPlanlessResourceLog(message: ConsoleMessage): boolean {
 }
 
 /**
+ * Reports the one absence the journey page provokes now that it offers `Start learning`.
+ *
+ * The start card reads the journey's goal kind, and a journey that states no goal yet answers the
+ * documented `404 NOT_FOUND`; the card renders that as its own disabled state with a link to the goal
+ * page, so the browser's resource log is expected. Only a `404` on that exact route is named here.
+ * @param message Console message the page reported.
+ * @returns True when the message is the goal read's documented absence.
+ */
+function isGoalAbsentResourceLog(message: ConsoleMessage): boolean {
+  return (
+    message.type() === "error" &&
+    message.text().startsWith(RESOURCE_FAILURE_PREFIX) &&
+    message.text().includes("404 (Not Found)") &&
+    message.location().url.endsWith("/goal")
+  );
+}
+
+/**
  * Reports the refusals this suite provokes on purpose.
  *
  * The deletion removes the account and its sessions, and the page then signs the browser out: the
@@ -257,6 +275,7 @@ async function preparePage(
       message.type() === "error" &&
       !isPlanlessResourceLog(message) &&
       !isAnonymousSessionLog(message) &&
+      !isGoalAbsentResourceLog(message) &&
       !isProvokedPageRefusal(message)
     ) {
       gate.errors.push(`console: ${message.text()} (${message.location().url})`);
@@ -406,7 +425,7 @@ async function signIn(page: Page, account: SyntheticAccount): Promise<void> {
  * @param page Page under test, signed in with no journey yet.
  */
 async function createJourney(page: Page): Promise<void> {
-  await page.goto("/journey");
+  await page.goto("/app/journey");
   const startsOn = page.getByLabel("Start date");
   await expect(startsOn).toBeVisible();
   const earliest = await startsOn.getAttribute("min");
@@ -505,6 +524,7 @@ async function prepareSuite(browser: Browser): Promise<void> {
       message.type() === "error" &&
       !isPlanlessResourceLog(message) &&
       !isAnonymousSessionLog(message) &&
+      !isGoalAbsentResourceLog(message) &&
       !isProvokedPageRefusal(message)
     ) {
       errors.push(`console: ${message.text()} (${message.location().url})`);
@@ -594,8 +614,8 @@ test("the shell reaches every new route with the keyboard alone", async ({ page,
   await page.keyboard.press("Enter");
   await expect(page.getByRole("heading", { level: 1, name: "Journey" })).toBeVisible();
 
-  // From the loaded shell, Tab once to reach the skip link and activate it.
-  await page.goto("/");
+  // From the loaded workspace shell, Tab once to reach the skip link and activate it.
+  await page.goto("/app/journey");
   await page.keyboard.press("Tab");
   const skipLink = page.getByRole("link", { name: "Skip to main content" });
   await expect(skipLink).toBeFocused();
@@ -698,7 +718,7 @@ async function readJourneyId(page: Page): Promise<string> {
  * @throws Error When the page stops at a refusal instead of reaching its lesson.
  */
 async function openNotebook(page: Page): Promise<void> {
-  await page.goto("/journey/notebook");
+  await page.goto("/app/journey/notebook");
   await expect(page.getByRole("heading", { level: 1, name: "Notebook and tutor" })).toBeVisible();
   await reachLesson(page);
 }
@@ -933,7 +953,7 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
   await expect(page.getByRole("heading", { name: "Pasted experience" })).toBeVisible();
 
   // Step 2b: run the three analyses from the review page and read their polling states.
-  await page.goto("/journey/review");
+  await page.goto("/app/journey/review");
   await expect(page.getByRole("heading", { level: 1, name: "Review the analysis" })).toBeVisible();
   const progress = page.getByRole("region", { name: "Analysis progress" });
   await page.getByRole("button", { name: "Start the analyses" }).click();
@@ -1015,7 +1035,7 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
   expect(profile["profile_version"], "the first profile version is 1").toBe(1);
 
   // Step 4: generate the plan from the plan page and read what it filed without a reload.
-  await page.goto("/journey/plan");
+  await page.goto("/app/journey/plan");
   await expect(page.getByRole("heading", { level: 1, name: "Plan" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Generate the first draft" })).toBeVisible();
   await page.getByRole("button", { name: "Generate a draft plan" }).click();
@@ -1060,7 +1080,7 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
   // Step 9 (before): the reads this journey publishes before any attempt cite no evidence, and the
   // recommendation it folds names the idempotency objective as not yet demonstrated. These facts are
   // captured to compare against the pages after the independent pass.
-  await page.goto("/journey/progress");
+  await page.goto("/app/journey/progress");
   await expect(page.getByRole("heading", { level: 1, name: "Progress" })).toBeVisible();
   const progressRegister = page.getByRole("region", {
     name: "Evidence identifiers cited on this page",
@@ -1078,7 +1098,7 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
     "Journal watermark",
   );
   const progressWatermarkText = await journalWatermarkBefore;
-  await page.goto("/journey/readiness");
+  await page.goto("/app/journey/readiness");
   await expect(page.getByRole("heading", { level: 1, name: "Readiness" })).toBeVisible();
   const readinessRegister = page.getByRole("region", {
     name: "Evidence identifiers in this report",
@@ -1106,7 +1126,14 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
   expect(firstChain.reused, "the first prepare researches a new pack").toBe(false);
   expect(firstChain.lessonReplayed, "the first lesson materialises a new version").toBe(false);
   expect(firstChain.resumed, "the first load starts a new session").toBe(false);
-  const activities = page.getByRole("region", { name: "Plan activities" });
+  const lesson = page.getByRole("region", { name: "Lesson" });
+  await expect(lesson).toBeVisible();
+  // The plan's activity list is a drawer opened from the lesson's own context line, so the same
+  // list is read inside its labelled dialog rather than from a region stacked under the lesson.
+  await lesson.getByRole("button", { name: "Choose a plan activity" }).click();
+  const activityDrawer = page.getByRole("dialog", { name: "Plan activities" });
+  await expect(activityDrawer).toBeVisible();
+  const activities = activityDrawer.getByRole("region", { name: "Plan activities" });
   await expect(activities).toBeVisible();
   const recommended = activities
     .locator("li")
@@ -1124,7 +1151,9 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
     .filter({ has: page.getByText("This page teaches it", { exact: true }) });
   await expect(taught, "exactly one activity is taught").toHaveCount(1);
   await expect(taught.getByText("Assessable", { exact: true })).toBeVisible();
-  const lesson = page.getByRole("region", { name: "Lesson" });
+  // The drawer closes with Escape and leaves the lesson it was opened from on screen.
+  await page.keyboard.press("Escape");
+  await expect(activityDrawer).toHaveCount(0);
   await expect(lesson.getByRole("region", { name: "Reading" })).toBeVisible();
   await expect(lesson.getByRole("region", { name: "Exercise" })).toBeVisible();
   await expect(lesson.getByRole("region", { name: "How the work will be judged" })).toBeVisible();
@@ -1132,9 +1161,15 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
   await expect(page.getByRole("region", { name: "Tutor conversation" })).toBeVisible();
 
   // Step 7: open a citation marker and read the stored passage it quotes.
-  const reading = lesson.getByRole("region", { name: "Reading" });
-  await reading.getByRole("button", { name: /Source [0-9]+:/ }).first().click();
-  const inspector = page.getByRole("region", { name: "Source inspector" });
+  // The lesson card prints no inline marker, so the marker is the rail's own entry for the same
+  // validated citation, and the inspector it opens is a dialog over the page.
+  const rail = page.getByRole("complementary", { name: "Sources and your notes" });
+  const railCitations = rail.getByRole("region", { name: "Citations in this activity" });
+  await expect(lesson.getByRole("button", { name: /Source [0-9]+:/ })).toHaveCount(0);
+  await railCitations.getByRole("button", { name: /Source [0-9]+:/ }).first().click();
+  const inspectorDrawer = page.getByRole("dialog", { name: "Source inspector" });
+  await expect(inspectorDrawer).toBeVisible();
+  const inspector = inspectorDrawer.getByRole("region", { name: "Source inspector" });
   await expect(inspector).toBeVisible();
   const excerpt = inspector.locator("blockquote");
   await expect(excerpt).toBeVisible({ timeout: 60_000 });
@@ -1156,6 +1191,10 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
   expect(show(shownPassage), "the inspector renders the exact stored passage").toBe(
     show(passage["text"]),
   );
+  // Closing the dialog leaves the page it covered, and the lesson card is still what it was.
+  await inspectorDrawer.getByRole("button", { name: "Close the source inspector drawer" }).click();
+  await expect(inspectorDrawer).toHaveCount(0);
+  await expect(lesson.getByRole("region", { name: "Reading" })).toBeVisible();
 
   // A tutor exchange is committed before the reload, so the session has a last turn to resume.
   const chat = page.getByRole("region", { name: "Tutor conversation" });
@@ -1225,7 +1264,7 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
   // its reason no longer name the demonstrated idempotency objective, and the watermark advanced on
   // both reads. A page that publishes no evidence-linked row states that absence with the runtime's
   // reason instead of inventing one.
-  await page.goto("/journey/progress");
+  await page.goto("/app/journey/progress");
   await expect(page.getByRole("heading", { level: 1, name: "Progress" })).toBeVisible();
   const nextActionAfter = page.getByRole("region", { name: "Next action" });
   const nextActionTitleAfter = (await nextActionAfter.getByRole("heading", { level: 3 }).innerText()).trim();
@@ -1253,7 +1292,7 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
     page.getByRole("region", { name: "Evidence identifiers cited on this page" }),
     "No evidence identifier is cited on this page.",
   );
-  await page.goto("/journey/readiness");
+  await page.goto("/app/journey/readiness");
   await expect(page.getByRole("heading", { level: 1, name: "Readiness" })).toBeVisible();
   const readinessWatermarkAfter = await factOf(
     page.getByRole("region", { name: "What this report is pinned to" }),
@@ -1299,7 +1338,11 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
   expect(reloadedChain.resumed, "the session start reports a resumed session").toBe(true);
   expect(reloadedChain.lastTurnIndex, "the resumed session carries its last turn").not.toBeNull();
   // The page states the versions the responses carried, and renders the restored exchange.
-  const reloadedLesson = page.getByRole("region", { name: "Lesson" });
+  // The card now sits in the chat column rather than beside it, so its context line is read from
+  // inside that column while it still names the same two published pins.
+  const reloadedChat = page.getByRole("region", { name: "Tutor chat" });
+  await expect(reloadedChat.getByRole("region", { name: "Lesson" })).toBeVisible();
+  const reloadedLesson = reloadedChat.getByRole("region", { name: "Lesson" });
   expect(await factOf(reloadedLesson, "Lesson version")).toBe(
     String(firstChain.lessonVersion),
   );
@@ -1310,7 +1353,7 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
   await expect(page.getByText(TUTOR_ANSWER_OPENING)).toBeVisible();
 
   // Step 11: the export page renders the note and the download is the file it filed.
-  await page.goto("/journey/export");
+  await page.goto("/app/journey/export");
   await expect(page.getByRole("heading", { level: 1, name: "Export" })).toBeVisible();
   await expect(
     page.getByRole("heading", { name: "Preview of the committed note" }),
@@ -1405,7 +1448,7 @@ test("the account deletion removes the journey and leaves no retrieval", async (
   const journeyId = await readJourneyId(page);
 
   // The account deletion and its no-retrieval proof run in the file's last test.
-  await page.goto("/settings/data");
+  await page.goto("/app/settings/data");
   await expect(page.getByRole("heading", { level: 1, name: "Data and privacy" })).toBeVisible();
   await page.getByRole("button", { name: "Open the deletion confirmation" }).click();
   const confirmation = page.getByRole("group", {
@@ -1434,7 +1477,7 @@ test("the account deletion removes the journey and leaves no retrieval", async (
     [401, 404].includes(listAfterDeletion.status()),
     `the journey list answered ${String(listAfterDeletion.status())} after the deletion`,
   ).toBe(true);
-  await page.goto("/journey");
+  await page.goto("/app/journey");
   await expect(page.getByRole("heading", { level: 1, name: "Sign in" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Journey", exact: true })).toHaveCount(0);
 });

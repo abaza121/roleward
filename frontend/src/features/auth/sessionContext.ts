@@ -5,7 +5,7 @@
  * It lives in a module without JSX so the context, the hook and the types are exported without
  * splitting the provider across files.
  */
-import { createContext, useContext } from "react";
+import { createContext, useContext, useEffect } from "react";
 import type { ApiErrorCode, SessionView } from "../../api/client";
 
 /**
@@ -41,6 +41,14 @@ export type SessionContextValue = {
   register(credentials: Credentials): Promise<SessionView>;
   /** Ends the session on the server and clears the in-memory view. */
   signOut(): Promise<void>;
+  /**
+   * Starts the one session read, if it has not started yet.
+   *
+   * A guarded route calls this when it mounts, because that is the first address that needs to know
+   * who the visitor is. A public page calls nothing: it renders no guard, mounts no shell and reads
+   * no session view, so a first visit to `/` issues no request at all.
+   */
+  requestSessionCheck(): void;
   /** Repeats the session read after a failed check. */
   retrySessionCheck(): void;
   /** Clears a session the server has already refused, with an explanation on the sign-in page. */
@@ -70,6 +78,11 @@ export const SessionContext = createContext<SessionContextValue | null>(null);
 
 /**
  * Reads the shell's session services from context.
+ *
+ * Reading the view is what starts the one read, so a component that renders a session-dependent
+ * control — a guard, the workspace shell, a page that needs the request token — asks for it simply
+ * by reading it. The request is a flag in the provider, so any number of consumers still produce
+ * exactly one read per attempt, and a page that reads nothing never causes one.
  * @returns The session state and the operations that change it.
  * @throws Error If used outside `SessionProvider`, which would otherwise read as anonymous.
  */
@@ -78,5 +91,10 @@ export function useSession(): SessionContextValue {
   if (value === null) {
     throw new Error("useSession must be used inside a SessionProvider.");
   }
+  const { requestSessionCheck } = value;
+  // The provider's function is stable, so this asks once per mount rather than once per render.
+  useEffect(() => {
+    requestSessionCheck();
+  }, [requestSessionCheck]);
   return value;
 }

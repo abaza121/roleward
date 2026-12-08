@@ -9,6 +9,10 @@ Usage:
     uv run python -m roleward.dev reindex-passages [--db PATH] [--owner ID] [--journey ID]
     uv run python -m roleward.dev verify-passages [--db PATH] [--owner ID] [--journey ID]
     uv run python -m roleward.dev verify [--db PATH]
+    uv run python -m roleward.dev purge-retention --db PATH [--storage PATH] [--backup-dir PATH]
+        [--now ISO-8601] [--dry-run]
+    uv run python -m roleward.dev backup --db PATH [--backup-dir PATH] [--now ISO-8601]
+        [--restore-drill]
     uv run python -m roleward.dev live-smoke [--budget-usd AMOUNT] [--db PATH] [--report PATH]
     uv run python -m roleward.dev probe-provider --db PATH
     uv run python -m roleward.dev optimize-prompts --report PATH --decision TEXT
@@ -91,8 +95,35 @@ then probes the provider and reads the shared ledger before every call. `--basel
 promotes and `--decision` is the paragraph recording why a variant was or was not promoted. The
 command prints one content-free JSON summary line and writes no key, prompt text or response text.
 
+`purge-retention` applies the three retention windows X5.07 published, once, and nothing schedules
+it: there is no cron entry, timer, thread or startup action behind it, and this card adds none. One
+run deletes every journey whose `updated_at` is older than `ROLEWARD_RETENTION_JOURNEY_DAYS`
+through the product's own journey-deletion path — the same one-transaction cascade and hashed
+receipt a learner's delete writes — then removes telemetry event files older than
+`ROLEWARD_RETENTION_TELEMETRY_DAYS` and backup files older than `ROLEWARD_RETENTION_BACKUP_DAYS`.
+Every window is "older than", so a record exactly at its boundary is kept, and a backup is the file
+`backup` writes: `<storage>/backups/roleward-YYYY-MM-DDTHHMMSSZ.sqlite3`. The command prints one
+summary line of counts and windows, never a journey identifier or stored text, and is safe to run
+repeatedly: a second run at the same instant purges nothing and reports zeros. `--dry-run` selects
+and reports exactly what a real run would remove and writes nothing at all, and `--now` fixes the
+instant so a dry run and the run that follows it describe the same selection.
+
+`backup` writes one verified backup and, with `--restore-drill`, proves it can be restored. It opens
+the live database read-only, so a backup can never write to the file it copies: `VACUUM INTO` writes
+the copy under a staging name inside the backup directory, `verify_backup` checks integrity, foreign
+keys, the recorded Alembic revision and one row count per inventory family, and only then is the
+file renamed to `roleward-YYYY-MM-DDTHHMMSSZ.sqlite3` — the name `purge-retention` recognises, so
+the 14-day window applies to it. A failed copy or a failed check leaves no file behind under any
+name. `--restore-drill` copies the new backup to a temporary path inside the backup directory,
+verifies the copy, reads one migrated fact from it through the engine the application uses, then
+deletes it; a drill never restores over the live path and never overwrites an existing file. `--now`
+fixes the name so a test can pin it, and a naive instant is refused. Both commands print one summary
+line of a file name, byte counts and row counts, never a path outside the configured root and never
+a stored value, and neither schedules anything.
+
 This is developer tooling only: it is not a learner interface. Only `verify`, the two passage
-commands, `live-smoke`, `probe-provider` and a live `optimize-prompts` open a database.
+commands, `live-smoke`, `probe-provider`, `purge-retention`, `backup` and a live `optimize-prompts`
+open a database.
 """
 
 from __future__ import annotations
@@ -160,6 +191,12 @@ from roleward.api.settings import (
     load_settings,
 )
 from roleward.dev import optimize, packs
+from roleward.dev.backup import (
+    backup_directory_for,
+    create_backup,
+    drill_destination,
+    restore_drill,
+)
 from roleward.dev.fixtures import check_fixtures
 from roleward.dev.live import (
     SMOKE_PROBE_CALLS,
@@ -185,6 +222,10 @@ from roleward.dev.optimize import (
 )
 from roleward.dev.passages import reindex_passages, verify_passages
 from roleward.dev.provider_probe import probe_provider
+from roleward.dev.retention import (
+    BACKUP_DIRECTORY_NAME,
+    purge_retention,
+)
 from roleward.engine.contracts import schema_manifest
 from roleward.engine.contracts.enums import ErrorCode
 from roleward.engine.contracts.ids import RunId
@@ -202,6 +243,14 @@ from roleward.engine.runtime.live_budget import (
     utc_now,
 )
 from roleward.engine.runtime.projection import JourneyMilestone
+
+#: Exit codes of a command that answers normally, and of one that could not resolve its inputs.
+#:
+#: `purge-retention` reports a completed purge — even one that failed on a single journey and named
+#: it in the counts — as `EXIT_OK`, because the command itself did what it was asked. Only an
+#: unreadable database or an unresolvable path stops it, and that is `EXIT_INTERNAL_ERROR`.
+EXIT_OK: Final[int] = 0
+EXIT_INTERNAL_ERROR: Final[int] = 1
 
 #: Exit code a `--check`-style command returns when a committed artefact is stale.
 EXIT_STALE = 1
@@ -1071,7 +1120,133 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="database file holding the spend ledger for a live run; defaults to ROLEWARD_DB_PATH",
     )
+    retention_parser = subcommands.add_parser(
+        "purge-retention",
+        help="delete journeys, telemetry files and backups older than their retention window",
+        description=(
+            "Apply the three configured retention windows once: delete every journey whose last "
+            "activity is older than ROLEWARD_RETENTION_JOURNEY_DAYS through the product's own "
+            "journey-deletion path, delete telemetry event files older than "
+            "ROLEWARD_RETENTION_TELEMETRY_DAYS and delete backup files older than "
+            "ROLEWARD_RETENTION_BACKUP_DAYS. Nothing schedules this command and it adds no job: "
+            "run it explicitly, and run it as often as you like, because a second run at the same "
+            "instant purges nothing and reports zeros. --dry-run selects and reports exactly what "
+            "a real run would remove without deleting, without a write transaction and without a "
+            "receipt."
+        ),
+    )
+    retention_parser.add_argument(
+        "--db",
+        metavar="PATH",
+        type=Path,
+        required=True,
+        help="database file to purge; required, so no configured path is purged by accident",
+    )
+    retention_parser.add_argument(
+        "--storage",
+        metavar="PATH",
+        type=Path,
+        default=None,
+        help=("storage root holding the telemetry event files; defaults to ROLEWARD_STORAGE_PATH"),
+    )
+    retention_parser.add_argument(
+        "--backup-dir",
+        metavar="PATH",
+        type=Path,
+        default=None,
+        help=(
+            "directory holding roleward-YYYY-MM-DDTHHMMSSZ.sqlite3 backup files; defaults to "
+            "<storage>/backups. A file whose name is not that form is never deleted"
+        ),
+    )
+    retention_parser.add_argument(
+        "--now",
+        metavar="ISO-8601",
+        type=_instant,
+        default=None,
+        help=(
+            "timezone-aware instant the windows are measured at; defaults to the current UTC "
+            "instant. A window is 'older than', so a record exactly at the boundary is kept"
+        ),
+    )
+    retention_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="select and report exactly what a real run would remove, and delete nothing",
+    )
+    backup_parser = subcommands.add_parser(
+        "backup",
+        help="write one verified backup and optionally prove it can be restored",
+        description=(
+            "Copy the database with VACUUM INTO over a read-only connection, verify the copy "
+            "(integrity, foreign keys, the recorded Alembic revision and one row count per "
+            "inventory family) and publish it as "
+            "roleward-YYYY-MM-DDTHHMMSSZ.sqlite3 in the backup directory. Nothing schedules this "
+            "command. --restore-drill restores the new copy to a temporary path, verifies it, "
+            "reads one migrated fact from it and deletes it; the live database is never the target "
+            "and an existing file is never overwritten."
+        ),
+    )
+    backup_parser.add_argument(
+        "--db",
+        metavar="PATH",
+        type=Path,
+        required=True,
+        help="database file to back up; required, so no configured path is copied by accident",
+    )
+    backup_parser.add_argument(
+        "--backup-dir",
+        metavar="PATH",
+        type=Path,
+        default=None,
+        help=(
+            "directory the backup is written into; defaults to <storage>/backups, the directory "
+            "purge-retention reads. It is created when absent"
+        ),
+    )
+    backup_parser.add_argument(
+        "--now",
+        metavar="ISO-8601",
+        type=_instant,
+        default=None,
+        help=(
+            "timezone-aware instant the backup is taken at, whose UTC seconds name the file; "
+            "defaults to the current UTC instant. A naive instant is refused"
+        ),
+    )
+    backup_parser.add_argument(
+        "--restore-drill",
+        action="store_true",
+        help=(
+            "restore the new backup to a temporary path, verify it, read one migrated fact from "
+            "it and delete it; the live database is never the target"
+        ),
+    )
     return parser
+
+
+def _instant(value: str) -> datetime:
+    """Parse one timezone-aware ISO-8601 instant for a command-line option.
+
+    Args:
+        value: Argument text, for example `2026-12-07T09:30:00Z`.
+
+    Returns:
+        The instant as given; `purge_retention` normalises it to UTC.
+
+    Raises:
+        argparse.ArgumentTypeError: When the text is not an ISO-8601 instant or carries no offset.
+            argparse turns that into the command's usage error rather than a traceback, and a naive
+            value is refused here because it would compare as local time on one machine and UTC on
+            another.
+    """
+    try:
+        instant = datetime.fromisoformat(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"{value!r} is not an ISO-8601 instant") from error
+    if instant.tzinfo is None or instant.utcoffset() is None:
+        raise argparse.ArgumentTypeError(f"{value!r} carries no timezone offset")
+    return instant
 
 
 def _decimal_amount(value: str) -> Decimal:
@@ -1494,6 +1669,185 @@ def _live_smoke(budget_usd: Decimal | None, database: Path | None, report_path: 
     if report_path is not None:
         write_report(report, report_path)
     return 0 if report.outcome is SmokeOutcome.COMPLETE else EXIT_LIVE_UNSUCCESSFUL
+
+
+def _purge_retention(
+    database: Path,
+    storage: Path | None,
+    backup_directory: Path | None,
+    now: datetime | None,
+    *,
+    dry_run: bool,
+) -> int:
+    """Run the `purge-retention` subcommand and print its one summary line.
+
+    Args:
+        database: Database file to purge. It is required, so no configured path is written by
+            accident.
+        storage: Storage root holding the telemetry event files, or `None` for the configured
+            `ROLEWARD_STORAGE_PATH`.
+        backup_directory: Directory holding the backup files, or `None` for `<storage>/backups`.
+        now: Instant the windows are measured at, or `None` for the current UTC instant.
+        dry_run: When true, select and report without deleting anything.
+
+    Returns:
+        `EXIT_OK` when the purge ran, whatever the counts say, and `EXIT_INTERNAL_ERROR` when the
+        database or a directory could not be read. A single journey whose deletion rolled back is
+        reported in `journeys_failed` and is not a command failure: the others still purged.
+
+    Notes:
+        The three windows come from `Settings`, which is the documented environment, so the command
+        applies the configured values rather than its own copy of 90/30/14. The failure message
+        names the path the caller supplied and nothing read from the database or a stored row.
+    """
+    try:
+        settings = load_settings()
+    except SettingsError as error:
+        # The settings message names settings and never a configured value, so it is safe to print.
+        print(
+            json.dumps(
+                {
+                    "command": "purge-retention",
+                    "problems": [str(error)],
+                    "status": "configuration",
+                },
+                sort_keys=True,
+            )
+        )
+        return EXIT_INTERNAL_ERROR
+    storage_root = settings.storage_path if storage is None else storage
+    backups = storage_root / BACKUP_DIRECTORY_NAME if backup_directory is None else backup_directory
+    try:
+        report = purge_retention(
+            database=database,
+            storage=storage_root,
+            backup_directory=backups,
+            now=utc_now() if now is None else now,
+            journey_days=settings.retention_journey_days,
+            telemetry_days=settings.retention_telemetry_days,
+            backup_days=settings.retention_backup_days,
+            dry_run=dry_run,
+        )
+    except (OSError, SQLAlchemyError, ValueError) as error:
+        print(
+            json.dumps(
+                {
+                    "command": "purge-retention",
+                    "problems": [_retention_problem(database, error)],
+                    "status": "unreadable",
+                },
+                sort_keys=True,
+            )
+        )
+        return EXIT_INTERNAL_ERROR
+    print(report.summary_line())
+    return EXIT_OK
+
+
+def _backup(
+    database: Path, backup_directory: Path | None, now: datetime | None, *, drill: bool
+) -> int:
+    """Run the `backup` subcommand and print its one or two summary lines.
+
+    Args:
+        database: Database file to back up. It is required, so no configured path is copied by
+            accident.
+        backup_directory: Directory the backup is written into, or `None` for `<storage>/backups`
+            from the configured settings.
+        now: Instant the backup is taken at, or `None` for the current UTC instant.
+        drill: Whether to prove the new backup by restoring it to a temporary path.
+
+    Returns:
+        `EXIT_OK` when the backup was published and, if asked, its drill passed, and
+        `EXIT_INTERNAL_ERROR` when the copy, the check or the drill failed.
+
+    Notes:
+        The failure message names the step and the path the caller supplied, never a value read from
+        the database or a stored row: a backup failure is exactly the moment a driver message could
+        quote content. Nothing is scheduled here and no thread is started; one invocation writes one
+        copy and, when asked, proves it. The expiry both receipts state is
+        `ROLEWARD_RETENTION_BACKUP_DAYS`, the same value `purge-retention` applies to the file, so a
+        receipt and the purge cannot disagree about how long a copy lives.
+    """
+    try:
+        settings = load_settings()
+    except SettingsError as error:
+        # The settings message names settings and never a configured value, so it is safe to print.
+        print(
+            json.dumps(
+                {"command": "backup", "problems": [str(error)], "status": "configuration"},
+                sort_keys=True,
+            )
+        )
+        return EXIT_INTERNAL_ERROR
+    directory = backup_directory_for(settings) if backup_directory is None else backup_directory
+    instant = utc_now() if now is None else now
+    try:
+        receipt = create_backup(
+            database, directory, now=instant, retention_days=settings.retention_backup_days
+        )
+    except (OSError, SQLAlchemyError, ValueError) as error:
+        print(json.dumps(_backup_problem("backup", database, error), sort_keys=True))
+        return EXIT_INTERNAL_ERROR
+    print(receipt.summary_line())
+    if not drill:
+        return EXIT_OK
+    try:
+        proved = restore_drill(
+            directory / receipt.name,
+            drill_destination(directory / receipt.name, directory, clock=instant),
+            clock=instant,
+            retention_days=receipt.retention_days,
+        )
+    except (OSError, SQLAlchemyError, ValueError) as error:
+        print(json.dumps(_backup_problem("restore-drill", database, error), sort_keys=True))
+        return EXIT_INTERNAL_ERROR
+    print(proved.summary_line())
+    return EXIT_OK
+
+
+def _backup_problem(command: str, database: Path, error: BaseException) -> dict[str, object]:
+    """Build the refusal a failed backup or drill prints instead of a summary line.
+
+    Args:
+        command: The step that failed, `backup` or `restore-drill`.
+        database: Database the caller named, so the message points at the input rather than a row.
+        error: The failure that stopped the step.
+
+    Returns:
+        One JSON object naming the command, the database and the failure class, and nothing else. A
+        driver message can quote a statement and its parameters and a validation message can quote a
+        stored identifier, so no exception text is repeated; the class name says which step failed
+        without carrying a value.
+    """
+    return {
+        "command": command,
+        "problems": [
+            f"the {command} could not complete against {database}: {type(error).__name__}, so no "
+            "unverified copy was published"
+        ],
+        "status": "incomplete",
+    }
+
+
+def _retention_problem(database: Path, error: BaseException) -> str:
+    """Name a refused retention run without quoting any stored value.
+
+    Args:
+        database: Database the caller named, so the message points at the input rather than at a
+            row.
+        error: The failure that stopped the run.
+
+    Returns:
+        One sentence naming the database and the failure class only. A driver message can quote a
+        statement and its parameters, and even a validation message can quote a stored identifier,
+        so no exception text is repeated here: the runtime already refuses an invalid command line
+        before this point, so an operator loses nothing a class name does not say.
+    """
+    return (
+        f"the retention purge could not complete against {database}: {type(error).__name__}, so "
+        "nothing further was purged"
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -2098,6 +2452,21 @@ def main(argv: Sequence[str] | None = None) -> int:
                 promote_label=cast("str | None", arguments.promote),
                 live=bool(arguments.live),
             )
+        )
+    if arguments.command == "purge-retention":
+        return _purge_retention(
+            cast("Path", arguments.db),
+            cast("Path | None", arguments.storage),
+            cast("Path | None", arguments.backup_dir),
+            cast("datetime | None", arguments.now),
+            dry_run=bool(arguments.dry_run),
+        )
+    if arguments.command == "backup":
+        return _backup(
+            cast("Path", arguments.db),
+            cast("Path | None", arguments.backup_dir),
+            cast("datetime | None", arguments.now),
+            drill=bool(arguments.restore_drill),
         )
     # `required=True` on the subparsers means no other command can reach this branch.
     raise AssertionError(f"unhandled developer command {arguments.command!r}")

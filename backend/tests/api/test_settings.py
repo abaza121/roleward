@@ -23,17 +23,34 @@ from pydantic import ValidationError
 from roleward.api.app import create_app
 from roleward.api.settings import (
     DEFAULT_DB_PATH,
+    DEFAULT_LIVE_SMOKE_TIMEOUT_SECONDS,
+    DEFAULT_RETENTION_BACKUP_DAYS,
+    DEFAULT_RETENTION_JOURNEY_DAYS,
+    DEFAULT_RETENTION_TELEMETRY_DAYS,
     DEFAULT_STORAGE_PATH,
+    MAX_LIVE_SMOKE_TIMEOUT_SECONDS,
+    MAX_RETENTION_DAYS,
+    MIN_LIVE_SMOKE_TIMEOUT_SECONDS,
+    MIN_RETENTION_DAYS,
     SETTING_NAMES,
     LlmMode,
+    SearchProvider,
     Settings,
     SettingsError,
     TelemetryMode,
+    default_env_file,
     load_settings,
 )
 
-#: Synthetic credential used to prove the mask and the fail-fast messages.
+#: Synthetic credential used to prove the mask, the fail-fast messages and the resolved `.env` read.
 SECRET = "sk-live-do-not-expose-0001"
+
+#: Synthetic search credential. It is deliberately unlike `SECRET` so a test can prove which value a
+#: rendering or a message carried.
+SEARCH_SECRET = "search-do-not-expose-0002"
+
+#: Test the module's own repository-root resolver against an unrelated temporary tree.
+RESOLVER_TEST_MARKER = "default-env-file"
 
 
 def _settings(**values: object) -> Settings:
@@ -277,3 +294,201 @@ def test_meta_health_openapi_and_logs_never_contain_the_secret(
     assert not_found.status_code == 404
     assert SECRET not in not_found.text
     assert SECRET not in caplog.text
+
+
+# --- Retention, the smoke budget and the resolved `.env` (card X5.07) ---------------------------
+
+
+def test_the_retention_windows_have_their_documented_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nothing configured means the 90/30/14-day windows and a two-minute smoke budget."""
+    _clear_roleward_environment(monkeypatch)
+
+    settings = _settings()
+
+    assert settings.retention_journey_days == DEFAULT_RETENTION_JOURNEY_DAYS == 90
+    assert settings.retention_telemetry_days == DEFAULT_RETENTION_TELEMETRY_DAYS == 30
+    # The backup window is the shortest of the three by design: a copy must not outlive its source.
+    assert settings.retention_backup_days == DEFAULT_RETENTION_BACKUP_DAYS == 14
+    assert settings.retention_backup_days < settings.retention_telemetry_days
+    assert settings.retention_telemetry_days < settings.retention_journey_days
+    assert settings.live_smoke_timeout_seconds == DEFAULT_LIVE_SMOKE_TIMEOUT_SECONDS == 120.0
+    assert isinstance(settings.live_smoke_timeout_seconds, float)
+    # Every field keeps its documented bounds and no other setting moved.
+    assert settings.llm_timeout_seconds == 60
+    assert settings.search_timeout_seconds == 30
+
+
+def test_a_backup_window_longer_than_the_journey_window_is_refused() -> None:
+    """A backup that outlives the journeys it copies is refused, naming both settings only."""
+    with pytest.raises(SettingsError) as raised:
+        _settings(retention_journey_days=30, retention_backup_days=31)
+
+    message = str(raised.value)
+    assert "ROLEWARD_RETENTION_BACKUP_DAYS" in message
+    assert "ROLEWARD_RETENTION_JOURNEY_DAYS" in message
+    # Neither a value nor a path from the environment is restated.
+    assert "31" not in message
+    assert "30" not in message
+    assert str(Path.cwd()) not in message
+    # Equality is accepted, because a copy kept exactly as long as its source is still inside it.
+    equal = _settings(retention_journey_days=30, retention_backup_days=30)
+    assert equal.retention_backup_days == equal.retention_journey_days == 30
+
+
+def test_a_retention_window_outside_its_bounds_is_refused() -> None:
+    """Each window is bounded, so neither a zero nor an effectively infinite window validates."""
+    for field in (
+        "retention_journey_days",
+        "retention_telemetry_days",
+        "retention_backup_days",
+    ):
+        with pytest.raises(ValidationError):
+            _settings(**{field: MIN_RETENTION_DAYS - 1})
+        with pytest.raises(ValidationError):
+            _settings(**{field: MAX_RETENTION_DAYS + 1})
+    # The boundary values themselves are accepted, so the refusals above are not vacuous.
+    bounds = _settings(
+        retention_journey_days=MAX_RETENTION_DAYS,
+        retention_telemetry_days=MIN_RETENTION_DAYS,
+        retention_backup_days=MIN_RETENTION_DAYS,
+    )
+    assert bounds.retention_journey_days == 3_650
+    assert bounds.retention_telemetry_days == 1
+
+
+def test_the_live_smoke_timeout_is_bounded() -> None:
+    """The smoke budget is a float inside one second and fifteen minutes."""
+    assert MIN_LIVE_SMOKE_TIMEOUT_SECONDS == 1.0
+    assert MAX_LIVE_SMOKE_TIMEOUT_SECONDS == 900.0
+    with pytest.raises(ValidationError):
+        _settings(live_smoke_timeout_seconds=MIN_LIVE_SMOKE_TIMEOUT_SECONDS - 0.5)
+    with pytest.raises(ValidationError):
+        _settings(live_smoke_timeout_seconds=MAX_LIVE_SMOKE_TIMEOUT_SECONDS + 0.5)
+
+    inside = _settings(live_smoke_timeout_seconds=2.5)
+    assert inside.live_smoke_timeout_seconds == 2.5
+
+
+def _repository_shaped_tree(tmp_path: Path) -> Path:
+    """Build a temporary `repo/` with a root `.env` and a `backend/` start directory.
+
+    Args:
+        tmp_path: Test directory the tree is created in.
+
+    Returns:
+        The `repo/backend` directory, which is where the documented start runs from.
+
+    Notes:
+        The only value written is synthetic: it proves the file is read without this suite ever
+        holding a real credential. The file lives one level above the start directory, exactly as
+        the repository's own root `.env` does.
+    """
+    repository = tmp_path / RESOLVER_TEST_MARKER
+    backend = repository / "backend"
+    backend.mkdir(parents=True)
+    (repository / "pyproject.toml").write_text("[project]\nname = 'probe'\n", encoding="utf-8")
+    (repository / ".env").write_text(
+        f"ROLEWARD_SEARCH_PROVIDER=brave\nROLEWARD_SEARCH_API_KEY={SEARCH_SECRET}\n",
+        encoding="utf-8",
+    )
+    return backend
+
+
+def test_the_documented_start_reads_the_repository_root_env_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """From `repo/backend`, `load_settings()` reads `repo/.env` and keeps the key masked."""
+    caplog.set_level(logging.DEBUG)
+    _clear_roleward_environment(monkeypatch)
+    backend = _repository_shaped_tree(tmp_path)
+    monkeypatch.chdir(backend)
+
+    # The resolver looks in the start directory first and then in the nearest project root.
+    assert default_env_file() == backend.parent / ".env"
+    assert default_env_file(backend) == backend.parent / ".env"
+
+    settings = load_settings()
+
+    assert settings.search_provider is SearchProvider.BRAVE
+    assert settings.search_api_key.get_secret_value() == SEARCH_SECRET
+    # The key is held, never shown: no rendering and no log record carries it.
+    assert SEARCH_SECRET not in repr(settings)
+    assert SEARCH_SECRET not in str(settings)
+    assert SEARCH_SECRET not in settings.model_dump_json()
+    assert SEARCH_SECRET not in caplog.text
+    assert not [
+        record
+        for record in caplog.records
+        if SEARCH_SECRET in f"{record.getMessage()}{record.__dict__}"
+    ]
+
+
+def test_a_missing_env_file_is_not_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An absent `.env` resolves to `None`, and a start without one still validates."""
+    _clear_roleward_environment(monkeypatch)
+    bare = tmp_path / RESOLVER_TEST_MARKER / "backend"
+    bare.mkdir(parents=True)
+    (bare.parent / "pyproject.toml").write_text("[project]\nname = 'probe'\n", encoding="utf-8")
+    monkeypatch.chdir(bare)
+
+    # A start directory with no file and a root with none either: no file, no exception.
+    assert default_env_file() is None
+    # A sibling outside the start directory still walks to the project root and finds no file, so
+    # the search never leaves the ancestor chain.
+    sibling = bare.parent / "frontend"
+    sibling.mkdir()
+    assert default_env_file(sibling) is None
+
+    settings = load_settings()
+    assert settings.search_provider is SearchProvider.FREE
+    assert settings.search_api_key.get_secret_value() == ""
+    # An explicit `None` still means "read no file", which is what the other tests rely on.
+    assert load_settings(env_file=None).search_provider is SearchProvider.FREE
+    # A start inside a project root whose own `.env` exists wins over the ancestor's file.
+    (bare / ".env").write_text("ROLEWARD_ENV=staging\n", encoding="utf-8")
+    assert default_env_file() == bare / ".env"
+    assert load_settings().env == "staging"
+
+
+def test_no_settings_view_carries_the_search_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Neither a rendering, a dump, a failure message nor a log record shows the search key."""
+    _clear_roleward_environment(monkeypatch)
+    settings = _settings(search_mode="live", search_provider="brave", search_api_key=SEARCH_SECRET)
+
+    assert SEARCH_SECRET not in repr(settings)
+    assert SEARCH_SECRET not in str(settings)
+    assert SEARCH_SECRET not in repr(settings.model_dump())
+    assert SEARCH_SECRET not in settings.model_dump_json()
+    assert settings.model_dump(mode="json")["search_api_key"] == "**********"
+    assert settings.search_api_key.get_secret_value() == SEARCH_SECRET
+
+    # A refused configuration reports names only, and the search key is one of the settings that
+    # must survive a failure rendering without appearing in it.
+    with pytest.raises(SettingsError) as raised:
+        _settings(
+            search_mode="live",
+            search_provider="brave",
+            search_api_key=SEARCH_SECRET,
+            retention_journey_days=10,
+            retention_backup_days=11,
+        )
+    message = str(raised.value)
+    assert "ROLEWARD_RETENTION_BACKUP_DAYS" in message
+    assert SEARCH_SECRET not in message
+    assert str(tmp_path) not in message
+
+    # The environment-dump path is guarded the same way: a rejected numeric setting is named, and
+    # the values it was submitted with are not restated.
+    monkeypatch.setenv("ROLEWARD_SEARCH_PROVIDER", "brave")
+    monkeypatch.setenv("ROLEWARD_SEARCH_API_KEY", SEARCH_SECRET)
+    monkeypatch.setenv("ROLEWARD_RETENTION_TELEMETRY_DAYS", "0")
+    with pytest.raises(SettingsError) as raised_env:
+        load_settings(env_file=None)
+    assert "ROLEWARD_RETENTION_TELEMETRY_DAYS" in str(raised_env.value)
+    assert SEARCH_SECRET not in str(raised_env.value)

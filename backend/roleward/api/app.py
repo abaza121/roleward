@@ -95,9 +95,10 @@ import logging
 import uuid
 from collections.abc import AsyncGenerator, Callable, Iterator, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import Final, cast
 
 from fastapi import FastAPI
@@ -111,6 +112,14 @@ from roleward.adapters.persistence.evaluations import (
     EvaluationReceiptCommit,
     evaluation_request_document,
 )
+from roleward.adapters.persistence.goals import SqliteGoalStore
+from roleward.adapters.persistence.paths import SqliteGoalGapStore, SqliteSkillPathStore
+from roleward.adapters.persistence.plans import SqlitePlanRevisionStore
+from roleward.adapters.persistence.projections import (
+    SqlitePathProgressStore,
+    SqliteProjectionStore,
+)
+from roleward.adapters.persistence.skill_profile import SqliteSkillProfileStore
 from roleward.adapters.persistence.sqlite.commit import SqliteCommitter
 from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
 from roleward.adapters.persistence.sqlite.knowledge_catalog import SqliteKnowledgeCatalog
@@ -132,6 +141,7 @@ from roleward.api.assessment import (
     EvaluationReviewFiling,
 )
 from roleward.api.auth import SignInThrottle
+from roleward.api.catalog import CatalogService
 from roleward.api.composition import (
     DEFAULT_EVIDENCE_SCOPE,
     DEFAULT_OPERATION_HOLDER,
@@ -150,11 +160,13 @@ from roleward.api.export import (
     ExportSurface,
     StoredExport,
 )
+from roleward.api.goal import GOAL_SURFACE_ATTRIBUTE, GoalSurface
 from roleward.api.middleware import add_http_middleware
 from roleward.api.notebook import (
     NOTEBOOK_ADMISSION_ATTRIBUTE,
     NOTEBOOK_SURFACE_ATTRIBUTE,
     NotebookDocument,
+    NotebookNoteBody,
     NotebookSelectionBody,
     NotebookSelectionResult,
     NotebookSourceView,
@@ -167,29 +179,36 @@ from roleward.api.notebook import (
 )
 from roleward.api.plans import (
     PLAN_SURFACE_ATTRIBUTE,
+    PlanRevisionProposal,
     PlanSurface,
     ScheduledPlanActivity,
     StoredPlanActivities,
+    StoredPlanRevision,
     StoredPlanVersion,
 )
+from roleward.api.profile import PROFILE_SURFACE_ATTRIBUTE, ProfileSurface
 from roleward.api.readiness import READINESS_SURFACE_ATTRIBUTE, ReadinessSurface
 from roleward.api.routes import (
     analysis,
     assessment,
     auth,
+    catalog,
     deletion,
     dev_fixtures,
     export,
+    goal,
     health,
     inputs,
     journeys,
     meta,
     notebook,
     plans,
+    profile,
     readiness,
     review,
     sessions,
 )
+from roleward.api.routes.catalog import CATALOG_SERVICE_ATTRIBUTE
 from roleward.api.routes.meta import MetaContext, build_identifier
 from roleward.api.sessions import (
     SESSION_SURFACE_ATTRIBUTE,
@@ -220,15 +239,19 @@ from roleward.engine.contracts.ids import (
     ActivityId,
     AttemptId,
     EvaluationId,
+    NoteId,
     ObjectiveId,
     PlanId,
     RunId,
     SessionId,
     SpanId,
 )
+from roleward.engine.contracts.knowledge import ContractValidationError
 from roleward.engine.contracts.notebook import (
     LearningNotebook,
     LessonSourcePackStatus,
+    NotebookNoteList,
+    NotebookNoteVersion,
     ResearchBudget,
     SessionDraft,
     SourceEvaluationDecision,
@@ -282,8 +305,12 @@ from roleward.engine.runtime.evidence import (
 )
 from roleward.engine.runtime.export import export_journey
 from roleward.engine.runtime.facade import OperationFacade
+from roleward.engine.runtime.goal import GoalService
+from roleward.engine.runtime.goal_catalog import GoalCatalog, load_goal_catalog, seed_goal_catalog
+from roleward.engine.runtime.goal_gap import GoalGapService
 from roleward.engine.runtime.ingestion import SourceIngestionService
 from roleward.engine.runtime.knowledge_seed import load_committed_seed
+from roleward.engine.runtime.learning_path import LearningPathService
 from roleward.engine.runtime.lesson import (
     LESSON_MATERIALISER_TASK,
     LessonMaterialisationRequest,
@@ -291,6 +318,7 @@ from roleward.engine.runtime.lesson import (
 )
 from roleward.engine.runtime.notebook import (
     LivePackResearch,
+    NotebookNoteRequest,
     NotebookSelectionRequest,
     PackPreparationRequest,
     PackResearch,
@@ -298,8 +326,10 @@ from roleward.engine.runtime.notebook import (
     PackResearchResult,
     PackSearchMode,
     RetrievalBudget,
+    list_notes,
     prepare_source_pack,
     resolve_pack_search_mode,
+    save_note,
     select_notebook_sources,
 )
 from roleward.engine.runtime.operation_registry import (
@@ -312,9 +342,12 @@ from roleward.engine.runtime.operation_registry import (
     GetNextActionPayload,
     GetReadinessPayload,
     NextActionReport,
+    OperationHandler,
     SubmitAttemptPayload,
     TutorTurnPayload,
 )
+from roleward.engine.runtime.path_change import PathChangeService
+from roleward.engine.runtime.path_progress import PathProgressService
 from roleward.engine.runtime.plan_projection import persist_plan_document
 from roleward.engine.runtime.planning import (
     PLANNER_TASK,
@@ -324,10 +357,13 @@ from roleward.engine.runtime.planning import (
     PlanApprovalRequest,
     PlanDraft,
     PlanGenerator,
+    PlanRevisionRequest,
     ReviewedCatalogue,
     approve_plan,
     mint_generated_id,
+    propose_revision,
 )
+from roleward.engine.runtime.progress import ProgressReportService
 from roleward.engine.runtime.readiness import get_next_action, get_readiness
 from roleward.engine.runtime.runner import (
     OperationRunner,
@@ -345,6 +381,7 @@ from roleward.engine.runtime.session import (
     record_exposure,
     start_session,
 )
+from roleward.engine.runtime.skill_profile import SkillProfileService
 from roleward.engine.runtime.tutor import (
     TUTOR_TASK,
     TutorTurnCommitted,
@@ -559,6 +596,18 @@ def new_run_id() -> RunId:
     return f"run:{uuid.uuid7()}"
 
 
+def _mint_note_id() -> NoteId:
+    """Mint one private notebook note identifier for a note create.
+
+    Returns:
+        A fresh lowercase `note:<uuid7>` value, which is D-04's identifier space for a private note.
+        The runtime receives this authority as its `new_note_id` argument, so a note identifier is
+        never generated inside the engine, and a route can never choose one: an update names the
+        note it rewrites and a create has none to name.
+    """
+    return f"note:{uuid.uuid7()}"
+
+
 def _migrated_schema_present(engine: Engine, database_path: Path) -> bool:
     """Report whether the configured database holds the migrated schema.
 
@@ -603,13 +652,23 @@ def _receipt_fields(receipt: CatalogSeedReceipt) -> dict[str, int]:
     }
 
 
-def _seed_reviewed_catalog(engine: Engine, database_path: Path) -> None:
+def _seed_reviewed_catalog(engine: Engine, database_path: Path, catalog: GoalCatalog) -> None:
     """Record the committed reviewed catalog once, before the process serves a request.
+
+    The vocabulary write goes through `seed_goal_catalog`, which delegates to the same catalog
+    adapter `seed_committed_catalog` uses and then reports the composed graph and template versions
+    beside it. Seeding the composed catalogue rather than the bare seed is what makes the one
+    start-up write describe every reviewed document this build serves: the graph edges and the goal
+    templates are read-only data with no table of their own (plan §7.4), so the receipt's version
+    and counts stay the vocabulary's and the composition's versions are logged from the same call.
 
     Args:
         engine: Engine the application holds for the configured database.
         database_path: Configured database file, used to recognise an unmigrated database without
             opening and thereby creating it.
+        catalog: The one loaded reviewed catalogue this application serves. It is the instance the
+            I5 handlers were built over and `CatalogService` projects, so the start writes exactly
+            the documents a request will read.
 
     Raises:
         CatalogSeedConflict: If the stored version holds different content from the committed
@@ -628,18 +687,19 @@ def _seed_reviewed_catalog(engine: Engine, database_path: Path) -> None:
     if not _migrated_schema_present(engine, database_path):
         _CATALOG_LOGGER.info(CATALOG_SEED_SKIPPED_EVENT, extra={"reason": CATALOG_SEED_SKIP_REASON})
         return
-    receipt = SqliteKnowledgeCatalog(engine).seed_committed_catalog()
+    seeded = seed_goal_catalog(catalog, catalog_store=SqliteKnowledgeCatalog(engine))
     event = (
         CATALOG_SEEDED_EVENT
-        if receipt.outcome is CatalogWrite.WRITTEN
+        if seeded.vocabulary.outcome is CatalogWrite.WRITTEN
         else CATALOG_SEEDED_UNCHANGED_EVENT
     )
-    _CATALOG_LOGGER.info(event, extra=_receipt_fields(receipt))
+    _CATALOG_LOGGER.info(event, extra=_receipt_fields(seeded.vocabulary))
 
 
 def _build_lifespan(
     engine: Engine,
     database_path: Path,
+    catalog: GoalCatalog,
 ) -> Callable[[FastAPI], AbstractAsyncContextManager[None]]:
     """Build the application lifespan that seeds the catalog and releases the engine.
 
@@ -647,6 +707,8 @@ def _build_lifespan(
         engine: The engine `create_app` created and stored on the application.
         database_path: Configured database file the engine was built for; the start-up seed reads
             it to tell an unmigrated database from a migrated one without creating a file.
+        catalog: The one loaded reviewed catalogue `create_app` composes, which is what the seed
+            writes and what every goal-layer request reads.
 
     Returns:
         A lifespan that records the committed reviewed catalog at start-up and disposes the engine
@@ -673,7 +735,7 @@ def _build_lifespan(
             documented skip has completed.
         """
         del application
-        _seed_reviewed_catalog(engine, database_path)
+        _seed_reviewed_catalog(engine, database_path, catalog)
         try:
             yield
         finally:
@@ -908,6 +970,50 @@ def _plan_at_version(records: RecordStore, scope: Scope, version: int) -> PlanVe
             details={"field": "version"},
         )
     return candidates[0]
+
+
+def _proposed_revision(base: PlanVersion, revised: PlanRevisionProposal) -> PlanVersion:
+    """Build the plan version one revision proposes, from the base and the submitted content.
+
+    Four facts a revision must not choose come from the base version rather than from the body: the
+    plan identifier, the version written (always the base's successor), the frozen input pin and the
+    `PROPOSED` approval state. The content itself — objectives, weeks, capacities and declared
+    omissions — is the learner's, because that is the decision they are making. Building the value
+    here rather than accepting one from the wire is what makes those four facts unreachable from a
+    request body.
+
+    Args:
+        base: The exact approved version the learner is revising, already read in their scope.
+        revised: The submitted content, already validated as a model by the route.
+
+    Returns:
+        The proposed plan version, which the engine re-validates as a schedule and as the base's
+        single successor before anything is written.
+
+    Raises:
+        ValidationFailure: `INVALID_DOCUMENT` if the revision changes the number of study weeks. A
+            revision compares two versions week by week, so changing the plan's length is a new plan
+            rather than a revision of this one (PRD US-09).
+    """
+    if len(revised.weeks) != len(base.weeks):
+        raise ValidationFailure(
+            ErrorCode.INVALID_DOCUMENT,
+            f"the base version has {len(base.weeks)} study weeks and the revision has "
+            f"{len(revised.weeks)}; a revision compares the two week by week, so changing the "
+            "length of the plan is a new plan rather than a revision of this one (PRD US-09).",
+            details={"field": "weeks"},
+        )
+    return PlanVersion(
+        id=base.id,
+        version=base.version + 1,
+        approval_state=PlanApprovalState.PROPOSED,
+        input_versions=base.input_versions,
+        objective_ids=revised.objective_ids,
+        weeks=revised.weeks,
+        week_capacity_minutes=revised.week_capacity_minutes,
+        total_cap_minutes=revised.total_cap_minutes,
+        uncovered_objectives=revised.uncovered_objectives,
+    )
 
 
 def _approved_plan(stores: I2I4Stores, scope: Scope, version: int | None) -> PlanVersion:
@@ -1165,6 +1271,7 @@ class _PlanSurface:
         _gateway: Model gateway a generation calls outside every transaction.
         _runner: Durable runner the generation claims its attempt through.
         _clock: Injected instant source every write and receipt stamps.
+        _revisions: `PlanRevisionStore` over the same engine, the surface's only port binding.
         _catalogue: Reviewed catalogue the first generation read, cached for later generations.
     """
 
@@ -1182,12 +1289,13 @@ class _PlanSurface:
             stores: The SQLite adapters built over the application's engine.
             gateway: Model gateway the planner calls.
             runner: Durable runner the generation leases and fences its attempt through.
-            clock: Injected instant source.
+            clock: Injected instant source, which also stamps a revision's receipt.
         """
         self._stores = stores
         self._gateway = gateway
         self._runner = runner
         self._clock = clock
+        self._revisions = SqlitePlanRevisionStore(stores.engine, clock=clock)
         self._catalogue: ReviewedCatalogue | None = None
 
     def start_generation(self, scope: Scope, *, replay_key: str) -> PlanDraft:
@@ -1394,6 +1502,93 @@ class _PlanSurface:
             ),
         )
         return approval
+
+    def propose_revision(
+        self,
+        scope: Scope,
+        *,
+        version: int,
+        revised: PlanRevisionProposal,
+        reason: str,
+        replay_key: str,
+    ) -> StoredPlanRevision:
+        """Propose one revision of an approved plan version, without activating it.
+
+        The base version is resolved through `_plan_at_version`, the same scoped read an approval
+        uses, so a foreign version and a version that never existed are the one `NOT_FOUND`. The
+        proposed version is built from that base — its identifier, its successor version, the
+        `PROPOSED` state and its frozen input pin — and from the body's content only, which is what
+        stops a learner from revising a plan they did not read or claiming an approval they never
+        gave. The objectives the content declares are read at their current version, because the
+        question the scheduler asks is whether an objective is essential now.
+
+        Args:
+            scope: Owner and journey the plan and the revision belong to.
+            version: Exact approved version the learner is revising.
+            revised: The proposed content.
+            reason: The learner's stated reason for the revision.
+            replay_key: `Idempotency-Key` value that makes the proposal replayable.
+
+        Returns:
+            The proposed version read back from the record its receipt names, with the receipt, the
+            recorded diff and the version the journey still works through.
+
+        Raises:
+            ConflictFailure: `STALE_VERSION` with both versions when the base moved on, and
+                `IDEMPOTENCY_CONFLICT` when the key already recorded another revision; nothing is
+                written either way.
+            PermissionFailure: `POLICY_REJECTED` when the base is not approved or the revised
+                content is not schedulable against the objectives it declares.
+            ValidationFailure: `INVALID_DOCUMENT` when the two versions are not one revision of one
+                plan, the revision changes nothing, it drops an objective without a reason, or the
+                content declares an objective this scope does not hold.
+            NotFoundFailure: If the plan or the journey is not visible in the scope.
+            RolewardError: `AMBIGUOUS_ENTITY` if more than one body of plan records in the journey
+                holds that version; a revision never picks one of them.
+        """
+        _require_journey_scope(scope)
+        base = _plan_at_version(self._stores.records, scope, version)
+        proposed = _proposed_revision(base, revised)
+        # The objective records decide which objectives are essential, so they are read here, in the
+        # caller's scope, and the scheduler is given the set the content declares rather than one
+        # this surface would have to invent.
+        objectives = self._stores.approvals.stored_objectives(scope, proposed.objective_ids)
+        missing = sorted(set(proposed.objective_ids) - set(objectives))
+        if missing:
+            raise InvalidDocumentFailure(
+                f"the revision declares objective {missing[0]}, which this scope does not hold; a "
+                "revision cannot be validated against an objective storage cannot read.",
+                record_id=missing[0],
+                field="objective_ids",
+            )
+        try:
+            revision = propose_revision(
+                scope,
+                PlanRevisionRequest(
+                    replay_key=replay_key,
+                    plan_id=base.id,
+                    base_version=version,
+                    revised=proposed,
+                    reason=reason,
+                ),
+                revisions=self._revisions,
+                essential_objective_ids=tuple(
+                    identifier
+                    for identifier, objective in objectives.items()
+                    if objective.essential
+                ),
+            )
+        except ContractValidationError as error:
+            # A schedule or diff violation the contract validators raise is the typed
+            # `INVALID_DOCUMENT` refusal a client acts on, not an unhandled 500.
+            raise ValidationFailure(error.code, str(error)) from error
+        # The journey pointer is read after the commit, so a revision that had moved it could not
+        # hide behind a value read before. A revision never writes it (US-10).
+        active = self._stores.pointers.active_plan(scope)
+        return StoredPlanRevision(
+            revision=revision,
+            active_plan_version=None if active is None else active[1],
+        )
 
     def run_status(self, scope: Scope, run_id: RunId) -> RunSnapshot:
         """Read one plan run's persisted lifecycle state inside the caller's scope.
@@ -2028,6 +2223,72 @@ class _NotebookSurface:
             created_at=created_at,
         )
 
+    def save_note(
+        self, scope: Scope, note_id: NoteId | None, request: NotebookNoteBody
+    ) -> NotebookNoteVersion:
+        """Create or rewrite one private note and answer with its stored version.
+
+        The note is stored exactly as written and it is never evidence: this method writes one
+        `NotebookNote` record and the notebook version that references it, appends no event and
+        records no assistance, so no fold can read the save as work done (LKRES §3, §8).
+
+        Args:
+            scope: Owner and journey the note belongs to.
+            note_id: `note:<uuid7>` identifier the request rewrites, or `None` to create one.
+            request: The note text, its optional references and the version being replaced.
+
+        Returns:
+            The stored note, read back through the frozen `NotebookNoteVersion` document.
+
+        Raises:
+            NotFoundFailure: If the journey is not visible in the scope, or the identifier names
+                another journey's note: the identical failure an unknown identifier raises.
+            ConflictFailure: `STALE_VERSION` when the expected version is not the stored one; both
+                versions travel in the details and the stored note keeps its text.
+            ValidationFailure: `INVALID_DOCUMENT` for a blank or oversize note, and
+                `UNKNOWN_REFERENCE` for a source or objective this journey does not hold.
+            InvalidDocumentFailure: If a stored note or notebook row no longer decodes.
+        """
+        _require_journey_scope(scope)
+        saved = save_note(
+            scope,
+            NotebookNoteRequest(
+                text=request.text,
+                note_id=note_id,
+                expected_version=request.expected_version,
+                source_id=request.source_id,
+                objective_id=request.objective_id,
+            ),
+            library=self._stores.notebook,
+            clock=self._clock,
+            new_note_id=_mint_note_id,
+        )
+        return NotebookNoteVersion(
+            id=saved.note.id,
+            text=saved.note.text,
+            source_id=saved.note.source_id,
+            objective_id=saved.note.objective_id,
+            version=saved.version,
+        )
+
+    def list_notes(self, scope: Scope) -> NotebookNoteList:
+        """Read the journey's private notes, newest first, with the version each one carries.
+
+        Args:
+            scope: Owner and journey to read inside.
+
+        Returns:
+            The listing of every note the journey holds, newest first, through the frozen
+            `NotebookNoteList` document. A note removed with its journey is simply absent.
+
+        Raises:
+            NotFoundFailure: If the journey is not visible in the scope, identically to an unknown
+                one.
+            InvalidDocumentFailure: If a stored note row no longer decodes.
+        """
+        _require_journey_scope(scope)
+        return list_notes(scope, library=self._stores.notebook)
+
     def _fixture_adapter(self) -> PackResearch:
         """Return the configured fixture research adapter.
 
@@ -2264,6 +2525,11 @@ class _AssessmentSurface:
             gateway=self._gateway,
             clock=self._clock,
             new_evaluation_id=lambda: f"evaluation:{uuid.uuid7()}",
+            # The judgement, the suspected observations it mints and the suspicions a `met`
+            # aggregate resolves are one transaction, so a judgement never names a row that was
+            # never stored (Q-I5-014).
+            evaluations=self._stores.evaluations,
+            new_observation_id=lambda: f"observation:{uuid.uuid7()}",
         )
         instant = self._clock()
         self._record_evaluation_evidence(scope, evaluation, instant)
@@ -3062,12 +3328,14 @@ def _exposure_result(recorded: RecordedExposure) -> ExposureResult:
 
 @dataclass(frozen=True, slots=True)
 class _MountedSurfaces:
-    """The seven surfaces, admission service and ledger `create_app` publishes on `app.state`.
+    """The ten surfaces, three I5 collaborators, admission service and ledger published on `state`.
 
     It exists so the factory sets every attribute from one composed value rather than rebuilding a
     store set per router, and so the admission service's process-wide preview registry is the one
     instance the preview and confirmation routes share. `operations` is the same family ledger the
-    plan runner and the notebook, session and export surfaces admit against.
+    plan runner and the notebook, session and export surfaces admit against. `goal_catalog` is the
+    one loaded catalogue the I5 handlers were built over and the catalogue service projects from,
+    and `i5_handlers` is the mapping the application threads into the engine composition.
     """
 
     plan: PlanSurface
@@ -3078,6 +3346,12 @@ class _MountedSurfaces:
     readiness: ReadinessSurface
     export: ExportSurface
     deletion: DeletionSurface
+    profile: ProfileSurface
+    goal: GoalSurface
+    catalog: CatalogService
+    goal_catalog: GoalCatalog
+    i5_handlers: Mapping[str, OperationHandler]
+    facade: OperationFacade
     operations: OwnerOperationLedger
     analysis_gateway: ModelGateway | None
 
@@ -3145,6 +3419,104 @@ def _build_model_gateway(settings: Settings) -> ModelGateway:
     )
 
 
+def _goal_layer_stores(engine: Engine, *, clock: Callable[[], datetime]) -> I2I4Stores:
+    """Build the store set the I5 handlers and the mounted surfaces both read through.
+
+    `I2I4Stores.over` leaves the two X5.04 protocol members unset, because its own card could not
+    name an adapter the goal-layer cards had not written. Both exist now, so the application fills
+    them here and the goal, gap, path and progress handlers bind over the same store set the plan,
+    notebook, session and export surfaces use: one adapter set, one engine, one database view.
+
+    Args:
+        engine: The application's engine; building the adapters opens no connection.
+        clock: Instant source the goal rows' `created_at` is stamped with. It is the same clock the
+            services are built over, so the row and the document it stores agree on one instant.
+
+    Returns:
+        The store set with the owner-scoped profile store and the journey-scoped goal store set.
+    """
+    return replace(
+        I2I4Stores.over(engine, clock=clock),
+        profiles=SqliteSkillProfileStore(engine),
+        goals=SqliteGoalStore(engine, clock=clock),
+    )
+
+
+def _compose_i5_handlers(
+    *, stores: I2I4Stores, catalogue: GoalCatalog, clock: Callable[[], datetime]
+) -> Mapping[str, OperationHandler]:
+    """Bind the six I5 goal-layer services over one store set, catalogue and clock.
+
+    The mapping is the `i5_handlers` seam X5.05 built, filled with every I5 handler this build
+    implements. The two catalogue reads are not here: `list_skill_catalog` and
+    `list_goal_templates` answer from the published `CatalogService` rather than through the
+    facade, because `GoalCatalog` already projects both documents once at construction — the
+    service that would return them is a projection of a projection. `delete_source`, `save_note`
+    and `list_notes` are served by the intake and notebook surfaces the I2–I4 catalogues already
+    own, so they stay unbound here and are the visible gap `unbound_operations` reports.
+
+    Args:
+        stores: The store set both catalogues and every mounted surface read through.
+        catalogue: The one loaded reviewed catalogue, so a handler's template or graph read is the
+            document the catalogue service published rather than a second parse of the same bytes.
+        clock: Injected instant source; no service reads it inside a write transaction.
+
+    Returns:
+        One handler per I5 operation this build implements, keyed by its registered name.
+
+    Raises:
+        ValueError: If the store set carries no profile or goal store, which is the composition
+            defect `_goal_layer_stores` exists to prevent.
+    """
+    profiles = stores.profiles
+    goals = stores.goals
+    if profiles is None or goals is None:
+        raise ValueError(
+            "the I5 handlers need the profile and goal stores; compose them through "
+            "_goal_layer_stores rather than over the default store set"
+        )
+    bindings: dict[str, OperationHandler] = {}
+    bindings.update(SkillProfileService(store=profiles, clock=clock).handlers())
+    bindings.update(
+        GoalService(goals=goals, catalog=catalogue, records=stores.records, clock=clock).handlers()
+    )
+    bindings.update(
+        GoalGapService(
+            goals=goals,
+            catalog=catalogue,
+            profiles=profiles,
+            gaps=SqliteGoalGapStore(stores.engine),
+            clock=clock,
+        ).handlers()
+    )
+    # One path store for both path services: the current read files the version it derives and the
+    # change preview and approval read and write the same family, so two adapters here would be two
+    # views of one row set that could disagree about which version is current.
+    paths = SqliteSkillPathStore(stores.engine)
+    bindings.update(
+        LearningPathService(
+            goals=goals,
+            profiles=profiles,
+            catalog=catalogue,
+            paths=paths,
+            clock=clock,
+        ).handlers()
+    )
+    bindings.update(
+        PathProgressService(paths=SqlitePathProgressStore(stores.engine), clock=clock).handlers()
+    )
+    bindings.update(
+        PathChangeService(
+            goals=goals,
+            profiles=profiles,
+            catalog=catalogue,
+            paths=paths,
+            clock=clock,
+        ).handlers()
+    )
+    return MappingProxyType(bindings)
+
+
 def _compose_surfaces(
     *, settings: Settings, engine: Engine, clock: Callable[[], datetime]
 ) -> _MountedSurfaces:
@@ -3158,7 +3530,8 @@ def _compose_surfaces(
 
     Returns:
         The composed surfaces, including the notebook admission service, its one preview
-        registry, and the one operation-family ledger the mounted routes and the plan runner share.
+        registry, the one operation-family ledger the mounted routes and the plan runner share, the
+        three I5 collaborators and the handler mapping the engine composition binds.
 
     Raises:
         CompositionError: If live mode is configured without a usable gateway, which the
@@ -3174,6 +3547,11 @@ def _compose_surfaces(
     fixture_research: PackResearch | None = None
     if resolve_pack_search_mode(settings.search_mode.value) is PackSearchMode.FIXTURE:
         fixture_research = build_fixture_research()
+    # One store set, one catalogue, one handler mapping: the I2-I4 surfaces, the I5 handlers and
+    # the two published I5 surfaces all read the same adapters and the same loaded document.
+    stores = _goal_layer_stores(engine, clock=clock)
+    catalogue = load_goal_catalog()
+    i5_handlers = _compose_i5_handlers(stores=stores, catalogue=catalogue, clock=clock)
     bound = compose_i2_i4(
         settings=settings,
         engine=engine,
@@ -3181,8 +3559,10 @@ def _compose_surfaces(
         clock=clock,
         new_run_id=new_run_id,
         fixture_research=fixture_research,
+        i5_handlers=i5_handlers,
+        goal_catalog=catalogue,
+        stores=stores,
     )
-    stores = bound.services.stores
     operations = bound.composition.operation_ledger
     runner = bound.composition.build_operation_runner(repository=stores.runs, clock=clock)
     admission = build_notebook_admission_service(
@@ -3213,6 +3593,25 @@ def _compose_surfaces(
         readiness=_ReadinessSurface(stores=stores, clock=clock),
         export=_ExportSurface(stores=stores, clock=clock, operations=operations),
         deletion=_DeletionSurface(stores=stores, clock=clock),
+        # Both I5 surfaces dispatch through the composition's one facade, so an operation the
+        # routes call is the operation the catalogue bound rather than a service a route reached.
+        profile=ProfileSurface(facade=bound.composition.facade),
+        goal=GoalSurface(
+            facade=bound.composition.facade,
+            # The US-14 read is not a catalogue operation: it folds the same path-progress store
+            # `get_progress` reads and the journey's stored skill states, so both members of
+            # `PathProgressResult` come from one store rather than two that could disagree.
+            progress=ProgressReportService(
+                paths=SqlitePathProgressStore(engine),
+                skills=SqliteProjectionStore(engine),
+            ),
+        ),
+        catalog=CatalogService(seed=catalogue.seed, goal_catalog=catalogue),
+        goal_catalog=catalogue,
+        i5_handlers=i5_handlers,
+        # The meta route dispatches `describe_contracts` through this same facade, so the
+        # application builds one facade rather than a second one that missed the I5 binding.
+        facade=bound.composition.facade,
         operations=operations,
         # Only a live deployment publishes a gateway here. Fixture mode keeps the per-request
         # task-pinned scripted adapters, which read the reviewed catalog and must not be built
@@ -3235,11 +3634,15 @@ def create_app(settings: Settings) -> FastAPI:
         authentication routes, the four journey routes, the four authenticated input routes — whose
         audit record is delivered under the default logging configuration — the three analysis and
         two review routes, and the thirty I2–I4 routes: five plan, seven notebook, six session,
-        four assessment, two readiness, two export and two deletion operations. The seven
-        storage-backed surfaces behind those routes are published on `app.state` beside the engine.
-        Building it opens no database connection, creates no telemetry file or directory and makes
-        no external call; the lifespan it carries records the committed reviewed catalog once when
-        the process starts serving, and skips that write on an unmigrated database.
+        four assessment, two readiness, two export and two deletion operations. The I5 goal-layer
+        surface is mounted beside them in the same unconditional way: two profile routes, eight
+        journey-bound goal, gap, path and progress routes, and two reviewed-catalogue reads. The
+        ten storage-backed surfaces and the catalogue service behind those routes, plus the one I5
+        handler mapping and the one loaded goal catalogue, are published on `app.state` beside the
+        engine. Building it opens no database connection, creates no telemetry file or directory and
+        makes no external call; the lifespan it carries records the committed reviewed catalog and
+        the reviewed graph and template documents once when the process starts serving, and skips
+        that write on an unmigrated database.
 
     Raises:
         MissingFixtureError: If the packaged prompt manifest is absent. That is a broken build, and
@@ -3249,12 +3652,15 @@ def create_app(settings: Settings) -> FastAPI:
     """
     # Validate the prompt asset index once: a broken set fails the process, not a request.
     prompt_manifest = load_prompt_manifest()
-    facade = OperationFacade(new_run_id=new_run_id)
     build_id = build_identifier()
     # Building the engine opens no connection and creates no file; the lifespan's catalog seed is
     # the first statement the process runs. Holding it on the application is what lets one lifespan
     # dispose it.
     engine = create_sqlite_engine(settings.db_path)
+    # The ten storage-backed surfaces and the three I5 collaborators are composed before the
+    # application exists, so the lifespan can seed the one loaded catalogue this build serves and
+    # any composition defect fails before a process starts accepting requests.
+    surfaces = _compose_surfaces(settings=settings, engine=engine, clock=_utc_now)
     application = _PublishingApplication(
         title="Roleward API",
         version=build_id,
@@ -3265,7 +3671,7 @@ def create_app(settings: Settings) -> FastAPI:
         docs_url=None,
         redoc_url=None,
         debug=False,
-        lifespan=_build_lifespan(engine, settings.db_path),
+        lifespan=_build_lifespan(engine, settings.db_path, surfaces.goal_catalog),
     )
     application.state.engine = engine
     # One throttle per application: every request to this app shares the counters, and a caller that
@@ -3285,10 +3691,11 @@ def create_app(settings: Settings) -> FastAPI:
     # gives it the handler that delivers it; no root level changes and no other logger starts
     # emitting, so building the application adds no unrelated log volume.
     inputs.configure_audit_delivery()
-    # The seven storage-backed surfaces are published before any router that resolves one is
+    # The ten storage-backed surfaces are published before any router that resolves one is
     # included, so an accessor can never find the application half-composed. Each is a structural
-    # implementation of its service module's protocol, and building one opens no connection.
-    surfaces = _compose_surfaces(settings=settings, engine=engine, clock=_utc_now)
+    # implementation of its service module's protocol, and building one opens no connection. The I5
+    # surfaces and the handler mapping come from the same composition above, so their routes
+    # dispatch the handlers this application bound rather than a second wiring built for a route.
     # The one ledger the mounted routes admit against is published beside the surfaces, so a test
     # or an operator can read the family counters without reaching a private collaborator.
     application.state.operation_ledger = surfaces.operations
@@ -3301,6 +3708,9 @@ def create_app(settings: Settings) -> FastAPI:
     setattr(application.state, READINESS_SURFACE_ATTRIBUTE, surfaces.readiness)
     setattr(application.state, EXPORT_SURFACE_ATTRIBUTE, surfaces.export)
     setattr(application.state, DELETION_SURFACE_ATTRIBUTE, surfaces.deletion)
+    setattr(application.state, PROFILE_SURFACE_ATTRIBUTE, surfaces.profile)
+    setattr(application.state, GOAL_SURFACE_ATTRIBUTE, surfaces.goal)
+    setattr(application.state, CATALOG_SERVICE_ATTRIBUTE, surfaces.catalog)
     application.include_router(health.router)
     application.include_router(auth.router)
     # The journey router is imported and mounted directly, so `routes/__init__.py` keeps listing
@@ -3333,6 +3743,16 @@ def create_app(settings: Settings) -> FastAPI:
     application.include_router(readiness.router)
     application.include_router(export.router)
     application.include_router(deletion.router)
+    # The I5 goal-layer routers are included exactly once, after `deletion.router` and after every
+    # deeper journey-bound pattern above. Their paths are deeper than `/journeys/{journey_id}`, so
+    # the journey router's single-segment pattern cannot shadow them, and the catalogue and profile
+    # reads sit at `/api/v1` depth beside the collection they belong to rather than under it. Each
+    # resolves its surface through the attribute published above, so a route can never reach a
+    # half-composed application. The two notes paths are served by the one `notebook.router`
+    # mounted above and gain no second router here.
+    application.include_router(profile.router)
+    application.include_router(goal.router)
+    application.include_router(catalog.router)
     # The dev fixture routes are registered only in the `dev` environment, so elsewhere the paths
     # do not exist at all: the unknown-route handler answers with the same NOT_FOUND failure
     # envelope as any other missing resource, and nothing in the document hints at them.
@@ -3341,7 +3761,7 @@ def create_app(settings: Settings) -> FastAPI:
     application.include_router(
         meta.build_router(
             MetaContext(
-                facade=facade,
+                facade=surfaces.facade,
                 scope=DEV_SCOPE,
                 environment=settings.env,
                 mode=settings.llm_mode,

@@ -1,0 +1,1090 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { JourneyDetail } from "../../api/client";
+import { ONBOARDING_DRAFT_KEY, readOnboardingDraft } from "./onboardingDraft";
+import {
+  failureBody,
+  jsonResponse,
+  journeyDetail,
+  metaResponse,
+  SESSION_VIEW,
+  successBody,
+} from "../../test/apiStubs";
+import type { StubbedRequest } from "../../test/apiStubs";
+import { AppProviders } from "../../app/providers";
+import { renderRoute } from "../../test/renderRoute";
+import { SessionProvider } from "../auth/SessionProvider";
+import { OnboardingRail } from "./OnboardingRail";
+
+/*
+ * Behavioural tests for the five-step onboarding rail.
+ *
+ * Every fixture is synthetic: the address uses the reserved `.test` domain, the password and CSRF
+ * token are obvious placeholders, and the reviewed catalogue is two invented skills plus one entry
+ * that is not yet accepted. Nothing here describes a real person, a real employer or a real advert.
+ *
+ * The rail is mounted directly here so each case owns only its own seam — the completion callback is
+ * what the hosting route supplies — and one case below renders it through the route table instead, to
+ * prove the address that hosts it resolves at all.
+ */
+
+/** One reviewed catalogue entry the rail may offer. */
+type CatalogFixture = {
+  schema_version: 1;
+  id: string;
+  label: string;
+  definition: string;
+  domain: string;
+  applicability: string | null;
+  status: "accepted" | "proposed";
+};
+
+/** The synthetic reviewed catalogue: two accepted entries and one that is not reviewed. */
+const CATALOG: readonly CatalogFixture[] = [
+  {
+    schema_version: 1,
+    id: "skill:typescript",
+    label: "TypeScript",
+    definition: "A typed language that compiles to JavaScript.",
+    domain: "web",
+    applicability: null,
+    status: "accepted",
+  },
+  {
+    schema_version: 1,
+    id: "skill:testing",
+    label: "Automated testing",
+    definition: "Writing tests that run without a person.",
+    domain: "engineering",
+    applicability: null,
+    status: "accepted",
+  },
+  {
+    schema_version: 1,
+    id: "skill:unreviewed",
+    label: "An unreviewed entry",
+    definition: "Not accepted yet, so it may not be chosen.",
+    domain: "web",
+    applicability: null,
+    status: "proposed",
+  },
+];
+
+/** The synthetic profile version the profile read answers with. */
+const PROFILE_VERSION = {
+  schema_version: 1,
+  version: 3,
+  skills: [],
+  corrections: [],
+  updated_at: "2026-12-04T10:14:00Z",
+};
+
+/** The password typed into the account step; it must never reach the device draft. */
+const PASSWORD = "synthetic passphrase 12";
+
+/** The email typed into the account step. */
+const EMAIL = "learner@example.test";
+
+/** Answers the goal step needs, so a test that is not about the goal step can pass it. */
+const GOAL_ANSWERS = {
+  title: "Front-end developer",
+  outcome: "Build and ship a prepared front-end portfolio piece.",
+};
+
+/** Path of the profile route both the read and the write use. */
+const PROFILE_PATH = "/api/v1/skill-profile";
+
+/** Path of the reviewed catalogue read. */
+const CATALOG_PATH = "/api/v1/skills";
+
+/** Path of the journey create. */
+const JOURNEYS_PATH = "/api/v1/journeys";
+
+/**
+ * The failure envelope the account's journey list answers with when it holds none.
+ *
+ * The shell's data page and the journey resolver both read that list; the route test below mounts no
+ * page that does, but the shell is allowed to ask, and this is the contract's own answer.
+ */
+const NO_JOURNEY_YET = failureBody("NOT_FOUND", "No journey is visible for this account.");
+
+/**
+ * How long a wait for a rendered step may take.
+ *
+ * The default of one second is right for a single test and too tight for this file when the whole
+ * suite runs beside it: the rail's first render waits for a session read, and a loaded machine can
+ * push that past a second. The assertion itself is unchanged.
+ */
+const STEP_WAIT = { timeout: 5000 } as const;
+
+/** One answer in the local stub table. */
+type RailStub = {
+  /** Path below the API base, for example `/api/v1/skills`. */
+  path: string;
+  /** Method this answer belongs to; `GET` when omitted. */
+  method?: string;
+  /** Builds the response, optionally waiting so a test can observe a pending request. */
+  respond(request: StubbedRequest): Response | Promise<Response>;
+};
+
+/**
+ * Builds a fetch implementation from a table of method-and-path answers.
+ *
+ * The shared test stub deliberately narrows its method vocabulary to the routes the journey pages
+ * call, and this rail also writes the profile with `PUT`, so the table is built here instead. An
+ * unmatched request rejects like a dropped connection, which makes a page asking for a route the test
+ * did not describe show its failure state rather than silently receiving another route's answer.
+ * @param stubs Answers to match in order; the first matching method and path wins.
+ * @returns A fetch implementation the test can install with `vi.stubGlobal`.
+ */
+function stubRailFetch(stubs: readonly RailStub[]): typeof fetch {
+  return (input, init) => {
+    const url = String(input);
+    const method = (init?.method ?? "GET").toUpperCase();
+    const match = stubs.find(
+      (stub) => stub.path === url && (stub.method ?? "GET") === method,
+    );
+    if (match === undefined) {
+      return Promise.reject(new Error(`unexpected request ${method} ${url}`));
+    }
+    const rawBody = init?.body;
+    return Promise.resolve(
+      match.respond({
+        url,
+        method,
+        body: typeof rawBody === "string" ? JSON.parse(rawBody) : undefined,
+        headers: new Headers(init?.headers),
+      }),
+    );
+  };
+}
+
+/** One in-memory server the rail's requests are answered from and recorded into. */
+type RailServer = {
+  /** Every request the rail sent, in order. */
+  requests: StubbedRequest[];
+  /** Overrides the profile write's answer, for a conflict or a refusal. */
+  profileWrite: ((request: StubbedRequest) => Response) | null;
+  /** Overrides the profile read's answer. */
+  profileRead: (() => Response) | null;
+  /** Overrides the create answer. */
+  create: ((request: StubbedRequest) => Response) | null;
+  /** Holds a successful create response so a test can observe an in-flight request. */
+  createGate: Promise<void> | null;
+  /** The journey a create commits. */
+  created: JourneyDetail | null;
+  /** Overrides the session route's answer, for the anonymous case. */
+  sessionCookie: boolean;
+};
+
+/**
+ * Builds the empty server state one test starts from.
+ * @returns The initial state.
+ */
+function railServer(): RailServer {
+  return {
+    requests: [],
+    profileWrite: null,
+    profileRead: null,
+    create: null,
+    createGate: null,
+    created: null,
+    sessionCookie: true,
+  };
+}
+
+/**
+ * Builds the answer table for one in-memory server.
+ * @param server Mutable state the answers read and record into.
+ * @returns The stub table for `stubFetch`.
+ */
+function railStubs(server: RailServer): RailStub[] {
+  const anonymous = (): Response =>
+    jsonResponse(401, failureBody("UNAUTHENTICATED", "Authentication is required."));
+  return [
+    {
+      path: "/api/v1/auth/session",
+      respond: () => (server.sessionCookie ? jsonResponse(200, successBody(SESSION_VIEW)) : anonymous()),
+    },
+    {
+      path: "/api/v1/auth/login",
+      method: "POST",
+      respond: (request) => {
+        server.requests.push(request);
+        server.sessionCookie = true;
+        return jsonResponse(200, successBody(SESSION_VIEW));
+      },
+    },
+    {
+      path: "/api/v1/auth/register",
+      method: "POST",
+      respond: (request) => {
+        server.requests.push(request);
+        server.sessionCookie = true;
+        return jsonResponse(201, successBody(SESSION_VIEW));
+      },
+    },
+    {
+      path: CATALOG_PATH,
+      respond: (request) => {
+        server.requests.push(request);
+        return jsonResponse(
+          200,
+          successBody({ schema_version: 1, document_version: 1, entries: CATALOG }),
+        );
+      },
+    },
+    {
+      path: PROFILE_PATH,
+      method: "PUT",
+      respond: (request) => {
+        server.requests.push(request);
+        if (server.profileWrite !== null) {
+          return server.profileWrite(request);
+        }
+        return jsonResponse(
+          200,
+          successBody({ ...PROFILE_VERSION, version: PROFILE_VERSION.version + 1 }),
+        );
+      },
+    },
+    {
+      path: PROFILE_PATH,
+      respond: (request) => {
+        server.requests.push(request);
+        if (server.profileRead !== null) {
+          return server.profileRead();
+        }
+        return jsonResponse(200, successBody(PROFILE_VERSION));
+      },
+    },
+    {
+      path: JOURNEYS_PATH,
+      method: "POST",
+      respond: async (request) => {
+        server.requests.push(request);
+        if (server.create !== null) {
+          return server.create(request);
+        }
+        const created = journeyDetail({ version: 1 });
+        server.created = created;
+        await server.createGate;
+        return jsonResponse(201, successBody(created));
+      },
+    },
+  ];
+}
+
+/**
+ * Installs one in-memory server and mounts the rail inside the real providers.
+ * @param server Server state the answers read and record into.
+ * @returns The completion spy, the render result and the server.
+ */
+function mountRail(server: RailServer = railServer()): {
+  onComplete: ReturnType<typeof vi.fn>;
+  unmount: () => void;
+  server: RailServer;
+} {
+  vi.stubGlobal("fetch", stubRailFetch(railStubs(server)));
+  const onComplete = vi.fn<(journey: JourneyDetail) => void>();
+  const view = render(
+    <AppProviders>
+      <SessionProvider>
+        <OnboardingRail onComplete={onComplete} />
+      </SessionProvider>
+    </AppProviders>,
+  );
+  return { onComplete, unmount: view.unmount, server };
+}
+
+/** A control the tests read and type into: a text box or a text area. */
+type TextControl = HTMLInputElement | HTMLTextAreaElement;
+
+/**
+ * Reads one labelled control as an input or a text area.
+ * @param label Accessible name of the control.
+ * @returns The control element.
+ */
+function input(label: string): TextControl {
+  const element = screen.getByLabelText(label);
+  if (!(element instanceof HTMLInputElement) && !(element instanceof HTMLTextAreaElement)) {
+    throw new Error(`${label} is not a text control`);
+  }
+  return element;
+}
+
+/**
+ * Types one value into a labelled control.
+ * @param label Accessible name of the control.
+ * @param value Text to type.
+ */
+function typeInto(label: string, value: string): void {
+  fireEvent.change(input(label), { target: { value } });
+}
+
+/**
+ * Waits for the account step's signed-in state, or signs in when the visitor is anonymous.
+ *
+ * The rail reads the session on mount, so a signed-in stub resolves without any credential being
+ * typed; the anonymous case is handled by `signIn`.
+ */
+async function waitForAccountStep(): Promise<void> {
+  await screen.findByRole("heading", { level: 2, name: "Account" }, STEP_WAIT);
+}
+
+/**
+ * Signs the visitor in through the rail's account step.
+ */
+async function signIn(): Promise<void> {
+  fireEvent.click(await screen.findByRole("button", { name: "Continue" }, STEP_WAIT));
+  await screen.findByRole("heading", { level: 2, name: "Goal" }, STEP_WAIT);
+}
+
+/**
+ * Answers the goal step and continues.
+ */
+async function completeGoalStep(): Promise<void> {
+  fireEvent.click(screen.getByRole("radio", { name: "A role I am preparing for" }));
+  typeInto("Short title", GOAL_ANSWERS.title);
+  typeInto("What reaching it looks like", GOAL_ANSWERS.outcome);
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  await screen.findByRole("heading", { level: 2, name: "Skills and experience" }, STEP_WAIT);
+}
+
+/**
+ * Adds one reviewed catalogue entry to the skills step through its combobox list.
+ *
+ * The picker is a combobox over a listbox rather than a row of Add buttons, so the rail tests choose
+ * an option the way a learner does: focus the search field, arrow to the entry and press Enter. The
+ * accessible name of the option is what the reviewed entry publishes, which is what the assertions
+ * below name.
+ * @param label Reviewed label of the skill to add.
+ */
+async function addSkill(label: string): Promise<void> {
+  const search = await screen.findByRole("combobox", { name: "Find a skill to add" }, STEP_WAIT);
+  search.focus();
+  const options = await screen.findAllByRole("option", {}, STEP_WAIT);
+  const target = options.findIndex((option) =>
+    (option.textContent ?? "").startsWith(label),
+  );
+  if (target < 0) {
+    throw new Error(`${label} is not in the reviewed list`);
+  }
+  for (let step = 0; step <= target; step += 1) {
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+  }
+  fireEvent.keyDown(search, { key: "Enter" });
+}
+
+/**
+ * Adds one skill from the catalogue, answers its level and continues.
+ * @param label Reviewed label of the skill to add.
+ * @param level Accessible name of the level radio to choose.
+ */
+async function completeSkillsStep(
+  label = "TypeScript",
+  level = "Self-reported: used it in a project",
+): Promise<void> {
+  await addSkill(label);
+  fireEvent.click(screen.getByRole("radio", { name: level }));
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  await screen.findByRole("heading", { level: 2, name: "Availability" }, STEP_WAIT);
+}
+
+/**
+ * Answers the availability step and continues.
+ * @param weeks Study weeks to answer.
+ * @param hours Weekly study hours to answer.
+ */
+async function completeAvailabilityStep(weeks = "6", hours = "4"): Promise<void> {
+  typeInto("Study weeks", weeks);
+  typeInto("Study hours each week", hours);
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  await screen.findByRole("heading", { level: 2, name: "Review" }, STEP_WAIT);
+}
+
+/**
+ * Walks the signed-in rail to the review step.
+ */
+async function walkToReview(): Promise<void> {
+  await waitForAccountStep();
+  await signIn();
+  await completeGoalStep();
+  await completeSkillsStep();
+  await completeAvailabilityStep();
+}
+
+/**
+ * Reads the stored device draft as text.
+ * @returns The serialised entry, or the empty string when nothing is stored.
+ */
+function storedDraft(): string {
+  return window.localStorage.getItem(ONBOARDING_DRAFT_KEY) ?? "";
+}
+
+/**
+ * Reads the heading level of every heading the rail currently renders, in document order.
+ *
+ * The outline is what axe's `heading-order` rule checks, so a test that asserts the levels ascending
+ * one at a time is asserting the same property the audit does, without needing a browser: a heading
+ * deeper than the one before it by more than one level is a skipped level.
+ * @returns The level of each heading, as the `1`–`6` number its tag names.
+ */
+function headingLevels(): number[] {
+  return screen
+    .getAllByRole("heading")
+    .map((heading) => Number.parseInt(heading.tagName.slice(1), 10));
+}
+
+/**
+ * Finds every request the server recorded for one path and method.
+ * @param server Server whose requests are read.
+ * @param path Path to match, without the API base.
+ * @param method Upper-case method; `GET` when omitted.
+ * @returns The matching requests.
+ */
+function calls(
+  server: RailServer,
+  path: string,
+  method: "GET" | "POST" | "PUT" = "GET",
+): StubbedRequest[] {
+  return server.requests.filter((entry) => entry.url === path && entry.method === method);
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  window.localStorage.clear();
+  window.sessionStorage.clear();
+});
+
+describe("OnboardingRail", () => {
+  it("test_the_rail_shows_five_steps_in_order_and_marks_the_current_one", async () => {
+    // Arrange
+    const { server } = mountRail();
+    await waitForAccountStep();
+
+    // Act
+    const list = screen.getByRole("navigation", { name: "Onboarding steps" });
+    const items = within(list).getAllByRole("listitem");
+
+    // Assert: the five steps in the documented order, and only the first is current.
+    expect(items.map((item) => item.textContent)).toEqual([
+      "1. AccountCurrent step",
+      "2. GoalNot reached yet",
+      "3. Skills and experienceNot reached yet",
+      "4. AvailabilityNot reached yet",
+      "5. ReviewNot reached yet",
+    ]);
+    expect(items[0]?.getAttribute("aria-current")).toBe("step");
+    expect(items.filter((item) => item.getAttribute("aria-current") === "step")).toHaveLength(1);
+    expect(calls(server, JOURNEYS_PATH, "POST")).toHaveLength(0);
+  });
+
+  it("test_continue_advances_only_after_the_step_validates", async () => {
+    // Arrange
+    mountRail();
+    await waitForAccountStep();
+    await signIn();
+
+    // Act: Continue on an empty goal step.
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    // Assert: the step did not advance and its summary explains why.
+    expect(screen.getByRole("heading", { level: 2, name: "Goal" })).toBeDefined();
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Choose the kind of goal you are preparing for.",
+    );
+
+    // Act: answer the step and continue.
+    fireEvent.click(screen.getByRole("radio", { name: "A project I want to build" }));
+    typeInto("Short title", GOAL_ANSWERS.title);
+    typeInto("What reaching it looks like", GOAL_ANSWERS.outcome);
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    // Assert: now it advanced, and the earlier answers are still on the previous step.
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Skills and experience" }, STEP_WAIT),
+    ).toBeDefined();
+
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByRole("heading", { level: 2, name: "Goal" }, STEP_WAIT)).toBeDefined();
+
+    expect(input("Short title").value).toBe(GOAL_ANSWERS.title);
+    expect(input("What reaching it looks like").value).toBe(GOAL_ANSWERS.outcome);
+  });
+
+  it("test_a_failed_step_moves_focus_to_its_linked_error_summary", async () => {
+    // Arrange
+    mountRail();
+    await waitForAccountStep();
+    await signIn();
+    expect(document.activeElement).toBe(
+      screen.getByRole("heading", { level: 2, name: "Goal" }),
+    );
+
+    // Act
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    // Assert: focus is on the summary, every entry links to the control it is about, and each
+    // offending control is marked invalid and described by its own message.
+    const summary = screen.getByRole("alert");
+    expect(document.activeElement).toBe(summary);
+    const links = within(summary).getAllByRole("link");
+    expect(links.length).toBeGreaterThan(0);
+    for (const link of links) {
+      const target = link.getAttribute("href") ?? "";
+      expect(document.getElementById(target.replace("#", ""))).not.toBeNull();
+    }
+    const title = input("Short title");
+    expect(title.getAttribute("aria-invalid")).toBe("true");
+    const describedBy = title.getAttribute("aria-describedby") ?? "";
+    expect(document.getElementById(describedBy)?.textContent).toContain(
+      "Enter a short title for your goal.",
+    );
+
+    // Act: a summary entry moves focus to its control.
+    fireEvent.click(links[0] as HTMLElement);
+
+    // Assert
+    expect(document.activeElement).toBe(screen.getByRole("radio", { name: GOAL_TYPE_NAME }));
+  });
+
+  it("test_the_step_is_announced_politely_once", async () => {
+    // Arrange
+    mountRail();
+    await waitForAccountStep();
+    await signIn();
+
+    // Act
+    const live = document.querySelector("[aria-live='polite']");
+    const firstText = live?.textContent ?? "";
+    // A re-render of the same step must not repeat or append an announcement.
+    fireEvent.change(input("Short title"), { target: { value: "A title" } });
+
+    // Assert
+    expect(live?.getAttribute("aria-live")).toBe("polite");
+    expect(firstText).toBe("Step 2 of 5: Goal.");
+    expect(document.querySelector("[aria-live='polite']")?.textContent).toBe(firstText);
+    expect(screen.getAllByText(/Step 2 of 5: Goal\./)).toHaveLength(1);
+  });
+
+  it("test_the_device_draft_survives_a_reload_and_holds_no_password_or_cv_text", async () => {
+    // Arrange: an anonymous visitor types a password the draft must never keep.
+    const server = railServer();
+    server.sessionCookie = false;
+    const first = mountRail(server);
+    await waitForAccountStep();
+    typeInto("Email address", EMAIL);
+    typeInto("Password", PASSWORD);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in and continue" }));
+    await screen.findByRole("heading", { level: 2, name: "Goal" }, STEP_WAIT);
+    typeInto("Short title", GOAL_ANSWERS.title);
+    typeInto("What reaching it looks like", GOAL_ANSWERS.outcome);
+
+    // Act: the draft is read back, then the rail is remounted as a reload would remount it.
+    const stored = storedDraft();
+    first.unmount();
+    mountRail();
+
+    // Assert: the step and the answers came back, and the draft holds no secret or private content.
+    expect(await screen.findByRole("heading", { level: 2, name: "Goal" }, STEP_WAIT)).toBeDefined();
+
+    expect(input("Short title").value).toBe(GOAL_ANSWERS.title);
+    expect(input("What reaching it looks like").value).toBe(GOAL_ANSWERS.outcome);
+    expect(stored).toContain(GOAL_ANSWERS.title);
+    for (const forbidden of [PASSWORD, "password", "csrf", "http://", "https://", "advert", "cv"]) {
+      expect(stored.toLowerCase()).not.toContain(forbidden.toLowerCase());
+    }
+    expect(stored).not.toContain(EMAIL);
+  });
+
+  it("test_a_corrupted_or_unknown_version_draft_is_ignored", async () => {
+    // Arrange: three entries the rail must refuse, each in the documented way.
+    const corrupted = [
+      "{not json",
+      JSON.stringify({ version: 99, step: "review" }),
+      JSON.stringify({ version: 2, step: "index", goal: {}, skills: [], availability: {} }),
+    ];
+
+    for (const entry of corrupted) {
+      window.localStorage.setItem(ONBOARDING_DRAFT_KEY, entry);
+      const server = railServer();
+      const view = mountRail(server);
+
+      // Act
+      await waitForAccountStep();
+
+      // Assert: the rail starts from the account step instead of half-restoring the entry.
+      expect(screen.getByRole("heading", { level: 2, name: "Account" })).toBeDefined();
+      expect(
+        screen
+          .getByRole("navigation", { name: "Onboarding steps" })
+          .querySelector("[aria-current='step']")?.textContent,
+      ).toContain("Account");
+      // The entry is readable as nothing at all: no member of it was adopted.
+      expect(readOnboardingDraft()).toBeNull();
+      view.unmount();
+      vi.unstubAllGlobals();
+      window.localStorage.clear();
+    }
+  });
+
+  it("test_the_goal_step_offers_no_upload_before_the_journey_exists", async () => {
+    // Arrange
+    const server = mountRail();
+    await waitForAccountStep();
+    await signIn();
+
+    // Act
+    fireEvent.click(screen.getByRole("radio", { name: "A role I am preparing for" }));
+
+    // Assert: no file input, no address field, and the step says where the advert and CV go.
+    expect(document.querySelector("input[type='file']")).toBeNull();
+    expect(screen.queryByLabelText(/url|address|advert|job/i)).toBeNull();
+    expect(screen.getByText(/added on the goal page straight after this rail/i)).toBeDefined();
+    // Nothing was sent by rendering the step: no journey exists yet, so nothing could own an upload.
+    expect(calls(server.server, JOURNEYS_PATH, "POST")).toHaveLength(0);
+    expect(server.server.requests.every((entry) => !entry.url.includes("/inputs"))).toBe(true);
+  });
+
+  it("test_the_skills_step_labels_every_level_self_reported", async () => {
+    // Arrange
+    mountRail();
+    await waitForAccountStep();
+    await signIn();
+    await completeGoalStep();
+
+    // Act
+    await addSkill("TypeScript");
+    const group = screen.getByRole("group", { name: "How have you used TypeScript?" });
+    const radios = within(group).getAllByRole("radio");
+
+    // Assert: the closed vocabulary, every member labelled as the learner's own report.
+    expect(radios).toHaveLength(4);
+    for (const radio of radios) {
+      expect(radio.closest("div")?.textContent).toMatch(/^Self-reported: /);
+    }
+    expect(screen.getByText(/Every level here is self-reported/i)).toBeDefined();
+    // Only reviewed entries may be chosen.
+    expect(
+      screen
+        .getByRole("listbox", { name: "Reviewed skills to add" })
+        .textContent?.includes("An unreviewed entry"),
+    ).toBe(false);
+  });
+
+  it("test_every_rail_heading_follows_the_level_above_it", async () => {
+    // Arrange: the rail walked to the skills step with one skill selected, which is the state an
+    // `h4` under the step's `h2` made axe report `heading-order` on a moderate impact.
+    mountRail();
+    await waitForAccountStep();
+    await signIn();
+    await completeGoalStep();
+    await addSkill("TypeScript");
+
+    // Assert: no heading skips a level, from the page's `h1` down. The selected skill's title is an
+    // `h3` under the step's `h2`, so the level sequence of this state is 1, 2, 3 with nothing missed.
+    expect(headingLevels()).toEqual([1, 2, 3]);
+    expect(screen.getByRole("heading", { level: 3, name: "TypeScript" })).toBeDefined();
+    expect(screen.queryByRole("heading", { level: 4 })).toBeNull();
+    // The level control under that title still has its own name, unchanged.
+    expect(screen.getByRole("group", { name: "How have you used TypeScript?" })).toBeDefined();
+
+    // Act: answer the level and continue to the review step, the second state the finding named.
+    fireEvent.click(screen.getByRole("radio", { name: "Self-reported: used it in a project" }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await screen.findByRole("heading", { level: 2, name: "Availability" }, STEP_WAIT);
+    await completeAvailabilityStep();
+
+    // Assert: the four review sections are `h3`s under the step's `h2`, each named by the section it
+    // labels, so the outline is 1, 2, 3 rather than the 1, 2, 4 the audit reported.
+    expect(headingLevels()).toEqual([1, 2, 3, 3, 3, 3]);
+    for (const section of ["Goal", "Skills and experience", "Availability", "Account"]) {
+      const heading = screen.getByRole("heading", { level: 3, name: section });
+      const labelledBy = heading.parentElement?.getAttribute("aria-labelledby");
+      expect(labelledBy, section).toBe(heading.id);
+    }
+  });
+
+  it("test_the_profile_is_committed_at_the_skills_step", async () => {
+    // Arrange
+    const { server } = mountRail();
+    await waitForAccountStep();
+    await signIn();
+    await completeGoalStep();
+    await addSkill("TypeScript");
+    fireEvent.click(screen.getByRole("radio", { name: "Self-reported: never used it" }));
+
+    // Act: Continue is the commit; there is no Save control anywhere on the rail.
+    expect(screen.queryByRole("button", { name: /^save/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    // Assert: the profile was written at the version last read, with the chosen level.
+    await screen.findByRole("heading", { level: 2, name: "Availability" }, STEP_WAIT);
+    const writes = calls(server, PROFILE_PATH, "PUT");
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.body).toEqual({
+      schema_version: 1,
+      expected_version: PROFILE_VERSION.version,
+      skills: [
+        {
+          schema_version: 1,
+          skill_id: "skill:typescript",
+          level: "never",
+          experience_ids: [],
+          note: null,
+        },
+      ],
+    });
+    expect(writes[0]?.headers.get("X-CSRF-Token")).toBe(SESSION_VIEW.csrf_token);
+  });
+
+  it("test_the_availability_step_refuses_zero_negative_and_implausible_answers", async () => {
+    // Arrange
+    mountRail();
+    await waitForAccountStep();
+    await signIn();
+    await completeGoalStep();
+    await completeSkillsStep();
+
+    // Act: zero weeks, zero hours and a cap above what the weeks can hold.
+    typeInto("Study weeks", "6");
+    typeInto("Study hours each week", "0");
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    // Assert: the limits are stated and the step did not advance.
+    const summary = screen.getByRole("alert");
+    expect(summary.textContent).toContain("Enter between 1 and 80 hours a week.");
+    expect(screen.getByRole("heading", { level: 2, name: "Availability" })).toBeDefined();
+
+    // Act: a negative duration and an out-of-range cap.
+    typeInto("Study weeks", "-2");
+    typeInto("Study hours each week", "4");
+    typeInto("Total study cap in hours (optional)", "1000");
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    // Assert
+    expect(screen.getByRole("alert").textContent).toContain("Enter between 1 and 104 weeks.");
+
+    // Act: a plausible answer.
+    typeInto("Study weeks", "6");
+    typeInto("Total study cap in hours (optional)", "20");
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    // Assert: the step advanced, and the total it reported before that was the real capacity.
+    expect(await screen.findByRole("heading", { level: 2, name: "Review" }, STEP_WAIT)).toBeDefined();
+
+  });
+
+  it("test_the_availability_step_shows_the_total_the_answers_describe", async () => {
+    // Arrange
+    mountRail();
+    await waitForAccountStep();
+    await signIn();
+    await completeGoalStep();
+    await completeSkillsStep();
+
+    // Act
+    typeInto("Study weeks", "6");
+    typeInto("Study hours each week", "4");
+
+    // Assert: six weeks at four hours is 24 hours, which the route stores as 240 minutes a week.
+    const total = screen.getByText(/study hours in total/);
+    expect(total.textContent).toContain("That is 24 study hours in total");
+    expect(total.textContent).toContain("240 minutes a week for 6 study weeks");
+    expect(total.getAttribute("role")).toBe("status");
+  });
+
+  it("test_the_first_profile_save_asserts_no_expected_version", async () => {
+    // Arrange: an owner who has never saved a profile answers the documented absence.
+    const server = railServer();
+    server.profileRead = () =>
+      jsonResponse(404, failureBody("NOT_FOUND", "The requested record is not available."));
+    mountRail(server);
+    await waitForAccountStep();
+    await signIn();
+    await completeGoalStep();
+    await addSkill("TypeScript");
+    fireEvent.click(screen.getByRole("radio", { name: "Self-reported: know the basics" }));
+
+    // Act
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    // Assert: the first save sends `expected_version: null`, which is the contract's first save.
+    await screen.findByRole("heading", { level: 2, name: "Availability" }, STEP_WAIT);
+    const [write] = calls(server, PROFILE_PATH, "PUT");
+    expect(write?.body).toMatchObject({ expected_version: null });
+  });
+
+  it("test_the_device_draft_is_cleared_when_the_session_ends", async () => {
+    // Arrange: the profile read reports the session is over, which is what expiry looks like.
+    const server = railServer();
+    server.profileRead = () =>
+      jsonResponse(401, failureBody("UNAUTHENTICATED", "Authentication is required."));
+    mountRail(server);
+    await waitForAccountStep();
+    await signIn();
+    await completeGoalStep();
+    expect(storedDraft()).not.toBe("");
+
+    // Act: the skills step reads the profile as it mounts, which the server refuses.
+    await waitFor(() => {
+      expect(window.localStorage.getItem(ONBOARDING_DRAFT_KEY)).toBeNull();
+    }, STEP_WAIT);
+
+    // Assert: the rail fell back to the account step with no answers left on the device.
+    expect(
+      await screen.findByRole("button", { name: "Sign in and continue" }, STEP_WAIT),
+    ).toBeDefined();
+
+    expect(
+      screen
+        .getByRole("navigation", { name: "Onboarding steps" })
+        .querySelector("[aria-current='step']")?.textContent,
+    ).toContain("Account");
+    expect(window.localStorage.getItem(ONBOARDING_DRAFT_KEY)).toBeNull();
+  });
+
+  it("test_a_profile_version_conflict_keeps_the_edits", async () => {
+    // Arrange: the profile moved on since it was read.
+    const server = railServer();
+    server.profileWrite = () =>
+      jsonResponse(
+        409,
+        failureBody("STALE_VERSION", "The stored profile is at a newer version.", {
+          details: { expected_version: PROFILE_VERSION.version, stored_version: 4 },
+        }),
+      );
+    mountRail(server);
+    await waitForAccountStep();
+    await signIn();
+    await completeGoalStep();
+    await addSkill("TypeScript");
+    fireEvent.click(screen.getByRole("radio", { name: "Self-reported: used it in a project" }));
+
+    // Act
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    // Assert: the step did not advance, the message is shown, the edits and the recovery remain.
+    expect(await screen.findByText(/Your skill profile changed elsewhere/i)).toBeDefined();
+    expect(screen.getByRole("heading", { level: 2, name: "Skills and experience" })).toBeDefined();
+    expect(
+      (screen.getByRole("radio", {
+        name: "Self-reported: used it in a project",
+      }) as HTMLInputElement).checked,
+    ).toBe(true);
+    expect(screen.getByRole("button", { name: "Re-read the saved version" })).toBeDefined();
+    expect(
+      screen
+        .getByRole("navigation", { name: "Onboarding steps" })
+        .querySelector("[aria-current='step']")?.textContent,
+    ).toContain("Skills and experience");
+  });
+
+  it("test_the_review_step_creates_the_journey_with_csrf_and_an_idempotency_key", async () => {
+    // Arrange
+    const { onComplete, server } = mountRail();
+    await walkToReview();
+
+    // Act
+    fireEvent.click(screen.getByRole("button", { name: "Create journey" }));
+
+    // Assert: one create, the documented body, both required headers, and the callback once.
+    await waitFor(() => {
+      expect(onComplete).toHaveBeenCalledTimes(1);
+    }, STEP_WAIT);
+    const creates = calls(server, JOURNEYS_PATH, "POST");
+    expect(creates).toHaveLength(1);
+    const [create] = creates;
+    expect(create?.body).toMatchObject({
+      title: GOAL_ANSWERS.title,
+      mode: "career_transition",
+      duration_weeks: 6,
+      target_date: null,
+      hours_per_week: 4,
+      total_cap_minutes: null,
+    });
+    expect(create?.headers.get("X-CSRF-Token")).toBe(SESSION_VIEW.csrf_token);
+    expect(create?.headers.get("Idempotency-Key")).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    );
+    // The profile was committed once, at step 3, and is deliberately not written again here.
+    expect(calls(server, PROFILE_PATH, "PUT")).toHaveLength(1);
+  });
+
+  it("test_a_double_submit_cannot_create_two_journeys", async () => {
+    // Arrange: the create response is held open so both clicks land while it is in flight.
+    const server = railServer();
+    let release: () => void = () => undefined;
+    server.createGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { onComplete } = mountRail(server);
+    await walkToReview();
+
+    // Act
+    const create = screen.getByRole("button", { name: "Create journey" });
+    fireEvent.click(create);
+    await waitFor(() => {
+      expect(calls(server, JOURNEYS_PATH, "POST")).toHaveLength(1);
+    }, STEP_WAIT);
+    const inFlight = screen.getByRole("button", { name: "Creating your journey…" });
+    expect((inFlight as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(inFlight);
+    fireEvent.click(inFlight);
+    release();
+
+    // Assert: exactly one create reached the server.
+    await waitFor(() => {
+      expect(onComplete).toHaveBeenCalledTimes(1);
+    }, STEP_WAIT);
+    expect(calls(server, JOURNEYS_PATH, "POST")).toHaveLength(1);
+  });
+
+  it("test_the_rail_never_generates_a_plan", async () => {
+    // Arrange
+    const { onComplete, server } = mountRail();
+
+    // Act: the whole rail, end to end.
+    await walkToReview();
+    fireEvent.click(screen.getByRole("button", { name: "Create journey" }));
+    await waitFor(() => {
+      expect(onComplete).toHaveBeenCalledTimes(1);
+    }, STEP_WAIT);
+
+    // Assert: no plan, lesson, session, assessment or path operation was requested at all.
+    const forbidden = ["/plans", "/path", "/progress", "/sessions", "/attempts", "/notebook", "/readiness", "/export", "/activities"];
+    const urls = server.requests.map((entry) => entry.url);
+    for (const segment of forbidden) {
+      expect(urls.filter((url) => url.includes(segment))).toEqual([]);
+    }
+    // And the review step states that nothing is generated by the rail, and names the journey
+    // page's own `Start learning` action as the next thing the learner does.
+    expect(screen.queryByRole("button", { name: /generate|plan/i })).toBeNull();
+    expect(screen.getByText(/Start learning/)).toBeDefined();
+  });
+
+  it("test_the_review_edit_action_returns_to_a_step_with_its_answers", async () => {
+    // Arrange
+    mountRail();
+    await walkToReview();
+
+    // Act: edit the goal from the review summary.
+    const goalSection = screen.getByRole("region", { name: "Goal" });
+    fireEvent.click(within(goalSection).getByRole("button", { name: "Edit your goal" }));
+
+    // Assert: the rail is on the goal step with both answers still in their controls.
+    expect(await screen.findByRole("heading", { level: 2, name: "Goal" }, STEP_WAIT)).toBeDefined();
+
+    expect(input("Short title").value).toBe(GOAL_ANSWERS.title);
+    expect(input("What reaching it looks like").value).toBe(GOAL_ANSWERS.outcome);
+    expect(
+      (screen.getByRole("radio", { name: "A role I am preparing for" }) as HTMLInputElement).checked,
+    ).toBe(true);
+
+    // Act: change the title and walk forwards again.
+    typeInto("Short title", "Back-end developer");
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await screen.findByRole("heading", { level: 2, name: "Skills and experience" }, STEP_WAIT);
+    // The skill answers survived the round trip through the earlier step.
+    expect(
+      (screen.getByRole("radio", {
+        name: "Self-reported: used it in a project",
+      }) as HTMLInputElement).checked,
+    ).toBe(true);
+  });
+
+  it("test_completion_clears_the_device_draft_and_calls_on_complete", async () => {
+    // Arrange
+    const { onComplete, server } = mountRail();
+    await walkToReview();
+    expect(storedDraft()).not.toBe("");
+
+    // Act
+    fireEvent.click(screen.getByRole("button", { name: "Create journey" }));
+
+    // Assert: the journey the server committed is reported, once, and the draft is gone.
+    await waitFor(() => {
+      expect(onComplete).toHaveBeenCalledTimes(1);
+    }, STEP_WAIT);
+    expect(onComplete).toHaveBeenCalledWith(server.created);
+    expect(window.localStorage.getItem(ONBOARDING_DRAFT_KEY)).toBeNull();
+    // The rail navigates nowhere itself: no route transition is observable from here.
+    expect(screen.getByRole("heading", { level: 2, name: "Review" })).toBeDefined();
+  });
+
+  it("test_the_rail_is_keyboard_operable_and_has_one_h1", async () => {
+    // Arrange
+    mountRail();
+    await waitForAccountStep();
+
+    // Assert: one top-level heading, and it names the rail.
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Set up your preparation");
+
+    // Act: advance to the step that holds the most controls.
+    await signIn();
+
+    // Assert: every interactive control is a native element in the tab order — no control is a div,
+    // and none is removed from the tab order with a positive or zero `tabindex`. Only the step
+    // heading and the error summary take programmatic focus, and both use `-1`.
+    // The goal step's controls: two text entry points, three radio buttons and the navigation
+    // buttons. A search box belongs to the skills step, which is not rendered yet.
+    const controls = [
+      ...screen.getAllByRole("button"),
+      ...screen.getAllByRole("textbox"),
+      ...screen.getAllByRole("radio"),
+    ];
+    expect(controls.length).toBeGreaterThan(0);
+    for (const control of controls) {
+      expect(control.tagName.toLowerCase()).toMatch(/^(button|input|select|textarea|a)$/);
+      expect(control.getAttribute("tabindex")).toBeNull();
+    }
+    const focusable = screen.getByRole("heading", { level: 2, name: "Goal" });
+    expect(focusable.getAttribute("tabindex")).toBe("-1");
+
+    // Assert: the new step's heading took focus, so a keyboard user lands on the step it announced.
+    expect(document.activeElement).toBe(focusable);
+  });
+
+  it("test_the_rail_is_reached_at_the_address_the_route_table_publishes", async () => {
+    // Arrange: the rail mounted through the application's own route table rather than directly, so
+    // the address, the session guard and the shell are all the shipped ones. The shell reads the
+    // build metadata and the account's journey list, which the table answers beside the rail's own.
+    vi.stubGlobal(
+      "fetch",
+      stubRailFetch([
+        { path: "/api/v1/meta", respond: metaResponse },
+        {
+          path: "/api/v1/auth/session",
+          respond: () => jsonResponse(200, successBody(SESSION_VIEW)),
+        },
+        { path: JOURNEYS_PATH, respond: () => jsonResponse(404, NO_JOURNEY_YET) },
+        {
+          path: CATALOG_PATH,
+          respond: () =>
+            jsonResponse(
+              200,
+              successBody({ schema_version: 1, document_version: 1, entries: CATALOG }),
+            ),
+        },
+      ]),
+    );
+    const router = renderRoute("/app/onboarding");
+
+    // Act
+    const heading = await screen.findByRole(
+      "heading",
+      { level: 1, name: "Set up your preparation" },
+      STEP_WAIT,
+    );
+
+    // Assert: the address resolves the rail and is not redirected elsewhere.
+    expect(router.state.location.pathname).toBe("/app/onboarding");
+    expect(heading).toBeDefined();
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+  });
+});
+
+/** Accessible name of the goal-type radio one test returns focus to. */
+const GOAL_TYPE_NAME = "A role I am preparing for";

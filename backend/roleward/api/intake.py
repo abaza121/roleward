@@ -15,9 +15,9 @@ catalogue plus this module's three strict payload/result/handler triples:
 * `ingest_source` — commit one private text as a new immutable snapshot (paste, or a confirmed
   preview edit). The handler delegates to `SourceIngestionService`, which owns normalisation, the
   replay guard and the single commit boundary.
-* `acquire_source_url` — resolve one fixture locator through the `SourceAcquisition` port. It mints
-  no identity and writes no record; a refusal is the typed `SourceAcquisitionError` the service
-  turns into paste fallback.
+* `acquire_source_url` — resolve one locator through the `SourceAcquisition` port, whichever
+  adapter the composition selected. It mints no identity and writes no record; a refusal is the
+  typed `SourceAcquisitionError` the service turns into paste fallback.
 * `preview_source_pdf` — run the `PdfPreview` gates and return editable text with page locators. It
   is explicitly non-authoritative: no snapshot, no receipt, no journal row and no source identifier
   exists for a preview.
@@ -79,14 +79,19 @@ because this module writes no log line at all and the refusing adapters write no
 successful preview does return the extracted text — that is the editable value the learner confirms
 — but it writes nothing, and only a confirmation stores text.
 
-Fixture mode only
------------------
-`build_intake_service` wires the frozen fixture adapters by default: `FixtureSourceAcquisition`
-resolves the committed synthetic URLs and refuses everything else, and `FixturePdfPreview` parses
-only the registered synthetic PDF. No network, no live scanner, no model call and no provider
-credential is reachable from this module. A test may inject its own ports, which is how the harness
-proves each gate; operational URL transport (I1-01/S2-01) and scanning (S2-02/S6-04) replace the
-adapters behind the same protocols without touching this service.
+Acquisition and preview adapters are selected by injection, never by this module
+---------------------------------------------------------------------------
+The two replaceable ports are arguments, not decisions: this module names no adapter of its own
+and reads no setting. `build_intake_service` defaults each one to its frozen fixture
+implementation — `FixtureSourceAcquisition` resolves the committed synthetic URLs and refuses every
+other locator, and `FixturePdfPreview` parses only the registered synthetic PDF — and the
+application picks otherwise by passing the port in. That is how the operational
+`HttpSourceAcquisition` is selected (B5.05): `roleward.api.routes.inputs.input_acquisition_port` is
+the one dependency a deployment resolves, and a composition that wants live acquisition supplies
+the adapter there or overrides the dependency. Both paths therefore reach `IntakeService` through
+the same `acquisition=` seam, so a replacement needs no change here, no route change and no new
+refusal. No network, no live scanner, no model call and no provider credential is reachable from
+this module.
 
 Deliberately not here
 ---------------------
@@ -102,6 +107,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Annotated, Final, Literal
 
 from pydantic import AwareDatetime, Field, StringConstraints
@@ -109,6 +115,7 @@ from pydantic import AwareDatetime, Field, StringConstraints
 from roleward.adapters.pdf_preview import FixturePdfPreview
 from roleward.adapters.source_fixtures import FixtureSourceAcquisition
 from roleward.engine.contracts.base import StrictModel
+from roleward.engine.contracts.deletion import DeleteSourceResult
 from roleward.engine.contracts.enums import ErrorCode
 from roleward.engine.contracts.envelope import OperationResult
 from roleward.engine.contracts.ids import RunId, SourceId
@@ -132,6 +139,13 @@ from roleward.engine.ports.source_acquisition import (
     SourceAcquisitionError,
 )
 from roleward.engine.ports.store import RecordStore
+from roleward.engine.runtime.deletion import (
+    SourceDeletionStore,
+)
+from roleward.engine.runtime.deletion import (
+    delete_source as delete_source_runtime,
+)
+from roleward.engine.runtime.errors import PermissionFailure
 from roleward.engine.runtime.facade import OperationFacade, OperationOptions
 from roleward.engine.runtime.ingestion import (
     INGEST_SOURCE_OPERATION,
@@ -146,7 +160,9 @@ from roleward.engine.runtime.input_text import (
     normalise_input_text,
 )
 from roleward.engine.runtime.operation_registry import (
+    DELETE_SOURCE,
     INTERNAL_OPERATIONS,
+    DeleteSourcePayload,
     Operation,
     OperationRegistry,
     OperationRequest,
@@ -174,6 +190,15 @@ IDEMPOTENCY_KEY_PATTERN: Final[str] = r"^[A-Za-z0-9._~-]+$"
 
 #: Marker a refused URL or PDF carries so the transport maps it to the paste path (PRD US-02 AC3).
 PASTE_FALLBACK: Final[Literal["paste"]] = "paste"
+
+#: Safe text a composition without a source-deletion seam reports for `delete_source`.
+#:
+#: It names the missing collaborator and no row value, so the refusal cannot report a source as
+#: deleted when the composition holds nothing that could delete it.
+MISSING_DELETION_SEAM_MESSAGE: Final[str] = (
+    "this composition holds no source-deletion seam, so no source can be removed; the application "
+    "composes the storage-backed deletion adapter before the route is mounted"
+)
 
 #: Payload and options the facade accepts. Options are closed and empty at this milestone, so one
 #: immutable instance is reused instead of constructing an equal value per call.
@@ -493,7 +518,9 @@ class IntakeService:
         _ingestion: The `ingest_source` engine service, which owns normalisation, replay and commit.
         _acquisition: Replaceable fixture URL acquisition port.
         _preview: Replaceable fixture PDF preview port.
-        _registry: Instance registry: the internal catalogue plus the three intake operations.
+        _deletion: The transactional source-deletion seam `delete_source` delegates to.
+        _clock: Injected instant source the source-deletion result is stamped with.
+        _registry: Instance registry: the internal catalogue plus the four intake operations.
         _facade: The one facade every operation is executed through.
     """
 
@@ -505,6 +532,8 @@ class IntakeService:
         acquisition: SourceAcquisition,
         preview: PdfPreview,
         new_run_id: Callable[[], RunId],
+        deletion: SourceDeletionStore | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         """Bind the intake operations to their collaborators and register their handlers.
 
@@ -518,11 +547,20 @@ class IntakeService:
             preview: PDF preview port; the fixture adapter in the application, a double in a test.
             new_run_id: Source of operation-run identifiers for the facade, so a caller can supply
                 a deterministic source and the application its UUIDv7 factory.
+            deletion: Transactional source-deletion port, or `None` for a composition that serves
+                the three intake operations only. A composition without one still registers
+                `delete_source` and refuses it with a typed policy failure, so no caller guesses
+                whether the operation is available.
+            clock: Instant source the source-deletion result is stamped with, or `None` for the
+                current UTC instant. A test pins it so a receipt is reproducible.
         """
         self._store = store
         self._ingestion = ingestion
         self._acquisition = acquisition
         self._preview = preview
+        self._new_run_id = new_run_id
+        self._deletion = deletion
+        self._clock: Callable[[], datetime] = _utc_now if clock is None else clock
         self._registry: OperationRegistry = INTERNAL_OPERATIONS.with_operations(
             (
                 Operation(
@@ -542,6 +580,12 @@ class IntakeService:
                     payload_model=PdfUpload,
                     result_model=SourcePreviewResult,
                     handler=self._preview_source_pdf,
+                ),
+                Operation(
+                    name=DELETE_SOURCE,
+                    payload_model=DeleteSourcePayload,
+                    result_model=DeleteSourceResult,
+                    handler=self._delete_source,
                 ),
             )
         )
@@ -788,6 +832,98 @@ class IntakeService:
             content_hash=text.content_hash,
         )
 
+    def delete_source(
+        self, scope: Scope, source_id: str, expected_version: int
+    ) -> DeleteSourceResult:
+        """Delete one source of the journey and return its content-free receipt.
+
+        The receipt states what this deletion removed and that historical citations are no longer
+        available; it says nothing about what the learner proved. An attempt, an evaluation, an
+        observation and a projection are outside the inventory, so deleting a source takes away the
+        text and the passages retrieval could quote and leaves every evidence row where it is.
+
+        Args:
+            scope: Authenticated owner and journey; the journey must be the scope's own.
+            source_id: `source:<uuid7>` identifier of the captured source to remove.
+            expected_version: Source version the learner last read, compared under the write lock.
+
+        Returns:
+            The receipt: the echoed identifier, the removed passage and record counts,
+            `citations_available=False` and the commit instant.
+
+        Raises:
+            PermissionFailure: `POLICY_REJECTED` when this composition was given no deletion seam,
+                so the operation is refused rather than reported as a successful deletion of
+                nothing.
+            NotFoundFailure: If the journey or the source is not the caller's, identical to an
+                unknown one.
+            ConflictFailure: `STALE_VERSION` if the source moved on from the stated version;
+                nothing was removed.
+            InvalidDocumentFailure: If storage refused a row and rolled the transaction back, or
+                the returned receipt does not describe this deletion.
+        """
+        self._require_journey(scope)
+        return self._delete_source_in_one_transaction(scope, source_id, expected_version)
+
+    def _delete_source(self, request: OperationRequest) -> DeleteSourceResult:
+        """Handler of `delete_source`: prove the scope, then remove one source in one transaction.
+
+        The handler makes no model call. It proves the journey before the deletion seam is reached,
+        so a foreign journey is refused identically to an unknown one and no storage statement runs
+        for it, and it stamps the result from the injected clock rather than reading one inside the
+        transaction.
+
+        Args:
+            request: Validated invocation; `payload` is the caller's `DeleteSourcePayload`.
+
+        Returns:
+            The content-free receipt the deletion transaction wrote.
+
+        Raises:
+            PermissionFailure: `POLICY_REJECTED` when this composition was given no deletion seam.
+            NotFoundFailure: If the journey or the source is not the caller's, identical to an
+                unknown one.
+            ConflictFailure: `STALE_VERSION` if the source moved on from the stated version.
+            InvalidDocumentFailure: If storage refused a row and rolled back.
+        """
+        payload = _payload(request, DeleteSourcePayload)
+        self._require_journey(request.scope)
+        return self._delete_source_in_one_transaction(
+            request.scope, payload.source_id, payload.expected_version
+        )
+
+    def _delete_source_in_one_transaction(
+        self, scope: Scope, source_id: str, expected_version: int
+    ) -> DeleteSourceResult:
+        """Delegate one source deletion to the injected seam, or refuse it as unavailable.
+
+        The refusal is a policy rejection rather than a silent no-op: a composition that was given
+        no deletion seam registers the operation but cannot remove anything, and reporting that as
+        a successful deletion of zero rows would tell a learner their source was gone when it is
+        not.
+
+        Args:
+            scope: Owner and journey authorisation, already proved.
+            source_id: `source:<uuid7>` identifier to remove.
+            expected_version: Source version the learner last read.
+
+        Returns:
+            The content-free receipt the deletion transaction wrote.
+
+        Raises:
+            PermissionFailure: `POLICY_REJECTED` when no deletion seam was supplied.
+        """
+        deletion = self._deletion
+        if deletion is None:
+            raise PermissionFailure(ErrorCode.POLICY_REJECTED, MISSING_DELETION_SEAM_MESSAGE)
+        return delete_source_runtime(
+            scope,
+            source_id,
+            expected_version,
+            store=deletion,
+            deleted_at=self._clock(),
+        )
+
     def _require_journey(self, scope: Scope) -> None:
         """Prove a journey-bound scope before an adapter or a parser is reached.
 
@@ -816,20 +952,31 @@ def build_intake_service(
     new_run_id: Callable[[], RunId],
     acquisition: SourceAcquisition | None = None,
     preview: PdfPreview | None = None,
+    deletion: SourceDeletionStore | None = None,
+    clock: Callable[[], datetime] | None = None,
 ) -> IntakeService:
-    """Build the intake service with the frozen fixture adapters unless a caller injects others.
+    """Build the intake service over the ports the caller selected, with fixture defaults.
 
     This is the composition the application uses and the one a test harness mirrors: the same
-    service, with the fixture adapters in place of operational transport and scanning.
+    service, with the frozen fixture adapters unless the caller passes another port. The operational
+    `HttpSourceAcquisition` is chosen the same way the fixture one is, from outside this module, so
+    a deployment selects live URL acquisition without a change here.
 
     Args:
         store: Scope-filtered record store the journey guard reads.
         ingestion: The engine's `ingest_source` service.
         new_run_id: Source of facade run identifiers.
         acquisition: URL acquisition port to use; `None` uses `FixtureSourceAcquisition`, which
-            resolves the committed synthetic fixtures and refuses every other locator.
+            resolves the committed synthetic fixtures and refuses every other locator. An
+            operational composition passes `HttpSourceAcquisition` instead, and this service cannot
+            tell the two apart beyond the port's own contract.
         preview: PDF preview port to use; `None` uses `FixturePdfPreview`, which parses only the
             registered synthetic PDF behind its fail-closed scanner.
+        deletion: Transactional source-deletion port, or `None` when the caller serves only the
+            three original intake operations. `delete_source` then answers a typed policy refusal
+            instead of reporting a deletion nothing performed.
+        clock: Instant source the source-deletion result is stamped with, or `None` for the current
+            UTC instant.
 
     Returns:
         The composed service. It opens no connection, contacts no host and calls no model.
@@ -839,8 +986,19 @@ def build_intake_service(
         ingestion=ingestion,
         acquisition=FixtureSourceAcquisition() if acquisition is None else acquisition,
         preview=FixturePdfPreview() if preview is None else preview,
+        deletion=deletion,
+        clock=clock,
         new_run_id=new_run_id,
     )
+
+
+def _utc_now() -> datetime:
+    """Return the current instant with a timezone, the clock a source deletion defaults to.
+
+    Returns:
+        A timezone-aware UTC timestamp; no stored instant and no receipt instant is ever naive.
+    """
+    return datetime.now(UTC)
 
 
 def _fallback(

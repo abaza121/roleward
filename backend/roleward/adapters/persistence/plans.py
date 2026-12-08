@@ -50,6 +50,7 @@ update. A pin that moved on is still the typed stale refusal and nothing is writ
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from types import MappingProxyType
@@ -111,10 +112,13 @@ from roleward.engine.ports.store import (
 from roleward.engine.runtime.errors import ConflictFailure as ReportFailure
 from roleward.engine.runtime.errors import PermissionFailure
 from roleward.engine.runtime.planning import (
+    PROPOSE_PLAN_REVISION_OPERATION,
     CommittedPlanApproval,
     CommittedPlanDraft,
+    CommittedPlanRevision,
     PlanApprovalCommit,
     PlanDraftCommit,
+    PlanRevisionCommit,
     contract_scope,
 )
 
@@ -127,10 +131,32 @@ RUBRIC_PREFIX: Final[str] = "rubric:"
 #: Group name the approval receipt occupies inside `operation_runs.input_versions`.
 APPROVAL_RECEIPT_KEY: Final[str] = "approval"
 
+#: Group name the revision receipt occupies inside `operation_runs.input_versions`.
+#:
+#: A revision has the same storage problem the approval does: `idempotency_keys` keeps two hashes
+#: and no result document, and the proposed `PlanVersion` carries no receipt of its own. The run
+#: row's `input_versions` is again the documented carrier, so the receipt adds one `revision` group
+#: beside the three the commit path reads, which is generic JSON rather than a schema change.
+REVISION_RECEIPT_KEY: Final[str] = "revision"
+
+#: Prefix of the receipt identifier one revision commit mints.
+#:
+#: A revision records no model call, so it dispatches no run of its own; the row that carries its
+#: receipt still needs an identifier, and minting it in the one `run:` grammar keeps the row
+#: addressable by everything that reads `operation_runs`. A replay returns the identifier the first
+#: attempt minted, because it reads the stored receipt rather than minting a second one.
+REVISION_RECEIPT_PREFIX: Final[str] = "run:"
+
 #: Fixed text a stored approval receipt that no longer matches its key carries.
 APPROVAL_RECEIPT_MISMATCH_MESSAGE: Final[str] = (
     "the stored approval receipt does not describe the activation its replay key committed, so the "
     "stored row was changed outside the approval store"
+)
+
+#: Fixed text a stored revision receipt that no longer matches its key carries.
+REVISION_RECEIPT_MISMATCH_MESSAGE: Final[str] = (
+    "the stored plan revision receipt does not describe the commit its replay key recorded, so the "
+    "stored row was changed outside the revision store"
 )
 
 #: Fixed text `pin_run` reports when the same scope already holds the identifier.
@@ -440,6 +466,479 @@ class SqlitePlanApprovalStore:
             )
             _insert_approval_receipt(connection, scope, request, request_hash, receipt)
         return receipt
+
+
+class SqlitePlanRevisionStore:
+    """`PlanRevisionStore`: scoped plan reads and one atomic revision commit over SQLite.
+
+    The approval store's mirror, and deliberately so: both operations write the same kind of thing
+    — one immutable plan version plus the receipt that records the decision — and differ only in
+    what they are allowed to move. Approval moves the journey's active plan pointer; a revision
+    must not, because `PROPOSE_PLAN_REVISION_OPERATION` is a proposal until `approve_plan` approves
+    it (US-10; PRD US-09). No statement here names `journeys.active_plan_id` or
+    `journeys.active_plan_version`, so proposing a revision cannot change the plan a learner is
+    working through.
+
+    The two reads are the approval store's, reused rather than restated: `stored_plan` and
+    `stored_objectives` are the same contract reached through the same scoped statements, so a
+    revision cannot see a plan version an approval would not and cannot read a foreign journey's
+    objective. Only `stored_revision` and `commit_revision` are new, and both are written against
+    the `idempotency_keys` / `operation_runs` pair the approval receipt already uses.
+
+    Attributes:
+        _engine: Engine the reads and the one write transaction run over.
+        _approvals: The approval store whose scoped plan and objective reads are reused, so one
+            scoped statement serves both operations instead of two copies drifting apart.
+        _clock: Injected instant source every commit stamps its two instants with.
+    """
+
+    def __init__(self, engine: Engine, *, clock: Callable[[], datetime] | None = None) -> None:
+        """Bind the revision store to one engine and one clock.
+
+        Args:
+            engine: Engine returned by `create_sqlite_engine`; no connection is opened here.
+            clock: Source of the `started_at` and `finished_at` text a commit writes, `utc_now`
+                when omitted. The engine's revision commit request carries no instants, so the
+                clock is injected exactly as the approval route injects its own into its request.
+        """
+        self._engine = engine
+        self._approvals = SqlitePlanApprovalStore(engine)
+        self._clock = clock if clock is not None else _utc_now
+
+    def stored_revision(
+        self, scope: Scope, operation: str, replay_key: str
+    ) -> CommittedPlanRevision | None:
+        """Read the revision one replay key already committed, if any.
+
+        Args:
+            scope: Owner and optional journey the key belongs to; the lookup is filtered on it, so
+                another owner's key is not found and never replayed.
+            operation: Registered operation name the key was used with.
+            replay_key: Caller-supplied replay key.
+
+        Returns:
+            The committed revision and both versions it names, or `None` when this key has not
+            committed in the scope yet. Reading changes nothing.
+
+        Raises:
+            InvalidDocumentFailure: If the stored receipt no longer decodes or no longer matches
+                the response hash it was written with.
+        """
+        with read_transaction(self._engine) as connection:
+            stored = _stored_key(connection, scope, operation, replay_key)
+            if stored is None:
+                return None
+            return _stored_revision_receipt(connection, scope, stored, operation)
+
+    def stored_plan(self, scope: Scope, plan_id: PlanId, version: int) -> PlanVersion:
+        """Read one exact plan version inside the scope.
+
+        Args:
+            scope: Owner and optional journey the plan belongs to; a foreign plan is not found.
+            plan_id: `plan:<uuid7>` identifier to read.
+            version: Exact version to read, never "the current version".
+
+        Returns:
+            The stored plan version, whose own `version` equals the requested one.
+
+        Raises:
+            NotFoundFailure: If the identifier or the version is not visible in the scope,
+                identical to an unknown identifier.
+            InvalidDocumentFailure: If the stored payload is not a `PlanVersion`, or its recorded
+                version disagrees with the row's.
+        """
+        return self._approvals.stored_plan(scope, plan_id, version)
+
+    def stored_objectives(
+        self, scope: Scope, objective_ids: Sequence[ObjectiveId]
+    ) -> Mapping[ObjectiveId, LearningObjective]:
+        """Read the current version of each objective one revised plan version declares.
+
+        Args:
+            scope: Owner and optional journey the objectives belong to.
+            objective_ids: Canonical `objective:<slug>` identifiers the revised plan declares.
+
+        Returns:
+            One mapping entry per identifier the scope holds; an absent objective stays absent so
+            the operation can refuse a revision that declares an objective storage cannot read.
+
+        Raises:
+            InvalidDocumentFailure: If a stored payload is not a `LearningObjective`.
+            NotFoundFailure: If the scope names a journey this owner does not have.
+        """
+        return self._approvals.stored_objectives(scope, objective_ids)
+
+    def commit_revision(self, scope: Scope, commit: PlanRevisionCommit) -> CommittedPlanRevision:
+        """Write one proposed plan version and its receipt atomically and idempotently.
+
+        The port's checks run in the order it states them, all inside the one `BEGIN IMMEDIATE`
+        transaction and before the first write: the replay key, the base version's currency, the
+        base version's approval state, and only then the write. The journey's active plan pointer
+        is never named, which is what keeps a revision a proposal.
+
+        Args:
+            scope: Owner and journey the plan is scoped to; the journey must be set.
+            commit: Proposed version, its recorded diff and the request naming both versions.
+
+        Returns:
+            The committed receipt, or the identical stored receipt when this key and request
+            already committed. Nothing is written on a replay.
+
+        Raises:
+            ConflictFailure: `STALE_VERSION` if the plan version moved on, and
+                `IDEMPOTENCY_CONFLICT` if the key already committed a different request. Nothing is
+                written either way.
+            PermissionFailure: `POLICY_REJECTED` if the stored current version is not approved.
+            NotFoundFailure: If the plan or the journey is not visible in the scope.
+            InvalidDocumentFailure: If a stored plan or receipt no longer decodes.
+            ValueError: If the scope names no journey; a revision belongs to exactly one.
+        """
+        if scope.journey_id is None:
+            raise ValueError("a plan revision runs inside one journey; the scope must name it")
+        request = commit.request
+        request_hash = payload_content_hash(_revision_request(scope, commit))
+        started_at = self._clock()
+        finished_at = self._clock()
+        with write_transaction(self._engine) as connection:
+            if not _journey_in_scope(connection, scope):
+                raise NotFoundFailure()
+            stored = _stored_key(
+                connection, scope, PROPOSE_PLAN_REVISION_OPERATION, request.replay_key
+            )
+            if stored is not None:
+                if stored.request_hash != request_hash:
+                    raise IdempotencyConflictFailure(operation=PROPOSE_PLAN_REVISION_OPERATION)
+                return _stored_revision_receipt(
+                    connection, scope, stored, PROPOSE_PLAN_REVISION_OPERATION
+                )
+            current = _current_plan_version(connection, scope, request.plan_id)
+            if current.version != request.base_version:
+                raise ConflictFailure(
+                    expected_version=request.base_version, actual_version=current.version
+                )
+            if current.approval_state is not PlanApprovalState.APPROVED:
+                raise PermissionFailure(
+                    ErrorCode.POLICY_REJECTED,
+                    "the stored plan version is not approved; a revision starts from the plan the "
+                    "learner accepted, and the journey's active plan is unchanged.",
+                    details={"record_id": current.id, "field": "approval_state"},
+                )
+            written = write_record_version(
+                connection,
+                scope,
+                request.revised.id,
+                request.revised,
+                created_at=finished_at,
+                expected_version=request.base_version,
+            )
+            if written != request.revised.version:
+                raise InvalidDocumentFailure(
+                    "the revision wrote a version other than the one it proposed",
+                    record_id=request.revised.id,
+                    field="version",
+                )
+            receipt = CommittedPlanRevision(
+                receipt_id=_revision_receipt_id(),
+                journey_id=scope.journey_id,
+                plan_id=request.plan_id,
+                base_version=request.base_version,
+                revised_version=request.revised.version,
+                reason=request.reason,
+            )
+            _insert_revision_receipt(
+                connection,
+                scope,
+                request_hash,
+                receipt,
+                replay_key=request.replay_key,
+                started_at=started_at,
+                finished_at=finished_at,
+            )
+        return receipt
+
+
+def _revision_request(scope: Scope, commit: PlanRevisionCommit) -> dict[str, object]:
+    """Build the canonical document a revision request hash covers.
+
+    The whole proposed content is hashed rather than a summary of it: a replay key must be
+    repeating the same revision, so any change to the proposed weeks, the base version or the
+    learner's reason has to produce a different hash and a conflict.
+
+    Args:
+        scope: Owner and journey the revision is committed in.
+        commit: The revision being committed.
+
+    Returns:
+        A JSON-shaped mapping of the scope, the operation, both versions, the reason and the
+        proposed document, so one key names exactly one revision.
+    """
+    request = commit.request
+    return {
+        "owner_id": scope.owner_id,
+        "journey_id": scope.journey_id,
+        "operation": PROPOSE_PLAN_REVISION_OPERATION,
+        "plan_id": request.plan_id,
+        "base_version": request.base_version,
+        "reason": request.reason,
+        "revised": request.revised.model_dump(mode="json"),
+    }
+
+
+def _revision_receipt_document(receipt: CommittedPlanRevision) -> dict[str, object]:
+    """Build the JSON document one stored revision receipt is rebuilt from.
+
+    Args:
+        receipt: The receipt to encode.
+
+    Returns:
+        The receipt's stable values, canonically encodable and carrying no payload text beyond the
+        learner's own stated reason.
+    """
+    return {
+        "receipt_id": receipt.receipt_id,
+        "journey_id": receipt.journey_id,
+        "plan_id": receipt.plan_id,
+        "base_version": receipt.base_version,
+        "revised_version": receipt.revised_version,
+        "reason": receipt.reason,
+    }
+
+
+def _revision_run_inputs(request_hash: str, receipt: CommittedPlanRevision) -> dict[str, object]:
+    """Build the `operation_runs.input_versions` document one revision stores.
+
+    Args:
+        request_hash: Hash of the revision request.
+        receipt: The receipt the commit records.
+
+    Returns:
+        The three documented groups plus the `revision` receipt group this module adds, because
+        the receipt and the learner's reason are values no stored record carries on their own.
+    """
+    document: dict[str, object] = {
+        "committed_versions": {receipt.plan_id: receipt.revised_version},
+        "event_ids": [],
+        "expected_versions": {receipt.plan_id: receipt.base_version},
+        REVISION_RECEIPT_KEY: {
+            "request_hash": request_hash,
+            "receipt": _revision_receipt_document(receipt),
+        },
+    }
+    payload_content_hash(document)
+    return document
+
+
+def _revision_response_hash(
+    operation: str, request_hash: str, receipt: CommittedPlanRevision
+) -> str:
+    """Return the response hash a revision receipt is stored with.
+
+    Args:
+        operation: Registered operation name the receipt belongs to.
+        request_hash: Hash of the revision request.
+        receipt: The receipt to hash.
+
+    Returns:
+        SHA-256 over the canonical document naming the operation, the request hash and the receipt.
+    """
+    return payload_content_hash(
+        {
+            "operation": operation,
+            "request_hash": request_hash,
+            "receipt": _revision_receipt_document(receipt),
+        }
+    )
+
+
+def _stored_revision_receipt(
+    connection: Connection, scope: Scope, stored: _StoredKey, operation: str
+) -> CommittedPlanRevision:
+    """Rebuild one stored revision receipt from its run row and verify its response hash.
+
+    Args:
+        connection: Connection the read runs on; nothing here writes.
+        scope: Owner and optional journey the receipt is bound to.
+        stored: The idempotency row the key names.
+        operation: Registered operation name the key belongs to.
+
+    Returns:
+        The receipt the original commit returned.
+
+    Raises:
+        InvalidDocumentFailure: If the run is not visible, its receipt group is malformed, the
+            receipt does not match the stored response hash, or the run belongs to another
+            operation.
+    """
+    statement = select(OPERATION_RUNS.c.operation, OPERATION_RUNS.c.input_versions).where(
+        OPERATION_RUNS.c.run_id == stored.run_id,
+        OPERATION_RUNS.c.owner_id == scope.owner_id,
+    )
+    if scope.journey_id is not None:
+        statement = statement.where(OPERATION_RUNS.c.journey_id == scope.journey_id)
+    row = connection.execute(statement).one_or_none()
+    if row is None:
+        raise _receipt_mismatch(field="run_id")
+    if _require_text(row[0], field="operation") != operation:
+        raise _receipt_mismatch(field="operation")
+    document = row[1]
+    if not isinstance(document, Mapping):
+        raise _receipt_mismatch(field="input_versions")
+    group = cast("Mapping[object, object]", document).get(REVISION_RECEIPT_KEY)
+    if not isinstance(group, Mapping):
+        raise _receipt_mismatch(field="input_versions")
+    decoded = cast("Mapping[object, object]", group)
+    request_hash = _require_text(decoded.get("request_hash"), field="request_hash")
+    raw = decoded.get("receipt")
+    if not isinstance(raw, Mapping):
+        raise _receipt_mismatch(field="input_versions")
+    receipt = _decoded_revision_receipt(cast("Mapping[str, object]", raw))
+    if stored.request_hash != request_hash:
+        raise _receipt_mismatch(field="request_hash")
+    if stored.response_hash != _revision_response_hash(operation, request_hash, receipt):
+        raise _receipt_mismatch(field="response_hash")
+    return receipt
+
+
+def _decoded_revision_receipt(value: Mapping[str, object]) -> CommittedPlanRevision:
+    """Decode one stored revision receipt document into its value object.
+
+    Args:
+        value: The stored receipt mapping.
+
+    Returns:
+        The validated receipt.
+
+    Raises:
+        InvalidDocumentFailure: If a field is missing, mistyped, or the receipt itself refuses the
+            values, for example a revised version that is not the base's successor.
+    """
+    receipt_id = value.get("receipt_id")
+    journey_id = value.get("journey_id")
+    plan_id = value.get("plan_id")
+    base_version = value.get("base_version")
+    revised_version = value.get("revised_version")
+    reason = value.get("reason")
+    if (
+        not isinstance(receipt_id, str)
+        or not isinstance(journey_id, str)
+        or not isinstance(plan_id, str)
+        or not isinstance(base_version, int)
+        or isinstance(base_version, bool)
+        or not isinstance(revised_version, int)
+        or isinstance(revised_version, bool)
+        or not isinstance(reason, str)
+    ):
+        raise InvalidDocumentFailure(REVISION_RECEIPT_MISMATCH_MESSAGE, field="receipt")
+    try:
+        return CommittedPlanRevision(
+            receipt_id=receipt_id,
+            journey_id=journey_id,
+            plan_id=plan_id,
+            base_version=base_version,
+            revised_version=revised_version,
+            reason=reason,
+        )
+    except ValueError as error:
+        raise InvalidDocumentFailure(REVISION_RECEIPT_MISMATCH_MESSAGE, field="receipt") from error
+
+
+def _insert_revision_receipt(
+    connection: Connection,
+    scope: Scope,
+    request_hash: str,
+    receipt: CommittedPlanRevision,
+    *,
+    replay_key: str,
+    started_at: datetime,
+    finished_at: datetime,
+) -> None:
+    """Insert the completed run row and the idempotency row of one revision.
+
+    Args:
+        connection: Connection inside the revision's write transaction.
+        scope: Owner and journey the rows are written from.
+        request_hash: Hash of the revision request.
+        receipt: The receipt the commit records.
+        replay_key: Caller-supplied key naming the idempotency row and the run.
+        started_at: Instant the commit started, from the adapter's clock.
+        finished_at: Instant the commit finished, from the adapter's clock.
+
+    Raises:
+        RuntimeError: If either insert is refused, which `BEGIN IMMEDIATE` plus the lookup above
+            make impossible; it is reported as a defect rather than as a domain outcome.
+    """
+    finished = _timestamp_text(finished_at)
+    try:
+        connection.execute(
+            insert(OPERATION_RUNS).values(
+                run_id=receipt.receipt_id,
+                operation=PROPOSE_PLAN_REVISION_OPERATION,
+                owner_id=scope.owner_id,
+                journey_id=scope.journey_id,
+                idempotency_key=replay_key,
+                input_versions=_revision_run_inputs(request_hash, receipt),
+                status=OperationStatus.COMPLETE.value,
+                started_at=_timestamp_text(started_at),
+                finished_at=finished,
+                attempt_count=1,
+            )
+        )
+        connection.execute(
+            insert(IDEMPOTENCY_KEYS).values(
+                owner_id=scope.owner_id,
+                operation=PROPOSE_PLAN_REVISION_OPERATION,
+                key=replay_key,
+                request_hash=request_hash,
+                run_id=receipt.receipt_id,
+                response_hash=_revision_response_hash(
+                    PROPOSE_PLAN_REVISION_OPERATION, request_hash, receipt
+                ),
+                created_at=finished,
+            )
+        )
+    except IntegrityError as error:
+        raise RuntimeError(
+            "the revision receipt collided inside BEGIN IMMEDIATE; the write lock should have "
+            "made the lookup above the only decision about this key"
+        ) from error
+
+
+def _revision_receipt_id() -> str:
+    """Mint the receipt and run identifier one revision commit is filed under.
+
+    Returns:
+        One `run:<uuid7>` identifier, unique per commit, so the `operation_runs` row that carries
+        the receipt is addressable like any other. A replay reads that row through the idempotency
+        key and returns the identifier this function minted on the first attempt.
+    """
+    return f"{REVISION_RECEIPT_PREFIX}{uuid.uuid7()}"
+
+
+def _current_plan_version(connection: Connection, scope: Scope, plan_id: PlanId) -> PlanVersion:
+    """Read the current version of one plan inside the caller's scope.
+
+    Args:
+        connection: Connection inside the revision's write transaction, so the currency check and
+            the write below it see one state.
+        scope: Owner and journey the plan belongs to.
+        plan_id: Identifier whose current version is wanted.
+
+    Returns:
+        The highest version of that identifier visible in the scope.
+
+    Raises:
+        NotFoundFailure: If no version of the identifier is visible, identical to an unknown one.
+        InvalidDocumentFailure: If the stored payload is not a `PlanVersion`.
+    """
+    statement = (
+        _RECORD_SELECT.where(*_scope_filter(scope), RECORDS.c.record_id == plan_id)
+        .order_by(RECORDS.c.version.desc())
+        .limit(1)
+    )
+    row = connection.execute(statement).one_or_none()
+    if row is None:
+        raise NotFoundFailure()
+    return _plan_payload(row)
 
 
 def _approval_request(scope: Scope, request: PlanApprovalCommit) -> dict[str, object]:

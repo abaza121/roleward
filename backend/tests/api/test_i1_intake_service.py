@@ -128,7 +128,11 @@ from roleward.engine.runtime.ingestion import (
     SourceIngestionService,
 )
 from roleward.engine.runtime.input_text import normalise_input_text
-from roleward.engine.runtime.operation_registry import DESCRIBE_CONTRACTS, INTERNAL_OPERATIONS
+from roleward.engine.runtime.operation_registry import (
+    DELETE_SOURCE,
+    DESCRIBE_CONTRACTS,
+    INTERNAL_OPERATIONS,
+)
 
 #: Two synthetic principals; neither may see the other's rows.
 OWNER_A: Final[str] = "owner-a"
@@ -869,7 +873,11 @@ NOT_FOUND_SHAPE: Final[tuple[str, str, dict[str, ErrorDetailValue], bool]] = (
 
 
 def test_the_registry_extends_the_internal_catalogue_and_keeps_the_probe(engine: Engine) -> None:
-    """The instance registry adds the three intake operations without replacing the I0 probe."""
+    """The instance registry adds the four intake operations without replacing the I0 probe.
+
+    `delete_source` is one of them because it removes the same stored source the intake routes
+    create, so it reaches the same transactional deletion seam rather than a second one (B5.04).
+    """
     harness = _harness(engine)
 
     assert harness.service.operation_names() == (
@@ -877,6 +885,7 @@ def test_the_registry_extends_the_internal_catalogue_and_keeps_the_probe(engine:
         INGEST_SOURCE_OPERATION,
         ACQUIRE_SOURCE_URL,
         PREVIEW_SOURCE_PDF,
+        DELETE_SOURCE,
     )
     assert INTERNAL_OPERATIONS.names() == (DESCRIBE_CONTRACTS,)
 

@@ -1,0 +1,542 @@
+/*
+ * Path and progress page: the ordered steps, the next one and why, and the two metric columns.
+ *
+ * Every colour, border, radius and spacing value comes from the shell's tokens; the one local token is
+ * `--roleward-danger`, declared here for the same reason the goal page declares it — the shared set
+ * has no danger colour and #a40e26 keeps 7:1 contrast on white.
+ *
+ * Two layout rules carry the phone width. Nothing declares a fixed width, and every flex or grid
+ * container wraps or collapses to one column, so the longest step key or evidence identifier adds a
+ * line inside its own box rather than widening the document; `min-width: 0` on the flexible children
+ * lets an identifier break inside a narrow column. The two metric columns are stacked until there is
+ * room for them side by side, so a 375 px viewport reads the base rules.
+ *
+ * A table is the honest shape for the steps and the skill rows — they are rows of facts with row
+ * headers — and a table is the one thing that can widen a narrow viewport, so each table sits inside a
+ * scroll container that never makes the document wider than the screen. No state is carried by colour
+ * alone: every step state, skill state and refusal says what it is in words.
+ *
+ * The change panel and the diff review it renders share these rules: they are part of this page, so
+ * their controls inherit the same 44 px target, the same visible focus and the same one-column base
+ * layout, and the review's sections are plain blocks rather than a second stylesheet's vocabulary.
+ */
+.page {
+  --roleward-danger: #a40e26;
+
+  max-width: 60rem;
+  min-width: 0;
+}
+
+.title {
+  margin-block: 0 0.75rem;
+}
+
+.lede {
+  max-width: 44rem;
+  line-height: 1.6;
+  color: var(--roleward-text-muted);
+}
+
+.panel {
+  margin-block-start: var(--roleward-space-block);
+  min-width: 0;
+}
+
+.panelTitle {
+  margin-block: 0 0.5rem;
+  font-size: 1.25rem;
+}
+
+.columnTitle {
+  margin-block: 0 0.5rem;
+  font-size: 1.125rem;
+}
+
+.body {
+  max-width: 44rem;
+  margin-block: 0 0.75rem;
+  line-height: 1.6;
+}
+
+.hint {
+  max-width: 44rem;
+  margin-block: 0.25rem 0;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  color: var(--roleward-text-muted);
+}
+
+/* Long identifiers and unbroken words wrap instead of widening the column. */
+.page :is(p, li, dd, dt, h2, h3, span, td, th, caption) {
+  overflow-wrap: break-word;
+}
+
+/* One announcement region: politely live, and empty only while it has nothing to say. */
+.status {
+  max-width: 44rem;
+  margin-block: 0.5rem 0;
+  line-height: 1.6;
+}
+
+.linkRow {
+  margin-block: 0.75rem 0;
+}
+
+.link {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: var(--roleward-target-min);
+  color: var(--roleward-focus);
+  text-underline-offset: 0.15em;
+  overflow-wrap: break-word;
+}
+
+/* The next step is the one thing a reader looks for, so it is its own labelled region. */
+.next {
+  margin-block-start: var(--roleward-space-block);
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--roleward-border);
+  border-inline-start: 4px solid var(--roleward-focus);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+  min-width: 0;
+}
+
+.nextLead {
+  margin-block: 0 0.5rem;
+  font-size: 1.0625rem;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.leadLabel {
+  font-weight: 600;
+}
+
+/* The kind of work is a word in a bordered label, never a colour or an icon on its own. */
+.kind {
+  display: inline-block;
+  padding: 0.0625rem 0.375rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: 0.25rem;
+  background-color: var(--roleward-surface-muted);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.badge {
+  display: inline-block;
+  margin-inline-end: 0.375rem;
+  padding: 0.0625rem 0.375rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: 0.25rem;
+  background-color: var(--roleward-surface);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.nextBadge {
+  display: inline-block;
+  margin-inline-start: 0.5rem;
+  padding: 0.0625rem 0.375rem;
+  border: 2px solid var(--roleward-focus);
+  border-radius: 0.25rem;
+  background-color: var(--roleward-surface);
+  font-size: 0.8125rem;
+  font-weight: 700;
+}
+
+.identifier {
+  font-family: var(--roleward-font-mono);
+  font-size: 0.875rem;
+  overflow-wrap: break-word;
+}
+
+.stateReason {
+  display: block;
+  margin-block-start: 0.25rem;
+  font-size: 0.9375rem;
+  color: var(--roleward-text-muted);
+}
+
+/* Two columns, never merged: what was recorded and what the evidence shows. */
+.columns {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+  margin-block-start: var(--roleward-space-block);
+  min-width: 0;
+}
+
+.column {
+  flex: 1 1 18rem;
+  min-width: 0;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface);
+}
+
+.columnNote {
+  margin-block: 0 0.75rem;
+  font-size: 0.9375rem;
+  line-height: 1.5;
+  color: var(--roleward-text-muted);
+}
+
+/*
+ * A table is the honest shape for rows of facts, and the one element that can widen a viewport. The
+ * table therefore sits in its own scroll box, which is focusable so a keyboard user can scroll it: the
+ * document itself never gains a horizontal scrollbar. The table keeps a minimum inline size inside
+ * that box, so a long identifier wraps in its own cell instead of squeezing every column to one
+ * character per line, and the overflow is contained here rather than by the page.
+ */
+.tableScroll {
+  max-inline-size: 100%;
+  overflow-x: auto;
+  margin-block: 0.75rem 0;
+  min-width: 0;
+}
+
+.tableScroll:focus-visible {
+  outline: 2px solid var(--roleward-focus);
+  outline-offset: 2px;
+}
+
+.table {
+  inline-size: 100%;
+  min-inline-size: 26rem;
+  border-collapse: collapse;
+  min-width: 0;
+}
+
+.wideTable {
+  min-inline-size: 40rem;
+}
+
+.table :is(th, td) {
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--roleward-border);
+  text-align: start;
+  vertical-align: top;
+  line-height: 1.5;
+  font-size: 0.9375rem;
+  min-width: 0;
+}
+
+.table thead th {
+  background-color: var(--roleward-surface-muted);
+  font-weight: 700;
+}
+
+.rowHeader {
+  font-weight: 700;
+  text-align: start;
+}
+
+.caption {
+  margin-block-end: 0.5rem;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  color: var(--roleward-text-muted);
+  text-align: start;
+}
+
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.inlineList {
+  margin: 0.25rem 0 0;
+  padding-inline-start: 1.25rem;
+  line-height: 1.6;
+}
+
+.row {
+  margin-block-end: 0.75rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface);
+  line-height: 1.6;
+  min-width: 0;
+}
+
+.rowTitle {
+  margin-block: 0 0.25rem;
+  font-weight: 700;
+}
+
+.rowFact {
+  margin-block: 0.125rem 0;
+  font-size: 0.9375rem;
+}
+
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.5rem;
+  margin: 0 0 0.75rem;
+  padding: 0;
+  min-width: 0;
+}
+
+.fact {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.5rem;
+  min-width: 0;
+}
+
+.factTerm {
+  flex: none;
+  font-weight: 600;
+}
+
+.factValue {
+  flex: 1 1 6rem;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: break-word;
+}
+
+/* The one sentence that must never be lost between the two columns. */
+.rule {
+  margin-block: 0.75rem 0;
+  padding: 0.625rem 0.75rem;
+  border-inline-start: 4px solid var(--roleward-border);
+  background-color: var(--roleward-surface-muted);
+  font-size: 0.9375rem;
+  line-height: 1.5;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-block-start: 1rem;
+}
+
+.secondaryButton {
+  box-sizing: border-box;
+  min-block-size: var(--roleward-target-min);
+  padding: 0.5rem 0.875rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: 0.25rem;
+  background-color: var(--roleward-surface);
+  color: var(--roleward-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.secondaryButton:hover:not(:disabled) {
+  border-color: var(--roleward-text);
+}
+
+.secondaryButton:disabled {
+  color: var(--roleward-text-muted);
+  cursor: not-allowed;
+}
+
+/*
+ * The approval is the one control on this page that writes a version, so it is the only primary
+ * button: filled, still a 44 px target, and still readable without its colour at a disabled state.
+ */
+.primaryButton {
+  box-sizing: border-box;
+  min-block-size: var(--roleward-target-min);
+  padding: 0.5rem 1rem;
+  border: 1px solid var(--roleward-focus);
+  border-radius: 0.25rem;
+  background-color: var(--roleward-focus);
+  color: var(--roleward-surface);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.primaryButton:hover:not(:disabled) {
+  border-color: var(--roleward-text);
+  background-color: var(--roleward-text);
+}
+
+.primaryButton:disabled {
+  border-color: var(--roleward-border);
+  background-color: var(--roleward-surface-muted);
+  color: var(--roleward-text-muted);
+  cursor: not-allowed;
+}
+
+/* The change form stacks its controls, so a 375 px viewport reads one column of labelled fields. */
+.changeControls {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-block-start: 1rem;
+  min-width: 0;
+  max-width: 22rem;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  min-width: 0;
+}
+
+/* A number control is the same 44 px target as every other control on the page. */
+.numberInput {
+  box-sizing: border-box;
+  width: 100%;
+  min-block-size: var(--roleward-target-min);
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: 0.25rem;
+  background-color: var(--roleward-surface);
+  color: var(--roleward-text);
+  font: inherit;
+}
+
+/* One reviewed difference: its facts, its evidence and its rubric links, never a second vocabulary. */
+.diff {
+  margin-block-start: 1rem;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+  min-width: 0;
+}
+
+.diffHeading {
+  margin-block: 0 0.5rem;
+  font-size: 1.0625rem;
+}
+
+.diffSection {
+  margin-block-start: 0.875rem;
+  min-width: 0;
+}
+
+.diffTitle {
+  margin-block: 0 0.25rem;
+  font-size: 1rem;
+}
+
+.diffMeaning {
+  max-width: 44rem;
+  margin-block: 0 0.25rem;
+  font-size: 0.9375rem;
+  line-height: 1.5;
+  color: var(--roleward-text-muted);
+}
+
+/* "none" is a fact about the change, so it is stated in words rather than left blank. */
+.diffNone {
+  margin-block: 0.125rem 0;
+  font-size: 0.9375rem;
+  font-style: italic;
+}
+
+.diffValue {
+  margin-block: 0.125rem 0;
+  font-weight: 700;
+}
+
+.diffList {
+  margin: 0.25rem 0 0;
+  padding-inline-start: 1.25rem;
+  line-height: 1.6;
+}
+
+.changeReviewed {
+  margin-block-start: 1rem;
+  min-width: 0;
+}
+
+/* The recorded outcome of an applied change, stated as a status rather than as permission. */
+.applied {
+  margin-block: 1rem 0;
+  padding: 0.875rem 1rem;
+  border: 1px solid var(--roleward-border);
+  border-inline-start: 4px solid var(--roleward-focus);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+  line-height: 1.6;
+  min-width: 0;
+}
+
+.actionNote {
+  margin-block: 0 0.5rem;
+  font-size: 0.9375rem;
+  line-height: 1.5;
+}
+
+.skipForm {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  min-width: 0;
+  max-width: 22rem;
+}
+
+.label {
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+/* A control is a 44px target on a phone: the box itself carries it. */
+.textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-block-size: var(--roleward-target-min);
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: 0.25rem;
+  background-color: var(--roleward-surface);
+  color: var(--roleward-text);
+  font: inherit;
+  resize: vertical;
+}
+
+.alert {
+  max-width: 44rem;
+  margin-block: 1rem 0;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--roleward-border);
+  border-inline-start: 4px solid var(--roleward-danger);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+  line-height: 1.6;
+}
+
+.alertTitle {
+  margin-block: 0 0.5rem;
+  font-weight: 700;
+}
+
+/* One visible focus treatment for every control on the page, whatever wraps it. */
+.page :focus-visible {
+  outline: 2px solid var(--roleward-focus);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .alert,
+  .next,
+  .diff,
+  .applied {
+    transition: border-color 120ms ease-out;
+  }
+}
+
+/* The two columns sit side by side only where there is room for both to keep a readable width. */
+@media (min-width: 48rem) {
+  .columns {
+    flex-direction: row;
+    align-items: flex-start;
+  }
+}

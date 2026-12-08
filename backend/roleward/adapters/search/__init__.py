@@ -12,7 +12,10 @@ implementation and nothing else:
 * `http` is the one bounded JSON GET those adapters share, with the status, content-type and error-
   envelope mapping that turns a provider condition into a `SearchLimitReason`;
 * `cache` is the URL-hash response cache D-24 requires, keyed by a digest of the request URL rather
-  than by the query text.
+  than by the query text;
+* `rights` is the reviewed rights, licence, attribution, quota and refresh row of each provider,
+  with the closed review state that keeps a `pending_review` provider visible and stops a `refused`
+  one from being composed into a family at all.
 
 Nothing here reads the environment, opens a socket outside the injected `httpx` client, or logs. A
 composition root passes settings in and receives an adapter out, which is why the module exposes
@@ -55,6 +58,20 @@ from .providers import (
     WikipediaSearchProvider,
     free_providers,
 )
+from .rights import (
+    PROVIDER_RIGHTS,
+    REVIEWED_QUERIES_PER_RUN,
+    REVIEWED_RESULTS_PER_QUERY,
+    SearchAttribution,
+    SearchProviderRights,
+    SearchQuota,
+    SearchRightsRefusal,
+    SearchRightsRefusalKind,
+    SearchRightsStatus,
+    composable_providers,
+    provider_rights,
+    require_composable_rights,
+)
 
 __all__ = [
     "ACCEPT_HEADER",
@@ -68,6 +85,9 @@ __all__ = [
     "MAX_CACHE_ENTRIES",
     "MAX_TIMEOUT_SECONDS",
     "MDN_SEARCH_ENDPOINT",
+    "PROVIDER_RIGHTS",
+    "REVIEWED_QUERIES_PER_RUN",
+    "REVIEWED_RESULTS_PER_QUERY",
     "STACK_EXCHANGE_SEARCH_ENDPOINT",
     "USER_AGENT",
     "WIKIPEDIA_API_ENDPOINT",
@@ -78,14 +98,23 @@ __all__ = [
     "MdnSearchProvider",
     "MicrosoftLearnSearchProvider",
     "ParsedHits",
+    "SearchAttribution",
     "SearchHttp",
+    "SearchProviderRights",
+    "SearchQuota",
+    "SearchRightsRefusal",
+    "SearchRightsRefusalKind",
+    "SearchRightsStatus",
     "StackExchangeSearchProvider",
     "UrlHashCache",
     "WikipediaSearchProvider",
     "absolute_locator",
     "build_search_provider",
+    "composable_providers",
     "document_error_reason",
     "free_providers",
     "free_search_provider",
     "normalise_provider_text",
+    "provider_rights",
+    "require_composable_rights",
 ]

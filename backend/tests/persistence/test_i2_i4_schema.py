@@ -172,6 +172,10 @@ EXPECTED_COLUMNS: Final[dict[str, tuple[str, ...]]] = {
         "journey_id",
         "counts",
         "deleted_at",
+        "goal_count",
+        "skill_profile_count",
+        "path_count",
+        "progress_count",
     ),
     "spend_ledger": (
         "ledger_seq",
@@ -478,7 +482,7 @@ def test_an_empty_database_upgrades_to_0005_with_every_documented_object(
         head = str(
             connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one()
         )
-    assert head == "0005"
+    assert head == "0006"
     # The derived FTS5 objects exist exactly once, and the virtual table carries the FTS5 module.
     stored = _sqlite_master(database_path)
     assert "table:passage_fts" in stored
@@ -490,12 +494,15 @@ def test_an_empty_database_upgrades_to_0005_with_every_documented_object(
     for table_name, columns in EXPECTED_COLUMNS.items():
         assert _column_names(database_path, table_name) == columns, table_name
 
-    # The two altered tables carry exactly the appended columns at the end.
-    assert _column_names(database_path, "journeys")[-4:] == (
+    # The two altered tables carry exactly the appended columns at the end. `journeys` gained the
+    # four `0005` pointers and then the two `0006_goal_layer` goal-layer pointers, in that order.
+    assert _column_names(database_path, "journeys")[-6:] == (
         "active_plan_id",
         "active_plan_version",
         "profile_version",
         "job_snapshot_id",
+        "goal_version",
+        "skill_profile_version",
     )
     assert _column_names(database_path, "operation_runs")[-6:] == (
         "output_schema_name",
@@ -574,7 +581,7 @@ def test_upgrading_0004_adds_the_derived_schema_without_changing_a_stored_row(
         head = str(
             connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one()
         )
-    assert head == "0005"
+    assert head == "0006"
 
 
 def test_the_passage_index_builds_and_never_returns_an_out_of_scope_row(
@@ -1177,6 +1184,10 @@ def test_the_deletion_receipt_is_keyed_by_its_hash_and_carries_no_private_payloa
         "journey_id",
         "counts",
         "deleted_at",
+        "goal_count",
+        "skill_profile_count",
+        "path_count",
+        "progress_count",
     )
 
 

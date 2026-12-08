@@ -599,6 +599,67 @@ file is edited to resolve a conflict.
 | X-03 | applied | I0 defines evidence contracts, enums and a policy-version placeholder; enforcement is `I4-02`; fixtures carry an annotation-only smoke seed and `I1-03` seeds the reviewed skill set. |
 | X-04 | applied | Web-foundation work is delivered in I0 and reported under `S1-01` so the backlog stays the accounting source. |
 | X-05 | applied | Routes use the `/api/v1` prefix; the PRD table is labelled illustrative. |
+## I5 — goal layer, E0 evidence and beta readiness
+
+Owner-authorised 2026-12-06, run `run_87954e335d58` across five lanes on `milestone-i5`. The card
+ledger is [`tasks/todo.md`](../../tasks/todo.md); every row there names the merge commit and the gate
+that proved it. This section is the milestone accounting and the residuals.
+
+### Merged cards (merge commit)
+
+- **Foundations:** X5.01 `d9c32de` · X5.02 `5b66e8c` · X5.03 `1c524a7` · X5.04 `b97d622` ·
+  X5.05 `5d69255` · X5.06 `a9e93b3` · X5.07 `666f11b`.
+- **Knowledge:** L5.01 `983ba5c` · L5.02 `64c004c` · L5.03 `74fdb2c` · L5.04 `7a38497`.
+  **Parked:** L5.05 and L5.06 (F-I5-ASSETS-01).
+- **Engine:** I5.01 `2674445` · I5.02 `a20ca0c` · I5.03 `9ed2d5d` · I5.04 `4d6b91f` ·
+  I5.05 `ca10f2a` · I5.06 `8593cd2` · I5.07 `66c4fca` · I5.08 `9e1ad32` · I5.09 `48b0913` ·
+  I5.10 `45d4f10` · I5.11 `98bd8fd` · I5.12 `e643576` · I5.13 `dadb41f` · I5.14 `7e45b05`.
+- **Beta readiness:** B5.01 `4a6176f` · B5.02 `2d143de` · B5.03 `c24b4d3` · B5.04 `f941270` ·
+  B5.05 `17d8d86` · B5.06 `7349fe6` · B5.07 `6722d96` · B5.08 `3388eef` · B5.09 `49d6804` ·
+  B5.10 `93a919a` · B5.11 `ef4bb6f` · B5.12 `d24063c` · B5.13 `099b564`.
+- **Web:** W5.01 `292b1ba` · W5.02 `b5b4ec3` · W5.03 `4b68fcd` · W5.04 `2f8e73a` ·
+  W5.05 `a702d2d` · W5.06 `19fd7aa` · W5.07 `d85be96` · W5.08 `87986ac` · W5.09a `5045139` ·
+  W5.09b `3206583` · W5.10 `7c11e94` · W5.11 `e0f9e1e` · W5.12 `d4da4ff` · W5.13 `b6a6ce3` ·
+  W5.14 `ded4845`.
+- **Golden, regression and the repair cards:** G5.01 `83538bb` · G5.02 `4dcc6a5` · G5.03 `0dc48f1` ·
+  G5.04 `6ee7066` · F-PATH-SKIP-01 `b410c89` · F-GOLDEN-03 `c20f28e` · F-PATH-FILE-01 `411a765` ·
+  F-WEB-A11Y-01 `2b1eaaf`.
+
+### Gate at the final head
+
+`docs/evidence/i5/cp14/regression.md` records the one-shell run: **3,779 backend passed, 1 platform
+skip, 4 live-marked deselected**; ruff check and format clean (375 files); mypy 182 files; pyright
+0/0/0; `check-migrations` (6 revisions), `export-schemas --check`, `export-openapi --check`,
+`check-fixtures` and `verify` (on a fresh temporary database) clean; frontend typecheck, lint,
+**734 Vitest in 46 files**, build (one pre-existing chunk advisory), `gen:api` with no diff; bundle
+scan of the built `dist` with both CI patterns clean; **98 Playwright** passed.
+
+### Evidence pack
+
+`docs/evidence/i5/cp14/` — `baseline.md`, `grounding.json`/`.md`, `live-grounding.json`/`.md`,
+`live-journey.json`/`.md`, `golden.md`, `browser-golden.md` with `screens/` and `manifest.json`,
+`regression.md`, `story-screens/` (the owner-requested visual walk), and `release-readiness.md`.
+`docs/evidence/i5/cp15/` — the backup drill and the operations pack.
+
+### Residuals and open findings
+
+- **F-I5-ASSETS-01 / F-I5-GOLDEN-02:** a project, new-stack or gameplay goal cannot reach a plan,
+  because the scripted adapter selects by `(task, prompt_version, schema, call_index)` and the
+  planner's context carries no goal identifier. L5.05 and L5.06 are parked on it; `gameplay-01` is
+  undelivered. CP14 must state it.
+- **F-I5-BENCH-01/-02:** the benchmark's aggregate rule disagrees with one pending label, and
+  `citation.support` has no reviewed judgement, so it stays unmeasured.
+- **Live:** the opt-in smoke recorded `provider_family: free` with `configured_family: brave` (no
+  Brave credential present), 5,899 micro-USD and one search partial; the Brave arm is unproved. A
+  1,500-token default completion ceiling truncates this model for some tasks (Q-I5-029).
+- **Latent flakes, watched and not reproduced deterministically:** F-I5-05 (report writer, Windows),
+  F-I5-06 (SkillProfileStep), F-I5-07 (GapEditor).
+- **Local-only and owner-gated:** cloud hosting, TLS, domain, managed database, provider-side purge,
+  backup expiry, the deployed scanner and real-data enablement. The local compose shape was proved
+  without a Docker daemon, so no image was built.
+- **CP14 and CP15 are owner reviews and remain open.** The matrix is in `tasks/todo.md` and
+  `tasks/handoff-i5.md`.
+
 ## Change log
 
 | Date | Change | Commits | Evidence |
@@ -620,4 +681,5 @@ file is edited to resolve a conflict.
 | 2026-12-05 | Owner signed CP9 and CP10; I1 is closed for exit with CLEANUP-I1 running | `a654057` | CP9 and CP10 records carry `Decision: passed`, date and accepted conditions; the eleven CP10 residuals and the §7 CP9 decisions are accepted as recorded |
 | 2026-12-05 | Milestone cleanup merged: the surface modules lost their milestone prefix and F-34 closed; the tree is ready for the milestone PR | `def156b`, `4584e9d` (merge `251bd7f`) | full suite **1739 passed / 1 platform skip**; ruff/format clean (178 files); mypy 90; Pyright 0; OpenAPI `334b8dfb…` and generated client `9cc00957…` byte-identical; 243 Vitest, 26 Playwright, build and bundle scan clean |
 | 2026-12-05 | I1 closed and the combined milestone opened: CP11 passed on the owner's signature with a green baseline and four synced lanes | `5b66e8c`, `b79a4eb`, `3f2a5b0` | backend **1739 passed / 1 platform skip**, ruff/format clean (178 files), mypy 90, Pyright 0; migrations 4 revisions, schema/OpenAPI/fixture gates clean, `verify` 3× pass, bundle scan 8; frontend typecheck/lint, **243 Vitest**, `gen:api` no diff, build 665.22 kB / 203.40 kB; four lanes at the integration head with recoverable backup refs |
+| 2026-12-07 | I5 closed its card set: the goal layer is mounted, the path read files its first version, the three-goal browser and mounted journeys pass, and the regression receipt is recorded; CP14/CP15 remain owner reviews | `5045139`, `411a765`, `7c11e94`, `0dc48f1`, `6ee7066`, `83538bb` | **3,779 backend passed / 1 platform skip / 4 live deselected**; ruff/format clean (375 files), mypy 182, pyright 0; five drift gates and `verify` clean; **734 Vitest / 46 files**, **98 Playwright**, `gen:api` no diff, bundle scan clean |
 | 2026-12-06 | Waves 5–7 closed at the merged head: the live gateway suite and live-smoke ran, the corpus reached the LKRES §10 target, P1 landed, and the gate was re-run after every merge | `f249cbb`, `919c98a`, `419b79a`, `1798263`, `0852108`, `2fa3a44`, `f610980`, `417c83f`, `58c7c44`, `0782f92`, `dd8d24b`, `cb9e8f3` (merge `d13b62a`) | backend **3085 passed / 1 platform skip / 1 deselected**; ruff/format clean (306 files), mypy 152, Pyright 0/0/0; migrations 5, schema/OpenAPI/fixture gates clean, `verify` 3/3; **536 Vitest / 32 files**, **57 Playwright**, build green, `gen:api` no diff; live gateway suite **1 passed**, `live-smoke` complete at 123 micro-USD; corpus **12 packs / 24 questions / 3 domains**, recall@5 **19/19**, support precision **26/78** recorded honestly as below target |

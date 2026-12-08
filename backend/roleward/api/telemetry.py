@@ -26,7 +26,8 @@ rather than trusted to the call sites that happen to be careful today.
   500.
 * **No transport, no job, no table.** Nothing here opens a socket, starts a thread, schedules work
   or writes to the database. `purge_expired` implements D-09's 30-day telemetry value as a callable
-  helper only; nothing calls it at startup or per request.
+  helper that takes its window from the caller's settings (B5.01 passes
+  `ROLEWARD_RETENTION_TELEMETRY_DAYS`); nothing schedules it.
 
 The typed error code is the only fact a failure record adds beyond the request event's own fields.
 `record_error_code` stores it on the request state from `roleward.api.errors`, and
@@ -42,6 +43,14 @@ title, rationale, source excerpt, email, owner or journey identifier, and no pro
 content. A budget refusal reuses the typed `error_code`, so X.11 can count refusals without
 content. `get_next_action` and `get_readiness` are pure reads and write only their request event,
 exactly as `/healthz` does.
+
+Card X5.07 closes the vocabulary over the I5 domain actions — onboarding, skill profile, goal,
+learning path and path change — and each of those nine events is a two-field domain event: the
+matched route template and the status the route answers with. No I5 event may carry a skill
+identifier, a goal title, note text or a profile level, because `ALLOWED_FIELDS` lists no such key
+for any of them; learner content is refused at construction rather than by a call site's care. The
+inventory above is therefore still exact: a record is a timestamp, a correlation identifier and the
+few typed facts its event's row allows.
 """
 
 from __future__ import annotations
@@ -100,7 +109,7 @@ EVENT_FILE_PATTERN: Final[re.Pattern[str]] = re.compile(
 )
 
 #: D-09's telemetry retention value, in days. It is provisional pending legal review (ADR-007) and
-#: is only applied by the `purge_expired` helper.
+#: is the default window `purge_expired` applies when its caller names none.
 TELEMETRY_RETENTION_DAYS: Final[int] = 30
 
 #: Fixed route value for a request no route matched. A raw path never reaches a record.
@@ -171,6 +180,17 @@ class TelemetryEvent(StrEnum):
     JOURNEY_EXPORTED = "journey_exported"  # A journey export was committed.
     JOURNEY_DELETED = "journey_deleted"  # A journey deletion committed.
     BUDGET_REFUSED = "budget_refused"  # A per-owner or live budget stopped an operation.
+    # I5 domain actions (plan §7.4). Each is emitted after its operation committed; a read that
+    # changes nothing emits no domain event.
+    ONBOARDING_STEP_REACHED = "onboarding_step_reached"  # An onboarding step was entered.
+    ONBOARDING_STEP_COMPLETED = "onboarding_step_completed"  # An onboarding answer committed.
+    SKILL_PROFILE_SAVED = "skill_profile_saved"  # A skill profile version committed.
+    GOAL_SAVED = "goal_saved"  # A goal create or replace committed.
+    GOAL_TARGETS_REVISED = "goal_targets_revised"  # A goal's targets were revised.
+    LEARNING_PATH_DERIVED = "learning_path_derived"  # A path version was derived.
+    PATH_CHANGE_PREVIEWED = "path_change_previewed"  # A path change preview was stored.
+    PATH_CHANGE_APPLIED = "path_change_applied"  # A previewed path change was applied.
+    PATH_STEP_SKIPPED = "path_step_skipped"  # A path step was skipped and recorded.
 
 
 #: Events a route or operation emits once its authoritative action succeeded. A request event is
@@ -197,6 +217,15 @@ DOMAIN_EVENTS: Final[frozenset[TelemetryEvent]] = frozenset(
         TelemetryEvent.JOURNEY_EXPORTED,
         TelemetryEvent.JOURNEY_DELETED,
         TelemetryEvent.BUDGET_REFUSED,
+        TelemetryEvent.ONBOARDING_STEP_REACHED,
+        TelemetryEvent.ONBOARDING_STEP_COMPLETED,
+        TelemetryEvent.SKILL_PROFILE_SAVED,
+        TelemetryEvent.GOAL_SAVED,
+        TelemetryEvent.GOAL_TARGETS_REVISED,
+        TelemetryEvent.LEARNING_PATH_DERIVED,
+        TelemetryEvent.PATH_CHANGE_PREVIEWED,
+        TelemetryEvent.PATH_CHANGE_APPLIED,
+        TelemetryEvent.PATH_STEP_SKIPPED,
     }
 )
 
@@ -244,6 +273,18 @@ ALLOWED_FIELDS: Final[Mapping[TelemetryEvent, frozenset[str]]] = MappingProxyTyp
         # A refusal is the one operation event that records why, so X.11 can count refusals by
         # event without storing a request path, a ceiling or any content.
         TelemetryEvent.BUDGET_REFUSED: _OPERATION_EVENT_FIELDS | {"error_code"},
+        # The I5 actions count a commit and carry nothing about the learner: no skill identifier,
+        # goal title, note text or profile level is allowed by these rows, so the allowlist is what
+        # refuses learner content rather than each call site's own care.
+        TelemetryEvent.ONBOARDING_STEP_REACHED: _DOMAIN_EVENT_FIELDS,
+        TelemetryEvent.ONBOARDING_STEP_COMPLETED: _DOMAIN_EVENT_FIELDS,
+        TelemetryEvent.SKILL_PROFILE_SAVED: _DOMAIN_EVENT_FIELDS,
+        TelemetryEvent.GOAL_SAVED: _DOMAIN_EVENT_FIELDS,
+        TelemetryEvent.GOAL_TARGETS_REVISED: _DOMAIN_EVENT_FIELDS,
+        TelemetryEvent.LEARNING_PATH_DERIVED: _DOMAIN_EVENT_FIELDS,
+        TelemetryEvent.PATH_CHANGE_PREVIEWED: _DOMAIN_EVENT_FIELDS,
+        TelemetryEvent.PATH_CHANGE_APPLIED: _DOMAIN_EVENT_FIELDS,
+        TelemetryEvent.PATH_STEP_SKIPPED: _DOMAIN_EVENT_FIELDS,
     }
 )
 
@@ -425,28 +466,36 @@ class LocalJsonlSink(TelemetrySink):
         ) as handle:
             handle.write(f"{canonical_json(record)}\n")
 
-    def purge_expired(self, now: datetime) -> tuple[Path, ...]:
-        """Delete the event files whose UTC day is older than `TELEMETRY_RETENTION_DAYS`.
+    def purge_expired(
+        self, now: datetime, retention_days: int = TELEMETRY_RETENTION_DAYS
+    ) -> tuple[Path, ...]:
+        """Delete the event files whose UTC day is older than the retention window.
 
         Args:
             now: Current timezone-aware instant. The retention window is measured against its UTC
                 date.
+            retention_days: Window in whole days, defaulting to this module's reviewed
+                `TELEMETRY_RETENTION_DAYS`. B5.01's purge passes the configured
+                `ROLEWARD_RETENTION_TELEMETRY_DAYS`, so the one module that knows the event-file
+                convention stays the one module that deletes a file; a second implementation in
+                `roleward.dev.retention` would be the same pattern written twice. The default keeps
+                every existing caller's behaviour byte-identical.
 
         Returns:
             The deleted files, in name order, so an operator command can report what it removed. A
-            file dated exactly `TELEMETRY_RETENTION_DAYS` days ago is inside the window and stays.
+            file dated exactly `retention_days` days ago is inside the window and stays.
 
         Raises:
             ValueError: If `now` carries no timezone.
 
         Notes:
-            This is a callable helper and nothing calls it: D-09 leaves the purge unscheduled and
-            ADR-007 records that no purge job exists. A name this module did not write is left
-            alone rather than guessed at or deleted.
+            This is a callable helper and nothing schedules it: D-09 leaves the purge unscheduled
+            and ADR-007 records that no purge job exists, so only B5.01's explicit command reaches
+            it. A name this module did not write is left alone rather than guessed at or deleted.
         """
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("purge_expired needs a timezone-aware instant")
-        cutoff = now.astimezone(UTC).date() - timedelta(days=TELEMETRY_RETENTION_DAYS)
+        cutoff = now.astimezone(UTC).date() - timedelta(days=retention_days)
         removed: list[Path] = []
         for path in sorted(self.directory.glob(f"{EVENT_FILE_PREFIX}*{EVENT_FILE_SUFFIX}")):
             day = _event_file_day(path.name)

@@ -1,0 +1,146 @@
+{
+  "answer": {
+    "citations": 3,
+    "committed": true,
+    "error_code": null,
+    "finish_reason": null,
+    "manifest_passages": 3,
+    "repair_used": false,
+    "resolved": 3,
+    "unresolved": 0
+  },
+  "configured_family": "brave",
+  "corpus": "i2-i4",
+  "extraction": {
+    "extracted": 1,
+    "mode": "full",
+    "passages": 16,
+    "refused": [],
+    "requested": 1,
+    "reuse_policy": "citation_only",
+    "snapshot_id": "source:01a24fe9-79af-75d4-84ea-a61792eed223",
+    "spans_complete": true
+  },
+  "facet": "a background job is retried when the worker process crashes",
+  "generated_at": "2026-12-07T09:54:32.311494+00:00",
+  "goal_skill": "skill:background-job-processing",
+  "ledger_owners": [
+    {
+      "owner_id": "owner-live-grounding",
+      "recorded_cost_micro_usd": 16570,
+      "records": 8,
+      "unknown_calls": 0
+    },
+    {
+      "owner_id": "owner-prompt-optimization",
+      "recorded_cost_micro_usd": 85275,
+      "records": 66,
+      "unknown_calls": 14
+    }
+  ],
+  "limits": {
+    "fetch_seconds": 30,
+    "fetched_sources": 1,
+    "model_calls": 7,
+    "model_context_tokens": 6100,
+    "model_floor_micro_usd": 80129,
+    "model_output_tokens": 65536,
+    "queries": 1,
+    "results_per_query": 10,
+    "tutor_repairs": 0
+  },
+  "model": {
+    "answer_micro_usd": 5829,
+    "answer_tokens": {
+      "input": 2794,
+      "output": 33462
+    },
+    "findings": [],
+    "ledger_after": {
+      "cap_micro_usd": 30000000,
+      "opening_charge_micro_usd": 433,
+      "over_cap": false,
+      "recorded_cost_micro_usd": 16570,
+      "records": 8,
+      "remaining_micro_usd": 29982997,
+      "spent_micro_usd": 17003,
+      "unknown_calls": 0,
+      "unknown_charge_micro_usd": 0
+    },
+    "ledger_before": {
+      "cap_micro_usd": 30000000,
+      "opening_charge_micro_usd": 433,
+      "over_cap": false,
+      "recorded_cost_micro_usd": 10671,
+      "records": 6,
+      "remaining_micro_usd": 29988896,
+      "spent_micro_usd": 11104,
+      "unknown_calls": 0,
+      "unknown_charge_micro_usd": 0
+    },
+    "model": "zai-org/glm-5.3-flash",
+    "probe_micro_usd": 70,
+    "probe_tokens": {
+      "input": 95,
+      "output": 378
+    },
+    "records": 2,
+    "skip_reason": null,
+    "skipped": false,
+    "total_micro_usd": 5899
+  },
+  "model_id": "zai-org/glm-5.3-flash",
+  "pack_status": "ready",
+  "provider_family": "free",
+  "sample": "This is one journey, not a benchmark. It shows that the live path ran once \u2014 one facet, one search, one fetched page, one cited answer \u2014 and nothing about how often it runs, whether it generalises to other facets or providers, or how it behaves under load.",
+  "schema": "live-grounding-receipt/v1",
+  "search": {
+    "calls": 1,
+    "dropped_results": 19,
+    "duplicates": 0,
+    "provider_limits": [
+      "mdn:malformed_response"
+    ],
+    "query": "a background job is retried when the worker process crashes",
+    "results": 10
+  },
+  "sources": [
+    {
+      "licence": "cc-by-4.0",
+      "locator": "https://learn.microsoft.com/en-us/azure/container-apps/jobs",
+      "provenance": "live",
+      "publisher": "Microsoft Learn",
+      "reuse_policy": "permitted",
+      "rights_status": "pending_review",
+      "selected": true,
+      "snapshot_id": "source:01a24fe9-79af-75d4-84ea-a61792eed223"
+    }
+  ],
+  "stages": [
+    {
+      "cause": null,
+      "outcome": "ok",
+      "stage": "goal"
+    },
+    {
+      "cause": "at least one provider returned nothing usable: mdn:malformed_response",
+      "outcome": "partial",
+      "stage": "search"
+    },
+    {
+      "cause": null,
+      "outcome": "ok",
+      "stage": "extraction"
+    },
+    {
+      "cause": null,
+      "outcome": "ok",
+      "stage": "answer"
+    },
+    {
+      "cause": null,
+      "outcome": "ok",
+      "stage": "model_smoke"
+    }
+  ]
+}

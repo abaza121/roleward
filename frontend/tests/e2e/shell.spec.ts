@@ -63,17 +63,26 @@ type AuditedRoute = {
 /**
  * The routes the accessibility gate covers.
  *
- * Every page the shell serves is audited, because the layout renders around each one and a defect
- * in the shared landmarks would otherwise be reported only once. The protected journey page is
- * audited with a session and a saved journey, so the form's own controls are part of the scan.
+ * Every page either tree serves is audited, because both shells render landmarks around each one
+ * and a defect in the shared banner, skip link or main landmark would otherwise be reported only
+ * once. The public pages sit at the root and the workspace pages under `/app` (ADR-016); the
+ * protected journey page is audited with a session and a saved journey, so the form's own controls
+ * are part of the scan.
  */
 const AUDITED_ROUTES: readonly AuditedRoute[] = [
-  { path: "/", name: "the start page" },
-  { path: "/contracts", name: "the contracts preview" },
-  { path: "/settings/data", name: "the data and privacy page" },
+  { path: "/", name: "the public landing page" },
   { path: "/signin", name: "the sign-in page" },
   { path: "/register", name: "the registration page" },
-  { path: "/journey", name: "the journey page", prepare: stubSavedJourney },
+  { path: "/app/contracts", name: "the contracts preview" },
+  {
+    path: "/app/settings/data",
+    name: "the data and privacy page",
+    // The page's journey danger zone reads the account's journeys, the one journey and that
+    // journey's metadata-only source list, so the audit answers all three rather than letting the
+    // dev proxy refuse them and logging a 500 the console gate correctly rejects.
+    prepare: stubDataPageJourney,
+  },
+  { path: "/app/journey", name: "the journey page", prepare: stubSavedJourney },
 ];
 
 /** The session view the signed-in stubs answer with; the token is synthetic. */
@@ -289,6 +298,26 @@ function summaryFrom(journey: StubJourney, hoursPerWeek: number): StubSummary {
 }
 
 /**
+ * The role goal the journey page's start card reads.
+ *
+ * The card decides whether its one action is enabled from the goal's kind, so a saved journey is
+ * answered with the role goal that enables it. The goal is synthetic and carries no target: this
+ * suite proves the shell, and the card's own decisions belong to its component test.
+ */
+const STUB_ROLE_GOAL = {
+  schema_version: 1,
+  type: "role",
+  title: "Backend service engineer",
+  outcome: "Design, ship and operate one documented HTTP service.",
+  job_snapshot_ref: null,
+  template_slug: null,
+  template_version: null,
+  graph_version: "knowledge-graph/v1",
+  version: 1,
+  targets: [],
+};
+
+/**
  * Answers the session route as a signed-in account.
  * @param page The browser page under test.
  */
@@ -311,6 +340,21 @@ async function stubSavedJourney(page: Page): Promise<void> {
   );
   await page.route("**/api/v1/journeys/journey*", (route) =>
     route.fulfill({ json: envelope(STUB_SAVED_JOURNEY) }),
+  );
+}
+
+/**
+ * Answers the three reads the data page's journey danger zone performs.
+ *
+ * The source list is the one route in that group with its own document shape, so it is matched
+ * before the journey wildcard; an empty list is the honest answer when the fixture journey has no
+ * stored source.
+ * @param page The browser page under test.
+ */
+async function stubDataPageJourney(page: Page): Promise<void> {
+  await stubSavedJourney(page);
+  await page.route("**/api/v1/journeys/journey*/inputs", (route) =>
+    route.fulfill({ json: envelope({ schema_version: 1, inputs: [] }) }),
   );
 }
 
@@ -441,6 +485,14 @@ async function preparePage(
   await page.route("**/api/v1/auth/session", (route) =>
     route.fulfill({ status: 401, json: STUB_ANONYMOUS }),
   );
+  // The journey page's start card reads the journey's goal kind, which decides whether its one
+  // action is enabled. Every shell test that opens that page is answered with a role goal, so the
+  // action it renders is the enabled one; the card's own decisions per kind belong to its component
+  // test, and a test that needs another answer registers it after this one, which Playwright
+  // matches first.
+  await page.route("**/api/v1/journeys/*/goal", (route) =>
+    route.fulfill({ json: envelope(STUB_ROLE_GOAL) }),
+  );
   await runTest(gate);
   expect(gate.errors, "the page reported console or page errors").toEqual([]);
 }
@@ -454,28 +506,43 @@ const test = base.extend<{ consoleGate: ConsoleGate }>({
   ],
 });
 
-test("the start page renders its heading, landmarks and honest foundation copy", async ({
+test("the public landing page renders its heading and both calls to action with no API request", async ({
   page,
 }) => {
+  // Arrange: every `/api/` request the page makes is collected before the address is opened, so the
+  // assertion below is about what the page did and not about what a stub answered. Only the API
+  // prefix counts: the development server also serves source modules from paths such as
+  // `/src/api/client.ts`, and those are the page's own code, not a request to the service.
+  const apiRequests: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname.startsWith("/api/")) {
+      apiRequests.push(request.url());
+    }
+  });
+
   // Act
   await page.goto("/");
 
-  // Assert
-  await expect(
-    page.getByRole("heading", { level: 1, name: "Roleward foundation build" }),
-  ).toBeVisible();
-  await expect(page.getByRole("banner")).toBeVisible();
-  await expect(page.getByRole("navigation", { name: "Main" })).toBeVisible();
-  await expect(page.getByRole("main")).toContainText("no analysis yet");
+  // Assert: one heading, the shell's landmarks, and both calls to action.
+  await expect(page.getByRole("heading", { level: 1, name: "Roleward" })).toBeVisible();
   await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
-  // The badges show what the metadata route reports, not a value invented in the browser.
-  await expect(page.getByText("fixture", { exact: true })).toBeVisible();
-  await expect(page.getByText("dev", { exact: true })).toBeVisible();
+  await expect(page.getByRole("banner")).toBeVisible();
+  await expect(page.getByRole("main")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Create an account" })).toBeVisible();
+  await expect(page.getByRole("main")).toContainText("timed learning plan");
+  // The wordmark is the way back to `/`, and the public tree has no session-aware navigation.
+  await expect(page.getByRole("link", { name: "Roleward" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Main" })).toHaveCount(0);
+
+  // Assert: the public page issued no request to the API at all, which is the boundary this move
+  // exists to create. The list holds URLs, so a failure names what was asked for and by which page.
+  expect(apiRequests, "the public landing page issued an API request").toEqual([]);
 });
 
 test("the contracts preview shows fixture metadata through the typed client", async ({ page }) => {
   // Act
-  await page.goto("/contracts");
+  await page.goto("/app/contracts");
 
   // Assert
   await expect(page.getByRole("heading", { level: 1, name: "Contracts preview" })).toBeVisible();
@@ -504,30 +571,35 @@ test("the skip link is the first tab stop and moves focus to the main landmark",
   await expect(page.getByRole("main")).toBeFocused();
 });
 
-test("keyboard-only navigation reaches the contracts preview", async ({ page }) => {
-  // Arrange
-  await page.goto("/");
-  const contractsLink = page.getByRole("link", { name: "Contracts preview" });
+test("keyboard-only navigation leaves the workspace for the public landing page", async ({
+  page,
+}) => {
+  // Arrange: the workspace shell's first navigation entry is the way back to the public tree.
+  await page.goto("/app/contracts");
 
-  // Act: skip link, then the start link, then the contracts link.
-  await page.keyboard.press("Tab");
+  // Act: the skip link, then the Start entry, which is the second tab stop in the shell.
   await page.keyboard.press("Tab");
   await page.keyboard.press("Tab");
 
   // Assert
-  await expect(contractsLink).toBeFocused();
+  await expect(page.getByRole("link", { name: "Start", exact: true })).toBeFocused();
 
   // Act
   await page.keyboard.press("Enter");
 
-  // Assert
-  await expect(page.getByRole("heading", { level: 1, name: "Contracts preview" })).toBeVisible();
-  await expect(page).toHaveURL(/\/contracts$/);
+  // Assert: the public landing page answers at the root address, with its own shell.
+  await expect(page.getByRole("heading", { level: 1, name: "Roleward" })).toBeVisible();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByRole("navigation", { name: "Main" })).toHaveCount(0);
 });
 
 test("keyboard-only navigation reaches the data and privacy page", async ({ page }) => {
-  // Arrange
-  await page.goto("/");
+  // Arrange: the destination page reads the account's journeys for its deletion controls, so those
+  // reads are answered here rather than left to the dev proxy, whose refusal the console gate
+  // rejects. Without them the failure lands in the same tick as the test's last assertion, which is
+  // why it surfaced as an intermittent console error rather than a caught one.
+  await stubDataPageJourney(page);
+  await page.goto("/app/contracts");
   const dataLink = page.getByRole("link", { name: "Data and privacy" });
 
   // Act: skip link, start, contracts preview, then the data link.
@@ -544,7 +616,7 @@ test("keyboard-only navigation reaches the data and privacy page", async ({ page
 
   // Assert
   await expect(page.getByRole("heading", { level: 1, name: "Data and privacy" })).toBeVisible();
-  await expect(page).toHaveURL(/\/settings\/data$/);
+  await expect(page).toHaveURL(/\/app\/settings\/data$/);
 });
 
 test("the data and privacy page states its disclosures and offers the account control", async ({
@@ -558,12 +630,13 @@ test("the data and privacy page states its disclosures and offers the account co
   );
 
   // Act
-  await page.goto("/settings/data");
+  await page.goto("/app/settings/data");
 
   // Assert
   await expect(page.getByRole("heading", { level: 1, name: "Data and privacy" })).toBeVisible();
-  // Five disclosures plus the account deletion region the page now mounts below them.
-  await expect(page.getByRole("heading", { level: 2 })).toHaveCount(6);
+  // Five disclosures, the account deletion region below them and the journey danger zone B5.04
+  // mounts beside it.
+  await expect(page.getByRole("heading", { level: 2 })).toHaveCount(7);
   await expect(page.getByRole("link", { name: "Data and privacy" })).toHaveAttribute(
     "aria-current",
     "page",
@@ -573,7 +646,8 @@ test("the data and privacy page states its disclosures and offers the account co
   // two-step control whose opening action is never the default focus, which is what keeps it from
   // being a dark pattern rather than merely absent.
   const controls = page.getByRole("region", { name: "Export and deletion controls" });
-  await expect(controls.getByText(/deleting one journey from the interface is not available/i)).toBeVisible();
+  // Journey deletion is no longer "not available": the danger zone exists and states what it keeps.
+  await expect(controls.getByText(/deleting one journey is available/i)).toBeVisible();
   await expect(
     controls.getByText(/renders an approved plan version as\s+one Markdown note/i),
   ).toBeVisible();
@@ -606,14 +680,32 @@ test("the data and privacy page states its disclosures and offers the account co
   }
 });
 
-test("an unknown address renders the not-found page inside the shell", async ({ page }) => {
+test("an unknown public address renders the not-found page inside the public shell", async ({
+  page,
+}) => {
   // Act
   await page.goto("/not-a-route");
 
-  // Assert
+  // Assert: the public shell's landmarks, one heading, and the way back to `/`.
   await expect(page.getByRole("heading", { level: 1, name: "Page not found" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Go to the start page" })).toBeVisible();
   await expect(page.getByRole("banner")).toBeVisible();
+  await expect(page.getByRole("main")).toBeVisible();
+  await expect(page.getByRole("main")).toContainText("/app");
+  await expect(page.getByRole("navigation", { name: "Main" })).toHaveCount(0);
+});
+
+test("an unknown workspace address renders the not-found page inside the shell", async ({
+  page,
+}) => {
+  // Act
+  await page.goto("/app/not-a-route");
+
+  // Assert: the workspace shell keeps its navigation and landmarks around the not-found page.
+  await expect(page.getByRole("heading", { level: 1, name: "Page not found" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Go to the start page" })).toBeVisible();
+  await expect(page.getByRole("banner")).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Main" })).toBeVisible();
   await expect(page.getByRole("main")).toBeVisible();
 });
 
@@ -717,7 +809,7 @@ test("a learner creates, autosaves and resumes a journey across navigation", asy
   });
 
   // Act: an anonymous visit to the protected page is sent to sign in.
-  await page.goto("/journey");
+  await page.goto("/app/journey");
   await expect(page.getByRole("heading", { level: 1, name: "Sign in" })).toBeVisible();
   await page.getByLabel("Email address").fill("learner@example.test");
   await page.getByLabel("Password").fill("synthetic passphrase 12");
@@ -751,7 +843,7 @@ test("a learner creates, autosaves and resumes a journey across navigation", asy
   );
 
   // Assert: in-app navigation resumes the created journey while the same cache is still mounted.
-  await page.getByRole("link", { name: "Start", exact: true }).click();
+  await page.getByRole("link", { name: "Contracts preview", exact: true }).click();
   await page.getByRole("link", { name: "Journey", exact: true }).click();
   await expect(page.getByText(/Resuming your journey/)).toBeVisible();
   await expect(page.getByLabel("Hours per week")).toHaveValue("4");
@@ -781,7 +873,7 @@ test("a learner creates, autosaves and resumes a journey across navigation", asy
   );
 
   // Assert: returning to the page uses the autosaved hours and version.
-  await page.getByRole("link", { name: "Start", exact: true }).click();
+  await page.getByRole("link", { name: "Contracts preview", exact: true }).click();
   await page.getByRole("link", { name: "Journey", exact: true }).click();
   await expect(page.getByLabel("Hours per week")).toHaveValue("5");
   await expect(page.getByText(/Saved at \d{2}:\d{2} \(version 2\)/)).toBeVisible();
@@ -809,7 +901,7 @@ test("signing out clears the session and protects the journey page again", async
   );
 
   // Act
-  await page.goto("/journey");
+  await page.goto("/app/journey");
   await expect(page.getByText(/Resuming your journey/)).toBeVisible();
   await page.getByRole("button", { name: "Sign out" }).click();
 
@@ -818,7 +910,7 @@ test("signing out clears the session and protects the journey page again", async
   expect(logoutHeaders?.["x-csrf-token"]).toBe(STUB_SESSION.csrf_token);
 
   // Act: the visitor asks for the protected page again.
-  await page.goto("/journey");
+  await page.goto("/app/journey");
 
   // Assert: the cleared session is refused, so the journey is not shown.
   await expect(page.getByRole("heading", { level: 1, name: "Sign in" })).toBeVisible();
@@ -851,7 +943,7 @@ test("creates a journey with the keyboard alone", async ({ page }) => {
   });
 
   // Act: every step is keyboard-only, starting from the protected page.
-  await page.goto("/journey");
+  await page.goto("/app/journey");
   await tabTo(page, page.getByLabel("Email address"));
   await page.keyboard.type("learner@example.test");
   await tabTo(page, page.getByLabel("Password"));

@@ -105,6 +105,7 @@ from roleward.api.auth import application_engine
 from roleward.api.errors import INVALID_REQUEST_MESSAGE, FailureEnvelope
 from roleward.api.intake import PasteFallback
 from roleward.api.notebook import (
+    MAX_NOTE_BODY_BYTES,
     MAX_NOTEBOOK_APPLICABILITY_CHARS,
     MAX_NOTEBOOK_BODY_BYTES,
     MAX_NOTEBOOK_LOCATOR_CHARS,
@@ -120,6 +121,7 @@ from roleward.api.notebook import (
     NotebookConfirmationBody,
     NotebookDocument,
     NotebookMaterialOutcome,
+    NotebookNoteBody,
     NotebookPdfPreviewMetadata,
     NotebookPdfPreviewRequest,
     NotebookPreviewDocument,
@@ -143,7 +145,8 @@ from roleward.api.routes.inputs import journey_scope
 from roleward.api.routes.journeys import IdempotencyKeyHeader
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode, OperationStatus
-from roleward.engine.contracts.ids import ActivityId, JourneyId, SpanId
+from roleward.engine.contracts.ids import ActivityId, JourneyId, NoteId, SpanId
+from roleward.engine.contracts.notebook import NotebookNoteList, NotebookNoteVersion
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.ports.passages import PassageRebuildReceipt
 from roleward.engine.ports.pdf_preview import (
@@ -338,6 +341,49 @@ class PassageExcerptEnvelope(StrictModel):
     status: Literal[OperationStatus.COMPLETE] = OperationStatus.COMPLETE
     result: PassageExcerpt
 
+
+class NotebookNoteEnvelope(StrictModel):
+    """Success envelope of one saved private note.
+
+    Attributes:
+        status: Always `complete`.
+        result: The stored note with the version this save produced, as the frozen v4
+            `NotebookNoteVersion` document publishes it.
+    """
+
+    status: Literal[OperationStatus.COMPLETE] = OperationStatus.COMPLETE
+    result: NotebookNoteVersion
+
+
+class NotebookNoteListEnvelope(StrictModel):
+    """Success envelope of the journey's private note listing.
+
+    Attributes:
+        status: Always `complete`.
+        result: The listing of versioned notes, newest first.
+    """
+
+    status: Literal[OperationStatus.COMPLETE] = OperationStatus.COMPLETE
+    result: NotebookNoteList
+
+
+#: Request body the note routes publish.
+NOTE_REQUEST_BODY: Final[dict[str, object]] = {
+    "required": True,
+    "description": (
+        "The learner's own note text, the optional source and objective it is attached to, and the "
+        "version an update replaces. A create omits the version and names no identifier."
+    ),
+    "content": {JSON_MEDIA_TYPE: {"schema": NotebookNoteBody.model_json_schema()}},
+}
+
+#: Safe message the note routes carry when the body is over its cap.
+NOTE_OVERSIZE_MESSAGE: Final[str] = (
+    f"the note request is larger than the {MAX_NOTE_BODY_BYTES}-byte body limit"
+)
+
+#: Status a created note answers with, because it committed one new record version.
+NOTE_CREATED_STATUS: Final[int] = status.HTTP_201_CREATED
 
 #: Request body the pack route publishes.
 PACK_REQUEST_BODY: Final[dict[str, object]] = {
@@ -772,6 +818,26 @@ def _confirmation_body(body: bytes) -> NotebookConfirmationBody:
     """
     try:
         return NotebookConfirmationBody.model_validate_json(body)
+    except ValidationError as error:
+        raise _invalid_body(error) from error
+
+
+def _note_body(body: bytes) -> NotebookNoteBody:
+    """Validate one bounded note body.
+
+    Args:
+        body: Body already read and bounded; untrusted and decoded only by pydantic.
+
+    Returns:
+        The validated note document: its text, its version and its optional references.
+
+    Raises:
+        ValidationFailure: `INVALID_DOCUMENT` when the body is not a JSON document or does not
+            match the model. The refusal carries at most the rejected field name and never the
+            note text (D-06).
+    """
+    try:
+        return NotebookNoteBody.model_validate_json(body)
     except ValidationError as error:
         raise _invalid_body(error) from error
 
@@ -1441,3 +1507,191 @@ def read_journey_passage(
     excerpt = surface.read_passage(scope, span_id)
     response.headers[CACHE_CONTROL_HEADER] = NO_STORE
     return PassageExcerptEnvelope(result=excerpt)
+
+
+NOTE_NOT_FOUND_RESPONSE_DESCRIPTION: Final[str] = (
+    "No journey with that path identifier is visible to the caller, or no note with that "
+    "identifier is stored for this owner and journey. A note of another account or journey and "
+    "an unknown note are answered identically."
+)
+
+
+@router.get(
+    "/{journey_id}/notes",
+    response_model=NotebookNoteListEnvelope,
+    operation_id="listJourneyNotes",
+    summary="Read the journey's private notes, newest first",
+    description=(
+        "Read every private note the journey holds, newest first, with the version each one "
+        "carries and the version of the listing itself. A note is private preparation text and "
+        "never "
+        "assessment evidence (LKRES §3, §8), so the listing carries no skill, count or "
+        "judgement derived from a note. A note removed with its journey is simply absent, and a "
+        "journey that wrote none answers with an empty listing. Another account's journey and an "
+        "unknown journey are answered identically, and the response is uncacheable."
+    ),
+    responses={
+        401: {"model": FailureEnvelope, "description": UNAUTHENTICATED_RESPONSE_DESCRIPTION},
+        404: {"model": FailureEnvelope, "description": NOTE_NOT_FOUND_RESPONSE_DESCRIPTION},
+        422: {"model": FailureEnvelope, "description": REJECTED_READ_RESPONSE_DESCRIPTION},
+    },
+)
+def read_journey_notes(
+    response: Response,
+    scope: Annotated[Scope, Depends(journey_scope)],
+    store: Annotated[RecordStore, Depends(notebook_record_store)],
+    surface: Annotated[NotebookSurface, Depends(application_notebook_surface)],
+) -> NotebookNoteListEnvelope:
+    """Read the journey's private notes inside the caller's owner and journey.
+
+    Args:
+        response: Response the no-store header is attached to.
+        scope: Owner and journey the session and the path prove.
+        store: Scope-filtered record store the journey guard reads.
+        surface: The composed notebook surface this application serves.
+
+    Returns:
+        The success envelope with the versioned note listing, uncacheable.
+
+    Raises:
+        NotFoundFailure: `NOT_FOUND` (404) if the journey is not visible in the caller's scope.
+        InvalidDocumentFailure: `INVALID_DOCUMENT` (422) if a stored note row no longer decodes.
+        PermissionFailure: `UNAUTHENTICATED` (401) without a session, raised before this handler.
+    """
+    _require_journey(store, scope)
+    listing = surface.list_notes(scope)
+    response.headers[CACHE_CONTROL_HEADER] = NO_STORE
+    return NotebookNoteListEnvelope(result=listing)
+
+
+@router.post(
+    "/{journey_id}/notes",
+    response_model=NotebookNoteEnvelope,
+    status_code=NOTE_CREATED_STATUS,
+    operation_id="createJourneyNote",
+    summary="Create one private notebook note",
+    description=(
+        "Store one private note for the journey and reference it from the journey's notebook in "
+        "one commit. The runtime mints the note:<uuid7> identifier, so the body names none, and "
+        "the stored text is exactly the text submitted: it is never trimmed, truncated or "
+        "summarised. A note over the 8 KiB bound is refused rather than stored short, a blank "
+        "note is refused, and a source or objective this journey does not hold is an unknown "
+        "reference that writes nothing. A note is never evidence, and the response is "
+        "uncacheable."
+    ),
+    openapi_extra={"requestBody": NOTE_REQUEST_BODY},
+    responses={
+        401: {"model": FailureEnvelope, "description": UNAUTHENTICATED_RESPONSE_DESCRIPTION},
+        403: {"model": FailureEnvelope, "description": CSRF_RESPONSE_DESCRIPTION},
+        404: {"model": FailureEnvelope, "description": NOTE_NOT_FOUND_RESPONSE_DESCRIPTION},
+        413: {"model": FailureEnvelope, "description": CONTENT_TOO_LARGE_RESPONSE_DESCRIPTION},
+        415: {"model": FailureEnvelope, "description": UNSUPPORTED_MEDIA_TYPE_RESPONSE_DESCRIPTION},
+        422: {"model": FailureEnvelope, "description": REJECTED_WRITE_RESPONSE_DESCRIPTION},
+    },
+)
+async def create_journey_note(
+    request: Request,
+    response: Response,
+    scope: Annotated[Scope, Depends(journey_scope)],
+    store: Annotated[RecordStore, Depends(notebook_record_store)],
+    surface: Annotated[NotebookSurface, Depends(application_notebook_surface)],
+) -> NotebookNoteEnvelope:
+    """Create one private note inside the caller's journey.
+
+    The journey is proved before a byte of the body is read, so a foreign or unknown journey, a
+    missing session and a missing CSRF token are answered without parsing anything the caller sent.
+
+    Args:
+        request: Request whose body is read once, bounded, and never logged or echoed.
+        response: Response the no-store header is attached to.
+        scope: Owner and journey the session and the path prove.
+        store: Scope-filtered record store the journey guard reads.
+        surface: The composed notebook surface this application serves.
+
+    Returns:
+        The success envelope with the created note and its version, uncacheable.
+
+    Raises:
+        NotFoundFailure: `NOT_FOUND` (404) if the journey is not visible in the caller's scope.
+        ValidationFailure: `UNSUPPORTED_MEDIA_TYPE` (415), `PAYLOAD_TOO_LARGE` (413) before parsing,
+            `INVALID_DOCUMENT` (422) for a body that does not satisfy the model or a blank or
+            oversize note, and `UNKNOWN_REFERENCE` (422) for a reference this journey does not hold.
+        PermissionFailure: `UNAUTHENTICATED` (401) without a session or `ACCESS_DENIED` (403)
+            without the session's CSRF token; both are raised before this handler runs.
+        InvalidDocumentFailure: A stored note or notebook row no longer decodes.
+    """
+    _require_journey(store, scope)
+    document = _note_body(
+        await _read_json_body(
+            request, limit=MAX_NOTE_BODY_BYTES, oversize_message=NOTE_OVERSIZE_MESSAGE
+        )
+    )
+    created = await run_in_threadpool(surface.save_note, scope, None, document)
+    response.headers[CACHE_CONTROL_HEADER] = NO_STORE
+    return NotebookNoteEnvelope(result=created)
+
+
+@router.put(
+    "/{journey_id}/notes/{note_id}",
+    response_model=NotebookNoteEnvelope,
+    operation_id="updateJourneyNote",
+    summary="Rewrite one private notebook note at the version the learner read",
+    description=(
+        "Rewrite one private note's text and references, guarded by the version the learner "
+        "read. A version that moved on is a stale-version refusal naming both versions, and the "
+        "stored note keeps exactly the text it had. The note identifier must be a note this owner "
+        "and journey hold: another journey's note and an unknown note are refused identically, "
+        "so the write is not an existence oracle. A note is never evidence, and the response is "
+        "uncacheable."
+    ),
+    openapi_extra={"requestBody": NOTE_REQUEST_BODY},
+    responses={
+        401: {"model": FailureEnvelope, "description": UNAUTHENTICATED_RESPONSE_DESCRIPTION},
+        403: {"model": FailureEnvelope, "description": CSRF_RESPONSE_DESCRIPTION},
+        404: {"model": FailureEnvelope, "description": NOTE_NOT_FOUND_RESPONSE_DESCRIPTION},
+        409: {"model": FailureEnvelope, "description": CONFLICT_RESPONSE_DESCRIPTION},
+        413: {"model": FailureEnvelope, "description": CONTENT_TOO_LARGE_RESPONSE_DESCRIPTION},
+        415: {"model": FailureEnvelope, "description": UNSUPPORTED_MEDIA_TYPE_RESPONSE_DESCRIPTION},
+        422: {"model": FailureEnvelope, "description": REJECTED_WRITE_RESPONSE_DESCRIPTION},
+    },
+)
+async def update_journey_note(
+    request: Request,
+    response: Response,
+    scope: Annotated[Scope, Depends(journey_scope)],
+    store: Annotated[RecordStore, Depends(notebook_record_store)],
+    surface: Annotated[NotebookSurface, Depends(application_notebook_surface)],
+    note_id: Annotated[NoteId, Path()],
+) -> NotebookNoteEnvelope:
+    """Rewrite one private note inside the caller's journey.
+
+    Args:
+        request: Request whose body is read once, bounded, and never logged or echoed.
+        response: Response the no-store header is attached to.
+        scope: Owner and journey the session and the path prove.
+        store: Scope-filtered record store the journey guard reads.
+        surface: The composed notebook surface this application serves.
+        note_id: The `note:<uuid7>` note the path names.
+
+    Returns:
+        The success envelope with the stored note and its new version, uncacheable.
+
+    Raises:
+        NotFoundFailure: `NOT_FOUND` (404) if the journey is not visible in the caller's scope, or
+            the note is stored for another owner or journey, or no row holds it.
+        ConflictFailure: `STALE_VERSION` (409) when the expected version no longer matches, with
+            both versions and the stored note unchanged.
+        ValidationFailure: The transport or body gates, `INVALID_DOCUMENT` for a blank or oversize
+            note, and `UNKNOWN_REFERENCE` for a reference this journey does not hold.
+        PermissionFailure: `UNAUTHENTICATED` (401) without a session or `ACCESS_DENIED` (403)
+            without the session's CSRF token; both are raised before this handler runs.
+    """
+    _require_journey(store, scope)
+    document = _note_body(
+        await _read_json_body(
+            request, limit=MAX_NOTE_BODY_BYTES, oversize_message=NOTE_OVERSIZE_MESSAGE
+        )
+    )
+    updated = await run_in_threadpool(surface.save_note, scope, note_id, document)
+    response.headers[CACHE_CONTROL_HEADER] = NO_STORE
+    return NotebookNoteEnvelope(result=updated)

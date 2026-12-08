@@ -68,18 +68,20 @@ const SIGNED_IN_STUBS: readonly ApiStub[] = [
  * heading are asserted from one table.
  */
 const JOURNEY_PAGES: readonly { readonly path: string; readonly title: string }[] = [
-  { path: "/journey", title: "Journey" },
-  { path: "/journey/plan", title: "Plan" },
-  { path: "/journey/notebook", title: "Notebook and tutor" },
-  { path: "/journey/assessment", title: "Assess your work" },
-  { path: "/journey/progress", title: "Progress" },
-  { path: "/journey/readiness", title: "Readiness" },
-  { path: "/journey/export", title: "Export" },
+  { path: "/app/journey", title: "Journey" },
+  { path: "/app/journey/goal", title: "Goal and gap" },
+  { path: "/app/journey/plan", title: "Plan" },
+  { path: "/app/journey/path", title: "Your path and progress" },
+  { path: "/app/journey/notebook", title: "Notebook and tutor" },
+  { path: "/app/journey/assessment", title: "Assess your work" },
+  { path: "/app/journey/progress", title: "Progress" },
+  { path: "/app/journey/readiness", title: "Readiness" },
+  { path: "/app/journey/export", title: "Export" },
 ];
 
 /** The pages listed above whose own data read settles without moving focus. */
 const LANDMARK_PAGES: readonly { readonly path: string; readonly title: string }[] =
-  JOURNEY_PAGES.filter((page) => page.path !== "/journey");
+  JOURNEY_PAGES.filter((page) => page.path !== "/app/journey");
 
 /**
  * The routes this change adds, each of which states the same heading while it waits and after it
@@ -87,10 +89,10 @@ const LANDMARK_PAGES: readonly { readonly path: string; readonly title: string }
  * once because a direct visit carries no frozen target.
  */
 const NEW_ROUTES: readonly { readonly path: string; readonly title: string }[] = [
-  { path: "/journey/assessment", title: "Assess your work" },
-  { path: "/journey/progress", title: "Progress" },
-  { path: "/journey/readiness", title: "Readiness" },
-  { path: "/journey/export", title: "Export" },
+  { path: "/app/journey/assessment", title: "Assess your work" },
+  { path: "/app/journey/progress", title: "Progress" },
+  { path: "/app/journey/readiness", title: "Readiness" },
+  { path: "/app/journey/export", title: "Export" },
 ];
 
 /**
@@ -111,13 +113,13 @@ describe("Layout", () => {
     serve();
 
     // Act
-    renderRoute("/");
+    renderRoute("/app/contracts");
     await screen.findByRole("link", { name: "Sign in" });
 
     // Assert
     expect(screen.getByRole("banner")).toBeDefined();
     expect(screen.getByRole("navigation", { name: "Main" })).toBeDefined();
-    expect(screen.getByRole("main").textContent).toContain("Roleward foundation build");
+    expect(screen.getByRole("main").textContent).toContain("Contracts preview");
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
   });
 
@@ -126,7 +128,7 @@ describe("Layout", () => {
     serve();
 
     // Act
-    renderRoute("/");
+    renderRoute("/app/contracts");
     const mode = await screen.findByText("fixture");
     await screen.findByRole("link", { name: "Sign in" });
 
@@ -142,7 +144,7 @@ describe("Layout", () => {
     serve();
 
     // Act
-    renderRoute("/");
+    renderRoute("/app/contracts");
     await screen.findByRole("link", { name: "Sign in" });
 
     // Assert
@@ -160,7 +162,7 @@ describe("Layout", () => {
     ]);
 
     // Act
-    renderRoute("/");
+    renderRoute("/app/contracts");
     const signOut = await screen.findByRole("button", { name: "Sign out" });
 
     // Assert
@@ -184,7 +186,7 @@ describe("Layout", () => {
       ]),
     );
     vi.stubGlobal("fetch", fetchMock);
-    renderRoute("/");
+    renderRoute("/app/contracts");
     const signOut = await screen.findByRole("button", { name: "Sign out" });
 
     // Act
@@ -211,7 +213,7 @@ describe("Layout", () => {
     ]);
 
     // Act
-    renderRoute("/");
+    renderRoute("/app/contracts");
     const unknown = await screen.findAllByText("unknown");
 
     // Assert
@@ -221,7 +223,7 @@ describe("Layout", () => {
   it("puts the skip link first and moves focus to main when it is activated", async () => {
     // Arrange
     serve();
-    renderRoute("/");
+    renderRoute("/app/contracts");
     await screen.findByRole("link", { name: "Sign in" });
     const links = screen.getAllByRole("link");
     const main = screen.getByRole("main");
@@ -241,7 +243,7 @@ describe("Layout", () => {
   it("points the skip link at the main landmark it moves focus into", async () => {
     // Arrange
     serve();
-    renderRoute("/");
+    renderRoute("/app/contracts");
     await screen.findByRole("link", { name: "Sign in" });
     const skipLink = screen.getByRole("link", { name: "Skip to main content" });
     const main = screen.getByRole("main");
@@ -256,7 +258,7 @@ describe("Layout", () => {
     serve(SIGNED_IN_STUBS);
 
     // Act
-    renderRoute("/");
+    renderRoute("/app/contracts");
     const navigation = await screen.findByRole("navigation", { name: "Main" });
     await screen.findByRole("link", { name: "Export" });
 
@@ -273,7 +275,7 @@ describe("Layout", () => {
     serve();
 
     // Act
-    renderRoute("/");
+    renderRoute("/app/contracts");
     await screen.findByRole("link", { name: "Sign in" });
 
     // Assert: a destination the guard would refuse is not offered as a link.
@@ -306,7 +308,7 @@ describe("Layout", () => {
     serve();
 
     // Act
-    renderRoute("/");
+    renderRoute("/app/contracts");
     await screen.findByRole("link", { name: "Sign in" });
 
     // Assert: nothing moved the reader anywhere they did not ask to go.
@@ -317,13 +319,13 @@ describe("Layout", () => {
   it("moves focus to the new page's heading when the address changes", async () => {
     // Arrange: a signed-in learner is reading the start page when they follow a link there.
     serve(SIGNED_IN_STUBS);
-    const router = renderRoute("/");
+    const router = renderRoute("/app/contracts");
     await screen.findByRole("link", { name: "Plan" });
     expect(document.activeElement).toBe(document.body);
 
     // Act
     await act(async () => {
-      await router.navigate("/journey/plan");
+      await router.navigate("/app/journey/plan");
     });
 
     // Assert: focus is on the page they arrived at, not on the control they used to leave.
@@ -339,7 +341,7 @@ describe("Layout", () => {
     async ({ path, title }) => {
       // Arrange: the journey is not read yet, so three of these routes open on a waiting heading.
       serve(SIGNED_IN_STUBS);
-      const router = renderRoute("/");
+      const router = renderRoute("/app/contracts");
       await screen.findByRole("link", { name: "Export" });
       expect(document.activeElement).toBe(document.body);
 
@@ -467,7 +469,7 @@ function renderNavigation(): void {
         </a>
       </li>
       <li>
-        <a href="/journey/plan">Plan</a>
+        <a href="/app/journey/plan">Plan</a>
       </li>
       <li>
         <button type="button">Sign out</button>
@@ -699,7 +701,7 @@ describe("the shell navigation above the breakpoint", () => {
 
     // Assert: the links are in the document and carry their own labels, so a wide reader never
     // meets a disclosure they do not need.
-    expect(screen.getByRole("link", { name: "Plan" }).getAttribute("href")).toBe("/journey/plan");
+    expect(screen.getByRole("link", { name: "Plan" }).getAttribute("href")).toBe("/app/journey/plan");
     expect(screen.getByRole("button", { name: "Sign out" })).toBeDefined();
     expect(screen.getByRole("link", { name: "Start" }).getAttribute("aria-current")).toBe("page");
   });

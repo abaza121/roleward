@@ -1,11 +1,12 @@
 """Committed OpenAPI document tests: determinism, the failure envelope and the no-secret gate.
 
 Plan section 8 commits `backend/openapi.json` and treats a stale document as a client that no longer
-matches the server. This module proves four things: the committed file is byte-identical to a fresh
+matches the server. This module proves five things: the committed file is byte-identical to a fresh
 export, the export is deterministic (sorted keys, two-space indent, one trailing newline, fixed
 settings), the document publishes the failure envelope F1 defined without publishing any
-secret-bearing schema or value, and `export-openapi --check` exits non-zero on drift instead of
-rewriting anything.
+secret-bearing schema or value, the mounted table is the committed table — including the ten I5
+goal-layer paths the mount card adds — and `export-openapi --check` exits non-zero on drift instead
+of rewriting anything.
 
 The secret test plants a synthetic credential in the process environment and then exports twice —
 once with the fixed settings the command uses, once from settings that actually carry a live
@@ -42,6 +43,26 @@ FORBIDDEN_FIELD_NAMES: Final[tuple[str, ...]] = (
 #: The committed document every test compares against.
 COMMITTED: Final[Path] = cli.OPENAPI_PATH
 
+#: The ten I5 goal-layer paths the mount card publishes, with the methods that serve them.
+#:
+#: Written out rather than derived from the routers: the point of this table is that the committed
+#: document names these exact addresses, and a derivation from the same objects would agree with a
+#: document that published nothing.
+I5_MOUNTED_PATHS: Final[tuple[tuple[str, str], ...]] = (
+    ("get", "/api/v1/skill-profile"),
+    ("put", "/api/v1/skill-profile"),
+    ("get", "/api/v1/journeys/{journey_id}/goal"),
+    ("post", "/api/v1/journeys/{journey_id}/goal"),
+    ("put", "/api/v1/journeys/{journey_id}/goal-targets"),
+    ("get", "/api/v1/journeys/{journey_id}/goal-gap"),
+    ("get", "/api/v1/journeys/{journey_id}/path"),
+    ("get", "/api/v1/journeys/{journey_id}/path/progress"),
+    ("post", "/api/v1/journeys/{journey_id}/path/preview-change"),
+    ("post", "/api/v1/journeys/{journey_id}/path/apply-change"),
+    ("get", "/api/v1/skills"),
+    ("get", "/api/v1/goal-templates"),
+)
+
 
 def _settings(**overrides: object) -> Settings:
     """Build settings that read no `.env` file and touch no shared path.
@@ -61,6 +82,23 @@ def _settings(**overrides: object) -> Settings:
     values.update(overrides)
     # pydantic-settings accepts `_env_file` at runtime, but its 2.16 stub does not declare it.
     return Settings(_env_file=None, **values)  # pyright: ignore[reportCallIssue]
+
+
+def test_the_committed_document_publishes_every_i5_path_once() -> None:
+    """The ten goal-layer addresses are mounted once each, beside the surface they belong to."""
+    document = json.loads(COMMITTED.read_text(encoding="utf-8"))
+    paths = document["paths"]
+
+    for method, path in I5_MOUNTED_PATHS:
+        assert path in paths, path
+        assert method in paths[path], (method, path)
+    # The ten addresses are distinct modules' worth of routes, so the count moved by exactly the
+    # number of new paths this card mounted rather than by a route that landed twice.
+    I5_PATHS: Final[frozenset[str]] = frozenset(path for _method, path in I5_MOUNTED_PATHS)
+    assert len(I5_PATHS) == 10
+    # The one notes router serves both notes addresses; no second notes router was mounted.
+    assert {"get", "post"} <= set(paths["/api/v1/journeys/{journey_id}/notes"])
+    assert {"put"} <= set(paths["/api/v1/journeys/{journey_id}/notes/{note_id}"])
 
 
 def test_the_committed_document_is_exactly_a_fresh_export() -> None:

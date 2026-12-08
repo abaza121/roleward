@@ -139,6 +139,23 @@
   border: 2px solid var(--roleward-danger);
 }
 
+/*
+ * A date control keeps a visible focus indicator on the field itself, not only on the `<input>`.
+ *
+ * Chromium renders `input[type="date"]` as four focusable sub-fields inside one element, and focus
+ * reaching the picker sub-field matches `:focus-visible` false, so the shell's rule (`.layout
+ * :focus-visible`) painted no ring on that stop while the other three were ringed. The control's own
+ * `:focus-within` still matches there, so this rule rings the field for every sub-field: an
+ * `outline`, which is painted outside the box like the shell's own, so the ring is drawn without
+ * changing the layout or the saved value. Both rules stay: the shell's one is what rings every other
+ * control in the workspace, and this one is the addition its `:focus-visible` test cannot make.
+ */
+.field:has(> .input[type="date"]:focus-within) {
+  outline: 2px solid var(--roleward-focus);
+  outline-offset: 2px;
+  border-radius: 0.25rem;
+}
+
 .radioGroup {
   display: flex;
   flex-direction: column;

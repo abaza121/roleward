@@ -1,0 +1,95 @@
+{
+  "$defs": {
+    "NotebookNoteVersion": {
+      "additionalProperties": false,
+      "description": "One versioned private note, as the notes surface reads and writes it (LKRES §3, §8).\n\n`NotebookNote` is the frozen record a note is stored as and deliberately carries no version:\nD-04 puts a record's version on the store row, not inside the payload, so no v1 document gained\na field here. This model is the additive v4 document the notes transport publishes instead, and\nit adds exactly the one fact the record cannot state: the version a write addressed.\n\nIt is still never evidence. It repeats `NotebookNote`'s field set plus `version` and nothing\nelse, so it carries no method, assistance or claim-direction field, and its `note:<uuid7>`\nidentifier cannot satisfy B3's `Evidence` any more than the record's can.\n\nAttributes:\n    id: `note:<uuid7>` identifier (D-04).\n    text: The learner's own text, stored exactly as written and never extracted into a claim or\n        an evidence record (LKRES §3, §8). It is the record's own `NoteText` rule, so a blank\n        note is refused here exactly as it is refused before storage; the 8 KiB UTF-8 ceiling\n        is the notes operation's bound, applied before a version is mentioned.\n    source_id: Optional source the note is attached to (LKRES §3 \"optional ... source\n        reference\").\n    objective_id: Optional objective the note was written against, standing in for the optional\n        *lesson* reference LKRES §3 names: D-04 defines no `lesson:` prefix (finding F-03).\n    version: Stored version of the note record, at least 1. A create is version 1 and an update\n        writes the next version, so a stale write is a version the client can compare rather\n        than an opaque refusal.",
+      "properties": {
+        "id": {
+          "pattern": "^note:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "objective_id": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Objective Id"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "source_id": {
+          "anyOf": [
+            {
+              "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Id"
+        },
+        "text": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Text",
+          "type": "string"
+        },
+        "version": {
+          "$ref": "#/$defs/RecordVersion"
+        }
+      },
+      "required": [
+        "id",
+        "text",
+        "version"
+      ],
+      "title": "NotebookNoteVersion",
+      "type": "object"
+    },
+    "RecordVersion": {
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The journey's private notes, newest first, with the version each one carries.\n\nLKRES §3 makes a note private preparation text, so this read publishes exactly the notes the\njourney holds and nothing folded, scored or inferred from them: no count of evidence, no skill\nand no assessment appears here, because a note is never read as work.\n\nThe entries are ordered newest first by the store's own commit instant, which is row metadata\n(plan §6.2) rather than a note field: a note carries no timestamp, so this document states the\norder as a contract the adapter honours instead of a property it can re-derive.\n\nAttributes:\n    document_version: Version of the note listing itself, so a client can tell one read of the\n        list from another without diffing the entries. It advances with the notes it lists and\n        is independent of any single note's version.\n    notes: The journey's notes, newest first and each identifier once. A note removed with its\n        journey is simply absent, and an empty tuple is the honest answer for a journey that\n        has written none yet.",
+  "properties": {
+    "document_version": {
+      "$ref": "#/$defs/RecordVersion"
+    },
+    "notes": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/NotebookNoteVersion"
+      },
+      "title": "Notes",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "document_version"
+  ],
+  "title": "NotebookNoteList",
+  "type": "object"
+}

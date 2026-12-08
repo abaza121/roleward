@@ -9,9 +9,12 @@ account and ``0004_i1_records`` adds the I1 ingestion objects: the single-versio
 the reviewed canonical catalog with its aliases, the nullable operation output-schema provenance
 and the scoped run checkpoint table. ``0005_i2_i4_derived`` adds the I2–I4 derived and accounting
 objects: lessons, plan documents, notebooks, passages, projections, deletion receipts and the
-spend ledger, plus the run lease/attempt columns and the journey's active plan pointers. A schema
-change therefore arrives as both a metadata edit and a new revision; a metadata change with no
-revision fails CI.
+spend ledger, plus the run lease/attempt columns and the journey's active plan pointers.
+``0006_goal_layer`` adds the I5 goal layer: the journey-scoped, versioned ``goals`` table, the
+owner-scoped, versioned ``skill_profiles`` table, the two journey pointers to their current
+versions, the four I5 count columns on ``deletion_receipts`` and the closed ``projections.kind``
+vocabulary the derived path, progress and gap rows are written under. A schema change therefore
+arrives as both a metadata edit and a new revision; a metadata change with no revision fails CI.
 
 Constraint naming
 -----------------
@@ -186,6 +189,15 @@ JOURNEYS: Final[Table] = Table(
     Column("active_plan_version", Integer, nullable=True),
     Column("profile_version", Integer, nullable=True),
     Column("job_snapshot_id", Text, nullable=True),
+    # The I5 pointers to the current version of each versioned goal-layer document
+    # (`0006_goal_layer`). They are plain integers rather than composite foreign keys into `goals`
+    # and `skill_profiles`: both documents are keyed by their scope plus version, so a pointer adds
+    # nothing a scoped read does not already prove, and a composite foreign key here would impose a
+    # delete order on journey deletion for no constraint the adapters do not already get. Both stay
+    # nullable because a journey is created before a goal or a profile exists, so every earlier row
+    # reads back with those facts genuinely absent.
+    Column("goal_version", Integer, nullable=True),
+    Column("skill_profile_version", Integer, nullable=True),
     CheckConstraint("hours_per_week > 0", name="hours_per_week_positive"),
     CheckConstraint("version > 0", name="version_positive"),
     Index(None, "owner_id", "status"),
@@ -610,14 +622,47 @@ PASSAGES: Final[Table] = Table(
     comment="Derived passage chunk of one stored source version; indexed by `passage_fts`.",
 )
 
-#: One rebuildable derived view of one journey, keyed by `(owner, journey, kind, key)` (I4.03).
+#: The closed `projections.kind` vocabulary: the four I2–I4 families and the three I5 derived rows.
+#:
+#: It is stated here because the column is a closed set, and a second, drifted copy of it in a
+#: migration would let a row be stored under a kind nothing reads. `0006_goal_layer` adds
+#: `skill_path`, `path_progress` and `goal_gap`; the earlier four keep their meaning, so no stored
+#: row can fail the check the revision writes. Each family also has one engine constant naming its
+#: value, and those constants are what the adapters import — this tuple is the database's copy of
+#: the same closed set, not a second place an adapter reads its kind from.
+PROJECTION_KINDS: Final[tuple[str, ...]] = (
+    "skill_state",
+    "readiness",
+    "next_action",
+    "export",
+    "skill_path",
+    "path_progress",
+    "goal_gap",
+)
+
+#: The rendered `kind IN (...)` predicate the table's check constraint states.
+#:
+#: Rendered from `PROJECTION_KINDS` so the vocabulary is written once: a kind added to the tuple
+#: appears in the constraint the metadata declares, and `alembic check` then reports the difference
+#: from the revision until a revision adds it. The values are module constants, never caller data.
+_PROJECTION_KIND_PREDICATE: Final[str] = (
+    "kind IN (" + ", ".join(f"'{kind}'" for kind in PROJECTION_KINDS) + ")"
+)
+
+#: One rebuildable derived view of one journey, keyed by `(owner, journey, kind, key)` (I4.03, I5).
 #:
 #: Plan §7.2 lists the projection families this table holds: skill state, readiness cache,
-#: next-action cache and export cache. A row is derived state with a watermark — the `events`
-#: sequence it was built through — so `verify` can rebuild it and prove it is current, and a stale
-#: watermark is visible rather than served as if fresh. The payload carries the rendered view and
-#: `content_hash` its digest, exactly as a record does. The composite key is the plan's own key, and
-#: it serves both the single-projection read and the "every projection of one journey" rebuild.
+#: next-action cache and export cache, plus the I5 derived path, step progress and goal gap. A row
+#: is derived state with a watermark — the `events` sequence it was built through — so `verify` can
+#: rebuild it and prove it is current, and a stale watermark is visible rather than served as if
+#: fresh. The payload carries the rendered view and `content_hash` its digest, exactly as a record
+#: does. The composite key is the plan's own key, and it serves both the single-projection read and
+#: the "every projection of one journey" rebuild.
+#:
+#: `kind` is a closed set (`PROJECTION_KINDS`) enforced by `ck_projections_kind_known`: the I5 rows
+#: are three more values of this one column rather than a second projection table, so one rebuild
+#: reads every derived view of a journey. `0006_goal_layer` adds the constraint by recreating this
+#: table, which is affordable because every row here is derived and rebuildable.
 PROJECTIONS: Final[Table] = Table(
     "projections",
     METADATA,
@@ -636,6 +681,8 @@ PROJECTIONS: Final[Table] = Table(
     Column("content_hash", Text, nullable=False),
     Column("updated_at", Text, nullable=False),
     CheckConstraint("watermark >= 0", name="watermark_non_negative"),
+    # The closed family list, checked by the database and not only by the adapter writing it.
+    CheckConstraint(_PROJECTION_KIND_PREDICATE, name="kind_known"),
     comment="Derived journey view keyed by (owner_id, journey_id, kind, key) with its watermark.",
 )
 
@@ -663,10 +710,72 @@ DELETION_RECEIPTS: Final[Table] = Table(
     Column("journey_id", Text, nullable=True),
     Column("counts", JSON, nullable=False),
     Column("deleted_at", Text, nullable=False),
+    # The four I5 families, counted beside the JSON `counts` inventory (`0006_goal_layer`). They are
+    # INTEGER columns with a server default of `0`, so a receipt written before this revision reads
+    # back as "the family held no row" without a rewrite, and a later query can compare a count
+    # without decoding JSON. No payload column is added: a receipt counts rows and never content.
+    # They are declared last because `ADD COLUMN` can only append: writing them here keeps the
+    # metadata's column order the physical one, so a reflected row and a declared row agree.
+    Column("goal_count", Integer, nullable=False, server_default=text("0")),
+    Column("skill_profile_count", Integer, nullable=False, server_default=text("0")),
+    Column("path_count", Integer, nullable=False, server_default=text("0")),
+    Column("progress_count", Integer, nullable=False, server_default=text("0")),
     # The audit read: the receipts of one journey, and the receipts of one owner when the journey is
     # already gone (the owner prefix is the primary key).
     Index(None, "owner_id", "journey_id"),
     comment="Owner-scoped hashed deletion receipt; counts and digest only, never content.",
+)
+
+#: One immutable version of one journey's goal, with its basis-labelled targets (I5; ADR-014 §1).
+#:
+#: The journey is the scope of a goal, so `(journey_id, version)` is the key: a goal belongs to one
+#: journey rather than to the owner as a whole, and a path or gap derived from version 2 keeps
+#: reading version 2 after a later version is stored (ADR-004; plan §7.1). `owner_id` is copied onto
+#: the row so a scoped read filters the owner without joining `journeys`; it is written from the
+#: runtime's `Scope`, never from a payload value.
+#:
+#: The payload is the validated `Goal` document as embedded JSON because a version is read whole —
+#: its type, title, outcome, pinned graph and template versions and its targets travel together and
+#: no query filters on a field inside it. Normalising the targets into a second table would let one
+#: goal version's targets be edited while its `version` stayed the same: that immutability rule is
+#: exactly what this key states.
+GOALS: Final[Table] = Table(
+    "goals",
+    METADATA,
+    Column(
+        "journey_id",
+        Text,
+        ForeignKey("journeys.journey_id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("version", Integer, primary_key=True),
+    Column("owner_id", Text, ForeignKey("owners.owner_id"), nullable=False),
+    Column("payload", JSON, nullable=False),
+    Column("created_at", Text, nullable=False),
+    CheckConstraint("version > 0", name="version_positive"),
+    comment="Immutable goal version keyed by (journey_id, version) with its JSON payload.",
+)
+
+#: One immutable version of one owner's self-reported skill profile (I5; ADR-015 §3).
+#:
+#: The owner is the scope and never a journey: ADR-014 §3 makes the profile the one durable
+#: onboarding record that outlives a single goal, so account deletion reaches it while journey
+#: deletion deliberately does not. That is why this table carries no `journey_id` column at all —
+#: one would delete the learner's own answers with the goal they abandoned.
+#:
+#: `(owner_id, version)` is the key for the same immutability reason as `goals`: a correction
+#: writes a new version rather than editing the one a plan, path or gap was derived from. The
+#: payload is the validated `SkillProfileVersion` document as embedded JSON, because the document is
+#: read whole and no query filters inside it.
+SKILL_PROFILES: Final[Table] = Table(
+    "skill_profiles",
+    METADATA,
+    Column("owner_id", Text, ForeignKey("owners.owner_id"), primary_key=True),
+    Column("version", Integer, primary_key=True),
+    Column("payload", JSON, nullable=False),
+    Column("created_at", Text, nullable=False),
+    CheckConstraint("version > 0", name="version_positive"),
+    comment="Immutable profile version keyed by (owner_id, version) with its JSON payload.",
 )
 
 #: One ledger row for one live model call; the hard-cap source of the live budget (LIVE.02).
