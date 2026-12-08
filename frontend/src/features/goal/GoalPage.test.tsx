@@ -65,6 +65,13 @@ import type { JobRequirements } from "./roleAnalysis";
  * proves a refusal keeps the draft, moves focus to the sentence explaining it, and dispatches no
  * analysis.
  *
+ * Three further cases hold the advert flow's shared rail. One proves a saved advert is still the
+ * Advert step and starts no analysis of any kind, one proves a running operation holds the rail on
+ * Analysis with the server's own state, and one proves a partial attempt stays on Analysis with its
+ * own status and the next attempt on the same step. Two existing cases also read the rail: the
+ * committed operation and the legacy path both reach Results only after the requirements document was
+ * read, and the spent poll budget reads back as a reconnecting Analysis step.
+ *
  * No percentage, score, mastery claim or completion total may appear anywhere on the page, and one
  * case asserts that absence rather than trusting it.
  */
@@ -643,6 +650,43 @@ function immediateSleep(): Promise<void> {
 }
 
 /**
+ * Reads every polite announcement on screen whose text carries one fragment.
+ *
+ * The page has more than one live region now — the page's own sentence, the panel swap's step
+ * sentence, and the statuses the analysis regions report — so an announcement is looked up by the
+ * words it carries instead of by being the only `status` on screen.
+ * @param fragment Text the announcement must contain.
+ * @returns The matching live regions, in document order.
+ */
+function announcements(fragment: string): readonly HTMLElement[] {
+  return screen
+    .getAllByRole("status")
+    .filter((node) => node.textContent?.includes(fragment) ?? false);
+}
+
+/** Where one step of the advert flow stands, read from the rail's own list.
+ *
+ * The rail says the state in words as well as in its styling, so this reads the words: the current
+ * step is the one carrying `aria-current="step"`, a completed one is the one saying so, and every
+ * other step is still ahead of the reader.
+ * @param label Visible label of the step.
+ * @returns `current`, `completed` or `upcoming`.
+ */
+function railStepState(label: string): string {
+  const rail = screen.getByRole("navigation", { name: "Advert analysis steps" });
+  const item = within(rail)
+    .getAllByRole("listitem")
+    .find((node) => node.textContent?.includes(label) ?? false);
+  if (item === undefined) {
+    throw new Error(`the rail holds no ${label} step`);
+  }
+  if (item.getAttribute("aria-current") === "step") {
+    return "current";
+  }
+  return item.textContent?.includes("Completed") === true ? "completed" : "upcoming";
+}
+
+/**
  * Answers the goal read as a journey that states no goal yet, so the page opens its editor.
  * @returns The documented not-found envelope.
  */
@@ -1183,7 +1227,7 @@ describe("the goal and gap page", () => {
     );
     expect(stalePanel.textContent).toContain("every answer you typed is still on screen");
     // The same sentence is announced politely, so a screen reader hears the refusal once.
-    expect(screen.getByRole("status").textContent).toContain("You read version 3");
+    expect(announcements("You read version 3")).toHaveLength(1);
     expect(control("Short title")).toHaveProperty("value", TYPED_TITLE);
     expect(control("What reaching it looks like")).toHaveProperty("value", TYPED_OUTCOME);
 
@@ -1253,9 +1297,9 @@ describe("the goal and gap page", () => {
     expect(control("What reaching it looks like")).toHaveProperty("value", TYPED_OUTCOME);
     // Assert: the page announces the refusal politely in the retained sentence and leaves the
     // editor on screen, where the answers it kept can be sent again.
-    expect(screen.getByRole("status").textContent).toContain(
-      "Your goal was not saved. Every answer you typed is still on screen.",
-    );
+    expect(
+      announcements("Your goal was not saved. Every answer you typed is still on screen."),
+    ).toHaveLength(1);
     expect(screen.getByRole("region", { name: "Change your goal" })).toBeDefined();
     expect(screen.queryByRole("button", { name: /State these edits against/u })).toBeNull();
   });
@@ -1623,6 +1667,13 @@ describe("the goal and gap page", () => {
 
     // Assert: the same analysed block the existing path renders, with the same counts and wording.
     expect(await screen.findByText("What the advert requires")).toBeDefined();
+    // Assert: the rail reaches Results only now, with both steps behind the reader.
+    expect(railStepState("Results")).toBe("current");
+    expect(railStepState("Analysis")).toBe("completed");
+    expect(railStepState("Advert")).toBe("completed");
+    expect(
+      screen.getByText(/^Step 3 of 3: Results\. The committed analysis was read/u),
+    ).toBeDefined();
     expect(screen.getByText(/The analysis committed 2 statements\./u)).toBeDefined();
     expect(screen.getByText(COMMITTED_REQUIREMENT_TEXT)).toBeDefined();
     expect(screen.getByText(COMMITTED_SECOND_TEXT)).toBeDefined();
@@ -1833,6 +1884,11 @@ describe("the goal and gap page", () => {
 
     // Assert: the existing analysed block appears, carrying the same committed requirements.
     expect(await screen.findByText("What the advert requires")).toBeDefined();
+    // Assert: a build without the additive route reaches the same Results step, so the legacy path
+    // is rendered through the same rail rather than beside it.
+    expect(railStepState("Results")).toBe("current");
+    expect(railStepState("Analysis")).toBe("completed");
+    expect(railStepState("Advert")).toBe("completed");
     expect(screen.getByText(/The analysis committed 2 statements\./u)).toBeDefined();
     expect(screen.getByText(COMMITTED_REQUIREMENT_TEXT)).toBeDefined();
     expect(screen.queryByRole("region", { name: "Analysis progress" })).toBeNull();
@@ -1884,6 +1940,13 @@ describe("the goal and gap page", () => {
 
     // Assert: the timeout offers one explicit reread, keeps the last known stage and starts nothing.
     const reread = await screen.findByRole("button", { name: "Read the status again" });
+    // Assert: an operation whose progress cannot be read is still the Analysis step, and it is
+    // stated as reconnecting rather than as a result.
+    expect(railStepState("Analysis")).toBe("current");
+    expect(railStepState("Results")).toBe("upcoming");
+    expect(
+      screen.getByText(/^Step 2 of 3: Analysis\. The analysis has not finished/u),
+    ).toBeDefined();
     const progress = screen.getByRole("region", { name: "Analysis progress" });
     expect(within(progress).getByRole("status").textContent).toBe(
       "The advert is waiting for the model.",
@@ -2184,5 +2247,114 @@ describe("the goal and gap page", () => {
       (request) => request.url === INPUTS_PATH && request.method === "POST",
     );
     expect(saves[1]?.headers.get("Idempotency-Key")).toBe(saves[0]?.headers.get("Idempotency-Key"));
+  });
+
+  it("test_states_the_advert_flow_and_starts_nothing_from_a_saved_advert", async () => {
+    // Arrange: a journey with no goal, so the page opens its editor on an empty role goal.
+    const page = mount({ goal: noGoal });
+    await pageHeading();
+    await roleEditor();
+
+    // Assert: the flow opens on Advert, with the two steps it has not reached still ahead of it.
+    expect(railStepState("Advert")).toBe("current");
+    expect(railStepState("Analysis")).toBe("upcoming");
+    expect(railStepState("Results")).toBe("upcoming");
+    expect(screen.getByText(/^Step 1 of 3: Advert\. Save the advert/u)).toBeDefined();
+
+    // Act: save the advert, which pins the version an analysis would read.
+    await saveAdvert(page);
+    await waitForRequest(page, LATEST_OPERATION_PATH);
+    await flush();
+
+    // Assert: a saved advert is still the Advert step, and the analyse action is the only way on.
+    expect(railStepState("Advert")).toBe("current");
+    expect(railStepState("Analysis")).toBe("upcoming");
+    expect(
+      screen.getByText(/^Step 1 of 3: Advert\. The advert this goal reads is saved/u),
+    ).toBeDefined();
+    expect(screen.getByRole("button", { name: "Analyse this advert" })).toBeDefined();
+    // Assert: saving sent one request and started no analysis of any kind.
+    expect(page.requests.filter((request) => request.method === "POST")).toHaveLength(1);
+    expect(page.requests.some((request) => request.url === OPERATIONS_PATH)).toBe(false);
+    expect(page.requests.some((request) => request.url === ANALYSES_PATH)).toBe(false);
+  });
+
+  it("test_holds_the_rail_on_analysis_while_the_operation_runs", async () => {
+    // Arrange: one running summary, then a status read that is held open, so the running state can
+    // be read without racing the poll.
+    const running = jsonResponse(200, successBody(jobOperation({ revision: 2 })));
+    const held = new Promise<Response>(() => {
+      // Never answered: the page is unmounted at the end of the case.
+    });
+    const page = mount({
+      goal: noGoal,
+      extra: (record) => operationStubs(record, { statuses: [running, held] }),
+    });
+    await pageHeading();
+    await roleEditor();
+    await saveAdvert(page);
+
+    // Act: analyse the saved advert, which is the learner's own explicit action.
+    fireEvent.click(screen.getByRole("button", { name: "Analyse this advert" }));
+
+    // Assert: the rail moves to Analysis and states what the server is doing.
+    await waitFor(() => {
+      expect(railStepState("Analysis")).toBe("current");
+    });
+    expect(railStepState("Advert")).toBe("completed");
+    expect(railStepState("Results")).toBe("upcoming");
+    expect(screen.getByText(/^Step 2 of 3: Analysis\. The server is working/u)).toBeDefined();
+    // Assert: no panel claims a result while the operation runs.
+    expect(screen.queryByText("What the advert requires")).toBeNull();
+    expect(screen.queryByText(/^Step 3 of 3/u)).toBeNull();
+  });
+
+  it("test_keeps_a_partial_operation_on_analysis_with_its_own_status", async () => {
+    // Arrange: an operation the server ends as partial and does not offer to retry, which is the
+    // outcome a page must never present as a result.
+    const partial = jsonResponse(
+      200,
+      successBody(
+        jobOperation({
+          state: "partial",
+          step: "partial",
+          retryable: false,
+          errorCode: "PROVIDER_UNAVAILABLE",
+        }),
+      ),
+    );
+    const page = mount({
+      goal: noGoal,
+      extra: (record) => operationStubs(record, { statuses: [partial] }),
+    });
+    await pageHeading();
+    await roleEditor();
+    await saveAdvert(page);
+
+    // Act
+    fireEvent.click(screen.getByRole("button", { name: "Analyse this advert" }));
+
+    // Assert: the flow stays on Analysis and states the outcome the server reported.
+    await waitFor(() => {
+      expect(railStepState("Analysis")).toBe("current");
+    });
+    expect(railStepState("Advert")).toBe("completed");
+    expect(railStepState("Results")).toBe("upcoming");
+    expect(
+      screen.getByText(
+        /^Step 2 of 3: Analysis\. The attempt ended without a result; the server reported PROVIDER_UNAVAILABLE\./u,
+      ),
+    ).toBeDefined();
+    expect(screen.getByRole("alert").textContent).toContain(
+      "The advert analysis did not finish; the server reported PROVIDER_UNAVAILABLE.",
+    );
+    // Assert: no result is claimed, and the step the reader is on offers the next attempt.
+    expect(screen.queryByText("What the advert requires")).toBeNull();
+    expect(screen.getByRole("button", { name: "Analyse this advert" })).toBeDefined();
+    // Assert: nothing retried or restarted the analysis by itself.
+    expect(
+      page.requests.filter((request) => request.url === OPERATION_RETRY_PATH),
+    ).toHaveLength(0);
+    expect(page.requests.filter((request) => request.url === OPERATIONS_PATH)).toHaveLength(1);
   });
 });

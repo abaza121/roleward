@@ -33,6 +33,15 @@
  * no analysis — that stays the learner's activation of the analysis action — and the analysis action
  * is only offered for a saved version, never for text the field still holds unsaved.
  *
+ * **The flow is stated by one rail, in the shell's own vocabulary.** The advert, its analysis and the
+ * requirements that analysis committed are the three steps of the shared `StepRail`, and the panel of
+ * the step the reader is on is the one `StepPanelTransition` presents. The step is derived from what
+ * the page already knows and nothing is invented for it: a saved advert is Advert, an operation that
+ * is started, running, reconnecting or waiting for the learner's retry is Analysis, and Results is
+ * reached only from the committed requirements document this page was authorised to read. A partial
+ * or failed analysis therefore stays on Analysis with its own status, and the steps behind the current
+ * one are the only ones called completed.
+ *
  * Nothing here keeps the advert or the experience text: both live in this component's state only as
  * long as the field holds them, they are sent and forgotten, and a refusal clears no field.
  */
@@ -40,6 +49,10 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { JSX } from "react";
 import { ApiError } from "../../api/client";
 import { saveCandidateText, saveJobText } from "../../api/i1Inputs";
+import { StepPanelTransition } from "../../components/StepPanelTransition";
+import type { StepPanelDirection } from "../../components/StepPanelTransition";
+import { StepRail } from "../../components/StepRail";
+import type { StepRailStep } from "../../components/StepRail";
 import { GOAL_TYPE_LABELS } from "./goalView";
 import type { GoalTemplate } from "../../api/goal";
 // The explicit `.jsx` specifier keeps this import exact on a case-insensitive worktree: the sibling
@@ -49,7 +62,7 @@ import { AnalysisProgress } from "../analysis/AnalysisProgress.jsx";
 import { awaitJobRequirements, startJobAnalysis } from "./roleAnalysis";
 import type { RequirementStatement } from "./roleAnalysis";
 import { useAdvertProgress } from "./useAdvertProgress";
-import type { AdvertProgressTiming } from "./useAdvertProgress";
+import type { AdvertProgressState, AdvertProgressTiming } from "./useAdvertProgress";
 import styles from "./GoalPage.module.css";
 
 /** What the advert half is currently doing. */
@@ -83,6 +96,244 @@ type AdvertStage =
       readonly reason: string;
     }
   | { readonly kind: "refused"; readonly message: string };
+
+/** The three steps of the advert flow, in the order the rail presents them. */
+const FLOW_STEP_IDS = ["advert", "analysis", "results"] as const;
+
+/** Identifier of one step of the advert flow. */
+type GoalFlowStepId = (typeof FLOW_STEP_IDS)[number];
+
+/** One word per step, so three rows stay readable at 375 px without a compact variant. */
+const FLOW_STEP_LABELS: Readonly<Record<GoalFlowStepId, string>> = {
+  advert: "Advert",
+  analysis: "Analysis",
+  results: "Results",
+};
+
+/** Accessible name of the rail, which is how a screen reader reaches the landmark. */
+const FLOW_RAIL_LABEL = "Advert analysis steps";
+
+/**
+ * The one sentence each analysis state carries about the saved advert's committed requirements.
+ *
+ * The three differ in what the page knows, not in what it may claim: none of them reads as a result.
+ */
+const COMMITTED_SENTENCES = {
+  working:
+    "The advert is saved. The server is analysing it, and this goal has no employer requirement " +
+    "behind any target until that analysis commits one.",
+  waiting:
+    "The advert is saved. The analysis has not committed any requirements yet, so this goal has no " +
+    "employer requirement behind any target.",
+  unstarted:
+    "The advert is saved. Its requirements have not been analysed yet, so this goal has no " +
+    "employer requirement behind any target.",
+} as const;
+
+/** Which of those three sentences applies. */
+type CommittedSentence = keyof typeof COMMITTED_SENTENCES;
+
+/**
+ * What the advert flow has reached, reduced from the views this page already keeps.
+ *
+ * Every member is a state the page already renders and the server already reported; the reduction
+ * adds no fact, sends no request and starts nothing.
+ */
+type GoalFlowProgress =
+  | { readonly kind: "unsaved" }
+  | { readonly kind: "saved" }
+  | { readonly kind: "starting" }
+  | { readonly kind: "running" }
+  | { readonly kind: "reconnecting" }
+  | { readonly kind: "retryable"; readonly outcome: string }
+  | { readonly kind: "failed"; readonly code: string | null }
+  | { readonly kind: "unfinished"; readonly reason: string }
+  | { readonly kind: "ready"; readonly requirements: number };
+
+/**
+ * Reports whether the page holds the saved advert this flow analyses.
+ *
+ * The goal's own `job_snapshot_ref` counts: a reload reattaches from the route alone, so the field is
+ * empty on mount while the saved version the goal names is exactly what the flow reads.
+ * @param advert Stage of the advert half.
+ * @param savedAdvertId Saved advert the goal names, or null when it names none.
+ * @returns True when the journey holds an advert this flow can analyse.
+ */
+function holdsSavedAdvert(advert: AdvertStage, savedAdvertId: string | null): boolean {
+  return (
+    savedAdvertId !== null ||
+    advert.kind === "saved" ||
+    advert.kind === "analysing" ||
+    advert.kind === "analysed" ||
+    advert.kind === "unfinished"
+  );
+}
+
+/**
+ * Reads the saved advert this flow analyses and the title its save answered with.
+ *
+ * The field's own committed save is used while it holds one, because that is the version the learner
+ * just pinned; otherwise the goal's saved advert is the one the flow reads after a reload.
+ * @param advert Stage of the advert half.
+ * @param savedAdvertId Saved advert the goal names, or null when it names none.
+ * @returns The snapshot identifier to analyse and the title the save answered with.
+ */
+function savedAdvertOf(
+  advert: AdvertStage,
+  savedAdvertId: string | null,
+): { readonly sourceId: string | null; readonly title: string } {
+  switch (advert.kind) {
+    case "saved":
+    case "analysing":
+    case "analysed":
+    case "unfinished":
+      return { sourceId: advert.sourceId, title: advert.title };
+    default:
+      return { sourceId: savedAdvertId, title: "" };
+  }
+}
+
+/**
+ * Names the advert step for a journey that holds a saved advert, or the empty one that does not.
+ * @param saved Whether the journey holds a saved advert.
+ * @returns The progress state of the Advert step.
+ */
+function advertStepProgress(saved: boolean): GoalFlowProgress {
+  return saved ? { kind: "saved" } : { kind: "unsaved" };
+}
+
+/**
+ * Reduces this page's existing views into the one state the rail and its panels state.
+ *
+ * A saved advert is the Advert step; a started, running, reconnecting or recoverable operation is the
+ * Analysis step; and Results is reached only from the committed document the page was authorised to
+ * read. A partial, failed or unfinished analysis therefore stays on Analysis for as long as the page
+ * reports it, and an operation pinned to another advert never moves this one's rail.
+ * @param advert Stage of the advert half.
+ * @param durable Durable operation state, already dropped when it belongs to another advert.
+ * @param savedAdvertId Saved advert the goal names, or null when it names none.
+ * @param analysed The committed requirements document the page may read, or null before one exists.
+ * @returns The reduced flow state.
+ */
+function flowProgressOf(
+  advert: AdvertStage,
+  durable: AdvertProgressState,
+  savedAdvertId: string | null,
+  analysed: { readonly requirements: readonly RequirementStatement[] } | null,
+): GoalFlowProgress {
+  // Only the committed document authorises Results: no summary and no stage is read as a result.
+  if (analysed !== null) {
+    return { kind: "ready", requirements: analysed.requirements.length };
+  }
+  if (advert.kind === "unfinished") {
+    return { kind: "unfinished", reason: advert.reason };
+  }
+  // The bounded path this build kept before the durable route reports its own wait as running work.
+  if (advert.kind === "analysing" && advert.mode === "existing") {
+    return { kind: "running" };
+  }
+  const saved = holdsSavedAdvert(advert, savedAdvertId);
+  switch (durable.kind) {
+    case "starting":
+      return { kind: "starting" };
+    case "running":
+      return { kind: "running" };
+    case "timeout":
+      return { kind: "reconnecting" };
+    case "retryable":
+      return { kind: "retryable", outcome: durable.summary.state };
+    case "failed":
+      // A failure the page started for the advert on screen keeps the flow on Analysis; a failure
+      // from before the latest save describes an advert this page no longer holds, so the Advert
+      // step stands and its analyse action is offered again.
+      if (advert.kind === "analysing") {
+        return { kind: "failed", code: durable.code };
+      }
+      return advertStepProgress(saved);
+    case "idle":
+    case "unavailable":
+    case "ready":
+      // A result that is unreadable or belongs to another advert is not this advert's result, so the
+      // Advert step stands until a document the page may use was read.
+      return advertStepProgress(saved);
+  }
+}
+
+/**
+ * Reads the step one reduced flow state stands on.
+ * @param progress The reduced flow state.
+ * @returns Identifier of the step the reader is on.
+ */
+function stepOfProgress(progress: GoalFlowProgress): GoalFlowStepId {
+  switch (progress.kind) {
+    case "ready":
+      return "results";
+    case "starting":
+    case "running":
+    case "reconnecting":
+    case "retryable":
+    case "failed":
+    case "unfinished":
+      return "analysis";
+    case "unsaved":
+    case "saved":
+      return "advert";
+  }
+}
+
+/**
+ * Reads the position of one step, counted from one.
+ * @param step Identifier of the step.
+ * @returns Its position in the ordered rail.
+ */
+function positionOfStep(step: GoalFlowStepId): number {
+  return FLOW_STEP_IDS.indexOf(step) + 1;
+}
+
+/**
+ * Writes the one sentence the panel swap announces for the step the flow is on.
+ *
+ * It names the step and the state the server or the page actually reported, so a partial, failed or
+ * reconnecting analysis is announced as itself and is never described as a result.
+ * @param progress The reduced flow state.
+ * @returns One sentence for the polite region.
+ */
+function stepSentenceOf(progress: GoalFlowProgress): string {
+  const step = stepOfProgress(progress);
+  const position =
+    `Step ${String(positionOfStep(step))} of ${String(FLOW_STEP_IDS.length)}: ` +
+    `${FLOW_STEP_LABELS[step]}.`;
+  switch (progress.kind) {
+    case "unsaved":
+      return `${position} Save the advert this goal is aimed at; nothing is analysed from a draft.`;
+    case "saved":
+      return `${position} The advert this goal reads is saved, and no analysis has been started.`;
+    case "starting":
+      return `${position} The analysis is being started for the saved advert.`;
+    case "running":
+      return `${position} The server is working on the saved advert.`;
+    case "reconnecting":
+      return (
+        `${position} The analysis has not finished and its progress could not be read for a ` +
+        "while; reading the status again starts nothing."
+      );
+    case "retryable":
+      return `${position} The attempt ended as ${progress.outcome}, and the server offers one retry.`;
+    case "failed":
+      return progress.code === null
+        ? `${position} The attempt ended without a result and without a reason.`
+        : `${position} The attempt ended without a result; the server reported ${progress.code}.`;
+    case "unfinished":
+      return `${position} The analysis did not finish (${progress.reason}).`;
+    case "ready":
+      return (
+        `${position} The committed analysis was read and states ` +
+        (progress.requirements === 1
+          ? "one requirement."
+          : `${String(progress.requirements)} requirements.`)
+      );
+  }
+}
 
 /** What the experience half is currently doing. */
 type ExperienceStage =
@@ -193,6 +444,8 @@ export function RoleIntake({
   // Set by a refusal and consumed once, so the sentence explaining it receives focus after it renders.
   const refusalFocus = useRef(false);
   const advertErrorRef = useRef<HTMLParagraphElement | null>(null);
+  // The advert field itself, which the rail's edit action returns the reader to.
+  const advertFieldRef = useRef<HTMLTextAreaElement | null>(null);
   const {
     state: progressState,
     result: progressResult,
@@ -459,11 +712,12 @@ export function RoleIntake({
     progressState.kind === "timeout"
       ? progressState.summary
       : null;
+  // A shown summary is this advert's only when its pinned inputs name the saved advert on screen, so
+  // an operation of another advert never moves this one's rail.
   const summaryIsThisAdvert =
     shownSummary === null ||
     savedAdvertId === null ||
     shownSummary.inputs.some((input) => input.source_id === savedAdvertId);
-  const showProgress = durableInHand && summaryIsThisAdvert;
   // A completed durable operation renders the analysed block the existing path renders, from the
   // committed document the hook read. A result belonging to another saved advert is never adopted
   // as this one's, so saving a new advert cannot present the previous advert's requirements.
@@ -481,6 +735,57 @@ export function RoleIntake({
   // Text the field holds that no save has committed. A saved advert is the pinned version only
   // while the field is empty again, so an edited draft is never analysed as if it were that version.
   const advertDraftPending = advertText.trim() !== "";
+
+  // The flow the rail renders. A summary pinned to another advert is dropped here rather than shown
+  // beside this one, so the step a reader is told they are on is the advert they can see.
+  const progress = flowProgressOf(
+    advert,
+    summaryIsThisAdvert ? progressState : { kind: "idle" },
+    savedAdvertId,
+    analysedView,
+  );
+  const currentStep = stepOfProgress(progress);
+  // The steps behind the current one are the ones this flow has already asked the reader to answer,
+  // so a step is completed exactly while the flow is past it.
+  const completedSteps = FLOW_STEP_IDS.slice(0, positionOfStep(currentStep) - 1);
+  const flowAdvert = savedAdvertOf(advert, savedAdvertId);
+  // Which of the three sentences the panels state about the saved advert's committed requirements.
+  const committedSentence: CommittedSentence = durableWorking
+    ? "working"
+    : analysisInHand
+      ? "waiting"
+      : "unstarted";
+  /**
+   * Returns the reader to the advert field, which is where a saved version is replaced.
+   */
+  const focusAdvertField = useCallback((): void => {
+    advertFieldRef.current?.focus();
+  }, []);
+  // The rail's own steps: the flow order, and the one edit action the flow has an answer behind.
+  const railSteps: readonly StepRailStep[] = FLOW_STEP_IDS.map((stepId) => ({
+    id: stepId,
+    label: FLOW_STEP_LABELS[stepId],
+    // Only the advert step has an answer to revise; the other two are what the server reported, and a
+    // locked field cannot take focus, so the action is offered only while the field is editable.
+    ...(stepId === "advert" && !analysisLocked ? { onEdit: focusAdvertField } : {}),
+  }));
+  // The server's answers walk this flow forward. The one deliberate move back is the learner
+  // returning to the advert: a refusal that kept the draft, or text no save committed, is the Advert
+  // step again, and the incoming panel fades in from that side.
+  const direction: StepPanelDirection =
+    currentStep === "advert" && (advert.kind === "refused" || advertDraftPending)
+      ? "back"
+      : "forward";
+  // One alert for whatever the durable operation ended as, shown on whichever step is current.
+  const analysisFailureAlert =
+    progressState.kind === "failed" && (advert.kind === "saved" || advert.kind === "analysing") ? (
+      <p className={styles.alert} role="alert">
+        {progressState.code === null
+          ? "The advert analysis did not finish, and the page could not read a reason."
+          : `The advert analysis did not finish; the server reported ${progressState.code}.`}{" "}
+        The advert is still saved, and this goal is unchanged.
+      </p>
+    ) : null;
 
   const roleLabel = GOAL_TYPE_LABELS.role;
   const templateTargets = roleTemplates.flatMap((template) =>
@@ -504,6 +809,7 @@ export function RoleIntake({
           className={styles.textarea}
           disabled={busy || advert.kind === "saving" || analysisLocked}
           id={advertFieldId}
+          ref={advertFieldRef}
           onBlur={() => {
             void commitAdvert(advertText);
           }}
@@ -548,150 +854,199 @@ export function RoleIntake({
             {advert.message}
           </p>
         ) : null}
-        {advert.kind === "saved" || advert.kind === "analysing" ? (
-          analysedView === null ? (
-            <div className={styles.notice}>
-              <p>
-                {durableWorking
-                  ? "The advert is saved. The server is analysing it, and this goal has no employer " +
-                    "requirement behind any target until that analysis commits one."
-                  : analysisInHand
-                    ? "The advert is saved. The analysis has not committed any requirements yet, so " +
-                      "this goal has no employer requirement behind any target."
-                    : "The advert is saved. Its requirements have not been analysed yet, so this goal " +
-                      "has no employer requirement behind any target."}
-              </p>
-              {advertDraftPending ? (
-                <p className={styles.hint}>
-                  This advert has changed since it was saved. Save it to this journey before
-                  analysing it: the analysis reads the saved copy, so saving is what makes that copy
-                  this text, and nothing is analysed from an unsaved draft.
-                </p>
-              ) : (
-                <button
-                  className={styles.secondaryButton}
-                  disabled={analysisInHand}
-                  onClick={() => {
-                    analyseAdvert(advert.sourceId, advert.title);
-                  }}
-                  type="button"
-                >
-                  Analyse this advert
-                </button>
-              )}
-            </div>
-          ) : null
-        ) : null}
-        {showProgress ? (
-          <div className={styles.notice}>
-            {progressState.kind === "starting" ? (
-              <p className={styles.hint} role="status">
-                Starting the analysis of the advert.
-              </p>
-            ) : null}
-            {progressState.kind === "running" ? (
-              <AnalysisProgress summary={progressState.summary} />
-            ) : null}
-            {progressState.kind === "retryable" ? (
-              <>
-                <AnalysisProgress onRetry={retryProgress} summary={progressState.summary} />
-                <p className={styles.hint}>
-                  The advert is still saved and every target below stays readable. Trying again asks
-                  the server for one new attempt of the same analysis; it never starts a second one by
-                  itself.
-                </p>
-              </>
-            ) : null}
-            {progressState.kind === "timeout" ? (
-              <>
-                <AnalysisProgress summary={progressState.summary} />
-                <p className={styles.hint}>
-                  The analysis is still running on the server, and its progress could not be read for
-                  a while. Reading the status again asks for one fresh check and starts nothing.
-                </p>
-                <div className={styles.actions}>
-                  <button
-                    className={styles.secondaryButton}
-                    onClick={rereadProgress}
-                    type="button"
-                  >
-                    Read the status again
-                  </button>
-                </div>
-              </>
-            ) : null}
-          </div>
-        ) : null}
-        {existingInHand ? (
-          <p className={styles.hint} role="status">
-            Reading the advert. This waits a bounded number of times and then reports what it knows.
+        {advertDraftPending && holdsSavedAdvert(advert, savedAdvertId) ? (
+          <p className={styles.hint}>
+            This advert has changed since it was saved. Save it to this journey before analysing it:
+            the analysis reads the saved copy, so saving is what makes that copy this text, and
+            nothing is analysed from an unsaved draft.
           </p>
         ) : null}
-        {progressState.kind === "failed" &&
-        (advert.kind === "saved" || advert.kind === "analysing") ? (
-          <p className={styles.alert} role="alert">
-            {progressState.code === null
-              ? "The advert analysis did not finish, and the page could not read a reason."
-              : `The advert analysis did not finish; the server reported ${progressState.code}.`}{" "}
-            The advert is still saved, and this goal is unchanged.
-          </p>
-        ) : null}
-        {advert.kind === "unfinished" ? (
-          <div className={styles.notice}>
-            <p>
-              The advert is saved, but the analysis did not finish ({advert.reason}). Until it does,
-              this goal has no employer requirement: every target below is inferred preparation advice
-              from a reviewed {roleLabel.toLowerCase()} template, and the requirement basis is absent.
-            </p>
-            <button
-              className={styles.secondaryButton}
-              onClick={() => {
-                retryExistingAnalysis(advert.sourceId, advert.title);
-              }}
-              type="button"
-            >
-              Try the analysis again
-            </button>
-          </div>
-        ) : null}
-        {analysedView === null ? null : (
-          <div className={styles.notice}>
-            <h3 className={styles.subheading}>What the advert requires</h3>
-            <p>
-              The analysis committed{" "}
-              {analysedView.requirements.length === 1
-                ? "one statement"
-                : `${String(analysedView.requirements.length)} statements`}
-              . Saving the goal reads these records and pins each mapped requirement as an employer
-              requirement; nothing is mapped here.
-            </p>
-            <ul className={styles.list}>
-              {analysedView.requirements.map((requirement) => (
-                <li className={styles.row} key={requirement.logical_key}>
-                  <p className={styles.rowTitle}>{requirement.text}</p>
-                  <p className={styles.rowFact}>
-                    <span className={styles.badge}>{requirement.priority}</span>
-                    {requirement.basis === "explicit"
-                      ? "The advert states this."
-                      : "Inferred from the advert, not stated outright."}
+        {/*
+          One rail for the whole advert flow, and one panel of it at a time. The rail is presentation
+          only: the step is derived from what the server already reported, and every control inside a
+          panel is the control this page already had.
+        */}
+        <div className={styles.analysisFlow}>
+          <StepRail
+            activeStepId={currentStep}
+            completedStepIds={completedSteps}
+            label={FLOW_RAIL_LABEL}
+            steps={railSteps}
+          />
+          <StepPanelTransition
+            activeKey={currentStep}
+            direction={direction}
+            statusMessage={stepSentenceOf(progress)}
+          >
+            {currentStep === "advert" ? (
+              <div className={styles.flowPanel}>
+                {holdsSavedAdvert(advert, savedAdvertId) ? (
+                  <div className={styles.notice}>
+                    <p>{COMMITTED_SENTENCES[committedSentence]}</p>
+                    {advertDraftPending ? null : (
+                      <button
+                        className={styles.secondaryButton}
+                        disabled={analysisInHand}
+                        onClick={() => {
+                          if (flowAdvert.sourceId !== null) {
+                            analyseAdvert(flowAdvert.sourceId, flowAdvert.title);
+                          }
+                        }}
+                        type="button"
+                      >
+                        Analyse this advert
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <p className={styles.hint}>
+                    Save the advert this goal is aimed at. Nothing is analysed until you activate the
+                    analysis action on the saved copy.
                   </p>
-                  {requirement.spans.map((span) => (
-                    <p className={styles.rowFact} key={`${span.snapshot_id}-${String(span.start)}`}>
-                      “{span.excerpt}”
+                )}
+                {analysisFailureAlert}
+              </div>
+            ) : null}
+            {currentStep === "analysis" ? (
+              <div className={styles.flowPanel}>
+                {analysisFailureAlert}
+                {progress.kind === "unfinished" ? (
+                  <div className={styles.notice}>
+                    <p>
+                      The advert is saved, but the analysis did not finish ({progress.reason}). Until
+                      it does, this goal has no employer requirement: every target below is inferred
+                      preparation advice from a reviewed {roleLabel.toLowerCase()} template, and the
+                      requirement basis is absent.
                     </p>
-                  ))}
-                </li>
-              ))}
-            </ul>
-            {analysedView.unknowns.length === 0 ? null : (
-              <p className={styles.hint}>
-                The analysis left {analysedView.unknowns.length} point
-                {analysedView.unknowns.length === 1 ? "" : "s"} open:{" "}
-                {analysedView.unknowns.join(" ")}
-              </p>
-            )}
-          </div>
-        )}
+                    <button
+                      className={styles.secondaryButton}
+                      onClick={() => {
+                        if (flowAdvert.sourceId !== null) {
+                          retryExistingAnalysis(flowAdvert.sourceId, flowAdvert.title);
+                        }
+                      }}
+                      type="button"
+                    >
+                      Try the analysis again
+                    </button>
+                  </div>
+                ) : (
+                  <div className={styles.notice}>
+                    <p>{COMMITTED_SENTENCES[committedSentence]}</p>
+                    {progress.kind === "starting" ? (
+                      <p className={styles.hint} role="status">
+                        Starting the analysis of the advert.
+                      </p>
+                    ) : null}
+                    {progress.kind === "running" && progressState.kind === "running" ? (
+                      <AnalysisProgress summary={progressState.summary} />
+                    ) : null}
+                    {progress.kind === "retryable" && progressState.kind === "retryable" ? (
+                      <>
+                        <AnalysisProgress
+                          onRetry={retryProgress}
+                          summary={progressState.summary}
+                        />
+                        <p className={styles.hint}>
+                          The advert is still saved and every target below stays readable. Trying
+                          again asks the server for one new attempt of the same analysis; it never
+                          starts a second one by itself.
+                        </p>
+                      </>
+                    ) : null}
+                    {progress.kind === "reconnecting" && progressState.kind === "timeout" ? (
+                      <>
+                        <AnalysisProgress summary={progressState.summary} />
+                        <p className={styles.hint}>
+                          The analysis is still running on the server, and its progress could not be
+                          read for a while. Reading the status again asks for one fresh check and
+                          starts nothing.
+                        </p>
+                        <div className={styles.actions}>
+                          <button
+                            className={styles.secondaryButton}
+                            onClick={rereadProgress}
+                            type="button"
+                          >
+                            Read the status again
+                          </button>
+                        </div>
+                      </>
+                    ) : null}
+                    {existingInHand ? (
+                      <p className={styles.hint} role="status">
+                        Reading the advert. This waits a bounded number of times and then reports what
+                        it knows.
+                      </p>
+                    ) : null}
+                    {/*
+                      An ended attempt keeps the flow on this step, so the action that starts the
+                      next one is offered here rather than by walking the rail back.
+                    */}
+                    {progress.kind === "failed" ? (
+                      <div className={styles.actions}>
+                        <button
+                          className={styles.secondaryButton}
+                          onClick={() => {
+                            if (flowAdvert.sourceId !== null) {
+                              analyseAdvert(flowAdvert.sourceId, flowAdvert.title);
+                            }
+                          }}
+                          type="button"
+                        >
+                          Analyse this advert
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+            ) : null}
+            {currentStep === "results" && analysedView !== null ? (
+              <div className={styles.flowPanel}>
+                <div className={styles.notice}>
+                  <h3 className={styles.subheading}>What the advert requires</h3>
+                  <p>
+                    The analysis committed{" "}
+                    {analysedView.requirements.length === 1
+                      ? "one statement"
+                      : `${String(analysedView.requirements.length)} statements`}
+                    . Saving the goal reads these records and pins each mapped requirement as an
+                    employer requirement; nothing is mapped here.
+                  </p>
+                  <ul className={styles.list}>
+                    {analysedView.requirements.map((requirement) => (
+                      <li className={styles.row} key={requirement.logical_key}>
+                        <p className={styles.rowTitle}>{requirement.text}</p>
+                        <p className={styles.rowFact}>
+                          <span className={styles.badge}>{requirement.priority}</span>
+                          {requirement.basis === "explicit"
+                            ? "The advert states this."
+                            : "Inferred from the advert, not stated outright."}
+                        </p>
+                        {requirement.spans.map((span) => (
+                          <p
+                            className={styles.rowFact}
+                            key={`${span.snapshot_id}-${String(span.start)}`}
+                          >
+                            “{span.excerpt}”
+                          </p>
+                        ))}
+                      </li>
+                    ))}
+                  </ul>
+                  {analysedView.unknowns.length === 0 ? null : (
+                    <p className={styles.hint}>
+                      The analysis left {analysedView.unknowns.length} point
+                      {analysedView.unknowns.length === 1 ? "" : "s"} open:{" "}
+                      {analysedView.unknowns.join(" ")}
+                    </p>
+                  )}
+                </div>
+              </div>
+            ) : null}
+          </StepPanelTransition>
+        </div>
       </div>
 
       <div className={styles.field}>
