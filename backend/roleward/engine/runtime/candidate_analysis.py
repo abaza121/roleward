@@ -1220,16 +1220,20 @@ def _proposal_set(
     )
 
 
-def _skill_label(skill_id: str) -> str:
+def skill_label(skill_id: str) -> str:
     """Return the readable label of one canonical skill identifier.
+
+    A reviewed entry publishes its own label; an identifier the catalog does not publish — a slug
+    the analyst minted from the obligation's own words — has no label to look up, so it is derived
+    here and nowhere else. The gap surface, the review target and the requirement read the same
+    words for the same identifier.
 
     Args:
         skill_id: D-04 identifier such as `skill:api-idempotency`.
 
     Returns:
         The identifier's own words: the prefix removed, hyphens read as spaces and the first letter
-        capitalised. It is the one derivation used wherever a finding shows a skill the reviewed
-        catalog does not publish a label for.
+        capitalised. `skill:api-idempotency` reads `Api idempotency`.
     """
     words = skill_id.removeprefix("skill:").replace("-", " ")
     return words[:1].upper() + words[1:]
@@ -1254,5 +1258,5 @@ def _reviewed_label(seed: SeedCatalog, skill: str) -> str:
     """
     entry = seed.by_id.get(skill)
     if entry is None:
-        return _skill_label(skill)
+        return skill_label(skill)
     return entry.label

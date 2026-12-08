@@ -221,6 +221,7 @@ from roleward.engine.ports.topic_research import (
 from roleward.engine.runtime import candidate_analysis, gap_analysis, job_analysis
 from roleward.engine.runtime.analysis_reuse import CompatibilityPins
 from roleward.engine.runtime.candidate_analysis import (
+    skill_label as _skill_label,
     ANALYSE_CANDIDATE,
     ANALYSIS_POLICY_VERSION,
     CandidateAnalysis,
@@ -4423,9 +4424,10 @@ def _requirement_findings(
     The record is the authority: its identifier, its version and its catalog-validated
     `mapped_skill_ids` are read from the store, and one finding is pinned per mapped skill so a
     record that involves several reviewed skills is analysed once for each rather than guessed at.
-    The reviewed decision is the resolver's answer for that skill's own published label, which is
-    the surface the catalog claims; a record that maps no skill, a skill the pinned catalog does
-    not publish, or a label the catalog does not answer with exactly that entry is refused.
+    The reviewed decision is the resolver's answer for that skill's own label, which is the
+    surface the catalog claims; a record that maps no skill is refused, and a mapped identifier the
+    pinned catalog does not publish keeps a label derived from the identifier itself rather than
+    refusing the run, because the analyst may now mint one.
 
     Args:
         records: Current requirement records the scope holds, in the store's order.
@@ -4437,8 +4439,8 @@ def _requirement_findings(
         One finding per requirement record and mapped skill, in record and skill order.
 
     Raises:
-        ValidationFailure: `INVALID_DOCUMENT` when a record of this snapshot maps no skill, names a
-            skill the pinned version does not publish, or is not answered by one reuse of it.
+        ValidationFailure: `INVALID_DOCUMENT` when a record of this snapshot maps no skill, or when a
+            mapped surface is not answered by one reuse of it.
     """
     findings: list[RequirementFindingInput] = []
     for record in records:
@@ -4450,13 +4452,10 @@ def _requirement_findings(
                 ErrorCode.INVALID_DOCUMENT, GAP_RECORD_MESSAGE, details={"field": "job_run_id"}
             )
         for skill_id in requirement.mapped_skill_ids:
-            label = labels.get(skill_id)
-            if label is None:
-                raise ValidationFailure(
-                    ErrorCode.INVALID_DOCUMENT,
-                    GAP_MAPPING_MESSAGE,
-                    details={"field": "job_run_id"},
-                )
+            # A reviewed entry publishes its own label; a slug the analyst minted from the
+            # obligation's own words has none to look up, so its label is derived from the
+            # identifier. The decision then records that surface as the run's own proposal.
+            label = labels.get(skill_id) or _skill_label(skill_id)
             findings.append(
                 RequirementFindingInput(
                     requirement_id=record.record_id,
