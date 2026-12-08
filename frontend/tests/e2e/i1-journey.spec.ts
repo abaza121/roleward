@@ -1401,10 +1401,26 @@ async function savePastedInputs(
 }
 
 /**
+ * Activates the two saved inputs the review reads, in the order the page offers them.
+ *
+ * The page opens its experience step only after an advert activation and reveals its start control
+ * only after an experience activation, so every test that starts an analysis performs both
+ * activations instead of reaching for a control the page has not offered yet. Each activation is a
+ * click on the option: the newest saved input is already rendered selected, so `check()` would skip
+ * a control that is selected but not yet activated, and the step would stay uncommitted.
+ * @param page The browser page under test.
+ */
+async function activateSavedInputs(page: Page): Promise<void> {
+  await page.getByRole("radio", { name: /Pasted job advert/u }).click();
+  await page.getByRole("radio", { name: /Pasted experience/u }).click();
+}
+
+/**
  * Starts the three analyses and waits for both authoritative result panels.
  * @param page The browser page under test.
  */
 async function startAnalyses(page: Page): Promise<void> {
+  await activateSavedInputs(page);
   await page.getByRole("button", { name: "Start the analyses" }).click();
   await expect(
     page.getByRole("status").filter({ hasText: "All three analyses finished" }),
@@ -2058,6 +2074,16 @@ test("completes the journey with the keyboard alone and moves focus to the error
   await expect(
     page.getByRole("heading", { level: 1, name: "Review the analysis" }),
   ).toBeVisible();
+
+  // Act: the two saved inputs the page defaults to are committed from the keyboard alone. The page
+  // renders each option already selected, and a checked radio reports no activation event, so the
+  // commit is the option's own button: Tab reaches it and Enter is the activation every browser
+  // dispatches for a native button. Pressing it commits that saved snapshot and opens the next step.
+  await tabTo(page, page.getByRole("button", { name: /Use this advert/u }));
+  await page.keyboard.press("Enter");
+  await tabTo(page, page.getByRole("button", { name: /Use this experience/u }));
+  await page.keyboard.press("Enter");
+
   await tabTo(page, page.getByRole("button", { name: "Start the analyses" }));
   await page.keyboard.press("Enter");
   await expect(page.getByRole("region", { name: "Candidate mappings" })).toBeVisible();
@@ -2172,6 +2198,7 @@ test("has no critical or serious axe violations in its default, empty, needs-inp
   server.inputs = [jobInput(), candidateInput()];
   server.jobOutcome = "needs_input";
   await page.goto("/app/journey/review");
+  await activateSavedInputs(page);
   await page.getByRole("button", { name: "Start the analyses" }).click();
   await expect(
     page.getByText("The job advert analysis needs input", { exact: true }),
@@ -2184,6 +2211,7 @@ test("has no critical or serious axe violations in its default, empty, needs-inp
   server.jobOutcome = "complete";
   server.startFailure = true;
   await page.goto("/app/journey/review");
+  await activateSavedInputs(page);
   await page.getByRole("button", { name: "Start the analyses" }).click();
   await expect(
     page.getByRole("heading", { name: "The job advert analysis could not continue" }),
