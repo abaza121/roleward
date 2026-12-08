@@ -87,8 +87,8 @@ CV and the state most likely to be already held.
 ### 3. An `assisted_validated` demonstration tier
 
 - **What changes.** A hints-assisted attempt whose every required criterion was met becomes
-  `assisted_validated`. It may support `demonstrated` at a narrower stated scope, labelled as
-  assisted wherever that state is read.
+  `assisted_validated`. It may support `demonstrated` at the scope the assessor stated, which the
+  assisted tier never widens, labelled as assisted wherever that state is read.
 - **What it preserves.** Independence remains the stronger claim: an unassisted pass still reaches
   the full scope, and an assisted result never widens the scope it was recorded at. The projection
   stays deterministic and stays rebuilt at a watermark (ADR-009); the runtime, not the model, decides
@@ -149,11 +149,10 @@ CV and the state most likely to be already held.
 
 ## Status of the implementation
 
-Decisions 1, 2 and 4 are implemented end to end on `milestone-relax-restrictions`, and decision 3
-is implemented in the contract and in the eligibility gate while nothing yet mints its tier. Each
-paragraph below states what the repository does now, checked against the code at the head of that
-branch; the part of a decision that is not implemented is named where it belongs rather than left
-for a reader to infer.
+Decisions 1, 2, 3 and 4 are implemented end to end on `milestone-relax-restrictions`. Each paragraph
+below states what the repository does now, checked against the code at the head of that branch, and
+names the part of a decision that is deliberately not implemented where it belongs rather than
+leaving a reader to infer it.
 
 **Decision 1 is implemented on `milestone-relax-restrictions`.** `PATH_POLICY_VERSION` moves to
 `path-policy/v2`, whose step table gives an `unknown` goal-gap target the leading `validate` step
@@ -175,24 +174,26 @@ document and the live code still agree. The vocabulary is reachable end to end: 
 records as its `prompt_version`, and the review view words a `suspected` class as a request for a
 check rather than as a finding.
 
-**Decision 3 is implemented at the contract and in the eligibility gate; the tier is not yet
-minted.** The evidence record gains a closed `DemonstrationTier` with `independent` and
-`assisted_validated`, defaulting to `independent`, and a model validator refuses the assisted tier
-on any record whose assistance is not `hints`, whose direction is not `supports`, or whose method is
-not already in `DEMONSTRATION_METHODS`. A direct solution, a self-report, a CV export and a
-completion therefore cannot carry it; `INDEPENDENT_ASSISTANCE_LEVELS` is unchanged, so an unlabelled
-hints record still cannot demonstrate. `can_support_demonstration` is the only place that decides
-eligibility and `goal_gap._demonstrates` reads it rather than restating an assistance rule, so the
-gap follows the same answer. Acceptance changes no field: the record keeps the scope the assessor
-stated, which the assisted tier never widens. The record's published bytes change in
-`schema/v1/Evidence.json`, which is the recorded contract decision the two frozen v1 digests were
-revised for, and nothing scores a rubric, versions the policy or projects a state differently.
-`openapi.json` and the generated client are byte-identical because no API document carries the
-record. **What is missing:** the runtime that mints evidence from an accepted evaluation still
-leaves the tier at its `independent` default, so no accepted evaluation currently produces an
-`assisted_validated` record and a hints-assisted pass cannot demonstrate. The relaxation is
-available to a caller that records the tier; deciding which accepted evaluations earn it is the
-remaining work, and until it lands the behaviour a learner sees is unchanged.
+**Decision 3 is implemented on `milestone-relax-restrictions`.** The evidence record gains a closed
+`DemonstrationTier` with `independent` and `assisted_validated`, defaulting to `independent`, and a
+model validator refuses the assisted tier on any record whose assistance is not `hints`, whose
+direction is not `supports`, or whose method is not already in `DEMONSTRATION_METHODS`. A direct
+solution, a self-report, a CV export and a completion therefore cannot carry it;
+`INDEPENDENT_ASSISTANCE_LEVELS` is unchanged, so an unlabelled hints record still cannot demonstrate.
+`can_support_demonstration` is the only place that decides eligibility and `goal_gap._demonstrates`
+reads it rather than restating an assistance rule, so the gap follows the same answer. The tier is
+minted where every accepted evidence record is built: `_evidence_for_objective` asks
+`demonstration_tier_for`, which returns `assisted_validated` only when the evaluation's own published
+aggregate is `met`, the direction supports the claim, the attempt's assistance is `hints` and the
+submitted method is one a rubric can judge, and `independent` in every other case. The aggregate is
+the value the rubric fold already computed, so nothing is rescored. Acceptance changes no field: the
+record keeps the scope the assessor stated, which the assisted tier never widens. The record's
+published bytes change in `schema/v1/Evidence.json`, which is the recorded contract decision the
+frozen v1 digest was revised for, and nothing scores a rubric, versions the policy or projects a
+state differently. `openapi.json` and the generated client are byte-identical because no API document
+carries the record. **What a decision does not implement:** no separate follow-up attempt is
+scheduled after an assisted pass, so the stronger independent claim is available on request rather
+than required; that scheduling belongs to the adaptive planner, not to this decision.
 
 **Decision 4 is implemented on `milestone-relax-restrictions`.** Plan generation reads the journey's
 materialised lessons through a journey-scoped lesson query (no new table or migration) and renders

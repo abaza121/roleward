@@ -3615,13 +3615,14 @@ class _MountedSurfaces:
 
 #: Prompt version each task pins in a live deployment.
 #:
-#: The v2 assets are the ones whose output contract is written against the proposal model the
+#: Each task pins the newest version whose output contract is written against the proposal model the
 #: runtime validates now: an exact field list, no unknown field, booleans spelled as booleans. The
-#: tasks without a v2 asset keep v1. The fixture composition keeps its own pins, because its
-#: recorded responses are frozen at v1 and the offline corpus is what makes those runs reproducible;
-#: the gap analyst is the one task whose two pins differ, so a live deployment loads its v2
-#: prompt (ADR-017 decision 2's `suspected` is otherwise unreachable) while a scripted run replays
-#: the v1 response the manifest records.
+#: planner pins v5, which adds the taught-objective context (ADR-017 decision 4); the gap analyst
+#: pins v2, which adds the sixth classification (decision 2). The remaining tasks pin v2, and the
+#: ones with no such asset keep v1. The fixture composition keeps its own pins, because its
+#: recorded responses are frozen and the offline corpus is what makes those runs reproducible; the
+#: gap analyst is the one task whose two pins differ, so a live deployment loads its v2 prompt while
+#: a scripted run replays the v1 response the manifest records.
 LIVE_TASK_PROMPT_VERSIONS: Final[Mapping[str, str]] = {
     job_analysis.TASK: ANALYST_PROMPT_VERSION,
     candidate_analysis.CANDIDATE_TASK: ANALYST_PROMPT_VERSION,

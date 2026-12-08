@@ -671,9 +671,9 @@ function gapsDocument(): Schemas["AnalyseGapsResult"] {
 }
 
 /**
- * Builds the stored version-2 analysis document a saved-review read reports.
+ * Builds the stored version-3 analysis document a saved-review read reports.
  * @param gapId `gap:<uuid7>` identifier of the analysis.
- * @returns The stored analysis at contract version 2.
+ * @returns The stored analysis at contract version 3.
  */
 function gapAnalysisOf(gapId: string): Schemas["GapAnalysis"] {
   const finding = findingOf(gapId);
