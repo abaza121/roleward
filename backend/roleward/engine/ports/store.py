@@ -102,7 +102,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Annotated, ClassVar, Final, Protocol, cast
+from typing import Annotated, ClassVar, Final, Literal, Protocol, cast
 
 from pydantic import Field, StringConstraints
 
@@ -489,10 +489,26 @@ class CapturedSourceRecord(StrictModel):
 #: which contract a payload belongs to, because a guess would decode one record as another.
 
 
-class GapRecordModel:
-    """Registry entry for the `gap:` identifier space, which two contract versions share.
+#: The earlier gap-analysis contract version this store still decodes (ADR-017 decision 2).
+#:
+#: Version 3 of `GapAnalysis` is a strict superset of version 2: it adds `suspected` to the closed
+#: `GapClassification` vocabulary and adds no field, required or otherwise, so every version-2
+#: payload is also a valid version-3 payload. The tolerance is deliberately narrow. It names one
+#: earlier version of one record whose two documents were compared, rather than a rule that any
+#: declared version decodes as the newest one, so a version this store has no such relation to —
+#: version 1's `GapRecord` shape, version 4 and beyond — is still refused.
+_LEGACY_GAP_ANALYSIS_SCHEMA_VERSION: Final[Literal[2]] = 2
 
-    `GapRecord` and `GapAnalysis` are two schema versions of one record, so the stored record type
+#: Contract versions `GapRecordModel` decodes as `GapAnalysis`: the tolerant pair and no others.
+_GAP_ANALYSIS_VERSIONS: Final[frozenset[int]] = frozenset(
+    {_LEGACY_GAP_ANALYSIS_SCHEMA_VERSION, GAP_ANALYSIS_SCHEMA_VERSION}
+)
+
+
+class GapRecordModel:
+    """Registry entry for the `gap:` identifier space, which three contract versions share.
+
+    `GapRecord` and `GapAnalysis` are schema versions of one record, so the stored record type
     cannot select between them; the contract version the stored payload declares does. This entry
     is the only place that choice is made, which is why the identifier space can gain a version
     without a second record type, a second `record_id` or a database migration.
@@ -511,7 +527,9 @@ class GapRecordModel:
                 is unvalidated JSON until a model has accepted it.
 
         Returns:
-            `GapRecord` for a version-1 payload and `GapAnalysis` for a version-2 one.
+            `GapRecord` for a version-1 payload and `GapAnalysis` for a version-2 or version-3
+            one. A version-2 payload decodes through the version-3 model because version 3 only
+            widens a closed enum; see `_decode_gap_analysis`.
 
         Raises:
             InvalidDocumentFailure: If the payload is not an object, declares no positive integer
@@ -523,14 +541,51 @@ class GapRecordModel:
         declared = _declared_schema_version(payload)
         if declared == CONTRACT_SCHEMA_VERSION:
             return GapRecord.model_validate(payload)
-        if declared == GAP_ANALYSIS_SCHEMA_VERSION:
-            return GapAnalysis.model_validate(payload)
+        if declared in _GAP_ANALYSIS_VERSIONS:
+            return _decode_gap_analysis(payload, declared=declared)
         raise InvalidDocumentFailure(
             "the stored gap record declares a contract version this store does not decode; a gap "
-            f"decodes as version {CONTRACT_SCHEMA_VERSION} (GapRecord) or version "
-            f"{GAP_ANALYSIS_SCHEMA_VERSION} (GapAnalysis)",
+            f"decodes as version {CONTRACT_SCHEMA_VERSION} (GapRecord) or as version "
+            f"{_LEGACY_GAP_ANALYSIS_SCHEMA_VERSION} to {GAP_ANALYSIS_SCHEMA_VERSION} "
+            "(GapAnalysis)",
             field="schema_version",
         )
+
+
+def _decode_gap_analysis(payload: object, *, declared: int) -> GapAnalysis:
+    """Decode one stored version-2 or version-3 gap analysis with the current record model.
+
+    Version 3 is a strict superset of version 2: it adds `suspected` to the closed
+    `GapClassification` vocabulary and adds no field, required or otherwise. Every version-2
+    document is therefore a version-3 document, and the current model is the correct decoder for
+    both; the narrower tolerance is stated on `_LEGACY_GAP_ANALYSIS_SCHEMA_VERSION`.
+
+    Args:
+        payload: Stored JSON payload of a `gap:` record, already proved to be an object.
+        declared: Contract version the payload declared, already read from it.
+
+    Returns:
+        The analysis, stamped with the version its stored bytes declare rather than with the
+        current one. The stamp is what keeps the payload's canonical form — and with it the row's
+        stored content hash — exactly as written, because the adapter re-hashes the decoded payload
+        and reports a mismatch as a row changed outside the store. The rest of the record is the
+        current contract's either way: a version-2 payload carries no field the version-3 model
+        lacks, and the one member it leaves out of the enum is the version-3 addition.
+
+    Raises:
+        ValidationError: If the payload does not match the current record's shape; the adapter
+            reports it as the same typed document failure.
+    """
+    current = cast(Mapping[object, object], payload)
+    analysis = GapAnalysis.model_validate(
+        {**current, "schema_version": GAP_ANALYSIS_SCHEMA_VERSION}
+    )
+    if declared == GAP_ANALYSIS_SCHEMA_VERSION:
+        return analysis
+    # `GapAnalysis.schema_version` is the current version's literal, so an earlier declared version
+    # is restored after validation instead of being re-validated: re-stamping the payload would
+    # change the bytes the stored hash covers and read as tampering.
+    return analysis.model_copy(update={"schema_version": declared})
 
 
 def _declared_schema_version(payload: object) -> int:

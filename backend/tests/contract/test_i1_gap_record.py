@@ -81,6 +81,7 @@ from roleward.engine.ports.store import (
     RECORD_MODELS,
     InvalidDocumentFailure,
     RecordType,
+    payload_content_hash,
     record_type_of,
 )
 
@@ -797,13 +798,23 @@ def test_the_mapping_reference_names_its_edge_exactly() -> None:
 
 
 def test_the_store_decodes_a_gap_by_its_declared_schema_version() -> None:
-    """One record type, two contract versions: the payload's version selects the model."""
+    """One record type, three versions: the payload's declared version selects the model."""
     entry = RECORD_MODELS[RecordType.GAP]
     v1 = _v1_record().model_dump(mode="json")
     analysis = _analysis().model_dump(mode="json")
+    # A version-2 payload is the version-3 document minus the member version 3 added, so the current
+    # model decodes it and the record keeps the version its own bytes declare.
+    earlier = {**analysis, "schema_version": 2}
 
     assert isinstance(entry.model_validate(v1), GapRecord)
-    assert isinstance(entry.model_validate(analysis), GapAnalysis)
+    decoded = entry.model_validate(analysis)
+    assert isinstance(decoded, GapAnalysis)
+    assert decoded.schema_version == GAP_ANALYSIS_SCHEMA_VERSION
+    tolerant = entry.model_validate(earlier)
+    assert isinstance(tolerant, GapAnalysis)
+    # The version is read from the payload's own bytes rather than from the annotated field, which
+    # states the current version for a payload the store writes today.
+    assert tolerant.model_dump(mode="json") == earlier
 
     for payload in (
         {**analysis, "schema_version": 4},
@@ -1239,20 +1250,72 @@ def test_a_v2_analysis_and_a_claim_round_trip_through_the_scoped_store(
     assert stored_claim.record_type is RecordType.CLAIM
 
     # A stored payload whose declared version the store does not decode is refused, not guessed.
+    future = {**_analysis().model_dump(mode="json"), "schema_version": 4}
     with write_transaction(engine) as connection:
         connection.execute(
             sa.insert(RECORDS).values(
                 record_id=UNKNOWN_VERSION_GAP_ID,
                 version=1,
                 record_type=RecordType.GAP.value,
-                schema_version=3,
+                schema_version=4,
                 owner_id=OWNER_ID,
                 journey_id=None,
-                payload={**_analysis().model_dump(mode="json"), "schema_version": 3},
-                content_hash="0" * 64,
+                payload=future,
+                # A hash that matches the stored bytes, so the refusal can only be the version.
+                content_hash=payload_content_hash(future),
                 created_at=COMMIT_TIME.isoformat(),
                 superseded_by=None,
             )
         )
-    with pytest.raises(InvalidDocumentFailure):
+    with pytest.raises(InvalidDocumentFailure) as refused:
         store.read(scope, UNKNOWN_VERSION_GAP_ID)
+    assert dict(refused.value.details)["field"] == "schema_version"
+
+
+def test_a_stored_version_2_analysis_decodes_without_rewriting_its_bytes(
+    engine: Engine, store: SqliteRecordStore
+) -> None:
+    """A row an earlier gap contract wrote stays readable, at the version its bytes declare.
+
+    Version 3 only added a member to a closed enum, so this is the one earlier document the current
+    model decodes; the payload is returned exactly as stored so the row's content hash still
+    verifies, and the version-1 record beside it keeps decoding as `GapRecord`.
+    """
+    scope = Scope(owner_id=OWNER_ID, journey_id=None)
+    current = _analysis()
+    earlier = {**current.model_dump(mode="json"), "schema_version": 2}
+    v1_payload = _v1_record().model_dump(mode="json")
+    for record_id, schema_version, payload in (
+        (GAP_ID, 2, earlier),
+        (UNKNOWN_VERSION_GAP_ID, CONTRACT_SCHEMA_VERSION, v1_payload),
+    ):
+        with write_transaction(engine) as connection:
+            connection.execute(
+                sa.insert(RECORDS).values(
+                    record_id=record_id,
+                    version=1,
+                    record_type=RecordType.GAP.value,
+                    schema_version=schema_version,
+                    owner_id=OWNER_ID,
+                    journey_id=None,
+                    payload=payload,
+                    content_hash=payload_content_hash(payload),
+                    created_at=COMMIT_TIME.isoformat(),
+                    superseded_by=None,
+                )
+            )
+
+    decoded = store.read(scope, GAP_ID)
+    assert isinstance(decoded.payload, GapAnalysis)
+    # The row states its own version twice, and the two agree: nothing was re-stamped in place.
+    assert (decoded.schema_version, decoded.payload.schema_version) == (2, 2)
+    assert decoded.payload.model_dump(mode="json") == earlier
+    assert decoded.payload.model_dump(exclude={"schema_version"}) == current.model_dump(
+        exclude={"schema_version"}
+    )
+
+    # The version-1 path is untouched: the same entry still routes version 1 to `GapRecord`.
+    legacy = store.read(scope, UNKNOWN_VERSION_GAP_ID)
+    assert isinstance(legacy.payload, GapRecord)
+    assert legacy.schema_version == CONTRACT_SCHEMA_VERSION
+    assert legacy.payload.model_dump(mode="json") == v1_payload
