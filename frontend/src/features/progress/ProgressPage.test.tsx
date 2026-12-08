@@ -819,16 +819,24 @@ describe("ProgressPage", () => {
   });
 
   it("announces the coverage read's refusal while the recommendation stays readable", async () => {
-    // Arrange
+    // Arrange: the refusal answers a moment after the recommendation, which is the order the page
+    // produces because the coverage read waits for the plan-pinned progress report. The delay keeps
+    // the wait below honest on a fast machine, where an immediate answer would race the assertion.
     renderPage({
       coverageStubs: [
         {
           path: READINESS_PATH,
           respond: () =>
-            jsonResponse(
-              401,
-              failureBody("UNAUTHENTICATED", "Sign in again.", { retryable: false }),
-            ),
+            new Promise<Response>((resolve) => {
+              setTimeout(() => {
+                resolve(
+                  jsonResponse(
+                    401,
+                    failureBody("UNAUTHENTICATED", "Sign in again.", { retryable: false }),
+                  ),
+                );
+              }, 25);
+            }),
         },
       ],
     });
@@ -837,10 +845,11 @@ describe("ProgressPage", () => {
     const panel = await recommendation();
     const evidence = await preparation();
 
-    // Assert the coverage region owns the announcement and the recommendation is untouched.
+    // Assert the coverage region owns the announcement and the recommendation is untouched. The
+    // heading is awaited, because the refusal settles after the region that will announce it.
     expect(within(panel).getByRole("heading", { level: 3, name: ACTIVITY_TITLE })).toBeDefined();
     expect(
-      within(evidence).getByRole("heading", {
+      await within(evidence).findByRole("heading", {
         level: 3,
         name: "The preparation evidence was refused",
       }),
