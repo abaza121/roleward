@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StepPanelTransition } from "./StepPanelTransition";
 import { StepRail } from "./StepRail";
@@ -57,8 +57,9 @@ async function readStylesheet(fileName: string): Promise<string | null> {
  * Two things jsdom cannot observe are checked where they are written instead. Layout at 375 px is a
  * stylesheet contract — a wrapping row, a 44 px target, no sideways scrolling — so those declarations
  * are read from the module sources. The View Transitions API does not exist in jsdom, which makes
- * every other test here the fallback rehearsal; the tests that cover the supported path install a
- * stand-in that queues the update callback the way the browser does.
+ * every test here the fallback rehearsal; the one that reaches the supported path installs a stand-in
+ * and proves that a reader who asked for stillness is never handed a cross-fade. The cross-fade
+ * contract itself is covered beside the component, in `StepPanelTransition.test.tsx`.
  */
 
 /** The narrow viewport the rail treats as a phone, written out so the test states the contract. */
@@ -83,20 +84,6 @@ type MediaAnswers = {
   readonly compact?: boolean;
   /** Whether the reduced-motion query matches. */
   readonly reducedMotion?: boolean;
-};
-
-/**
- * A stand-in for the browser's View Transitions API, with its update callback under test control.
- *
- * The real API captures the outgoing snapshot before it runs the update, which is the whole point of
- * the path; the stand-in therefore queues the callback instead of running it inline, so a test can
- * assert what is in the document at the moment the browser would take its snapshot.
- */
-type ViewTransitionProbe = {
-  /** How many transitions the wrapper has started. */
-  readonly starts: number;
-  /** Runs the queued update callback, the way the browser does once it has its snapshot. */
-  readonly runUpdate: () => void;
 };
 
 /**
@@ -130,20 +117,16 @@ function installMatchMedia(answers: MediaAnswers): void {
 /**
  * Installs the View Transitions API that jsdom does not implement.
  *
- * The transition object is a promise-only stub: these tests read the document and the calls the
- * wrapper made, never the animation the browser would play, and jsdom has no animation engine to
- * play it with.
- * @returns How many transitions were started and a way to run the queued update callback.
+ * The transition object is a promise-only stub: the test that installs it reads how many transitions
+ * the wrapper asked for, never the animation the browser would play, and jsdom has no animation
+ * engine to play one with.
+ * @returns How many transitions the wrapper has started.
  */
-function installViewTransitions(): ViewTransitionProbe {
-  const queued: (() => void)[] = [];
+function installViewTransitions(): { readonly starts: number } {
   let starts = 0;
 
-  document.startViewTransition = (callbackOptions?: unknown): ViewTransition => {
+  document.startViewTransition = (): ViewTransition => {
     starts += 1;
-    if (typeof callbackOptions === "function") {
-      queued.push(callbackOptions as () => void);
-    }
     return {
       ready: Promise.resolve(),
       updateCallbackDone: Promise.resolve(),
@@ -155,13 +138,6 @@ function installViewTransitions(): ViewTransitionProbe {
   return {
     get starts(): number {
       return starts;
-    },
-    runUpdate: (): void => {
-      const update = queued.shift();
-      if (update === undefined) {
-        throw new Error("the wrapper started no view transition to run");
-      }
-      update();
     },
   };
 }
@@ -699,92 +675,6 @@ describe("StepPanelTransition", () => {
     expect(panel?.hasAttribute("inert")).toBe(false);
     expect(panel?.getAttribute("aria-hidden")).toBeNull();
     expect(duplicatedIds(container)).toEqual([]);
-  });
-
-  it("cross-fades the real outgoing panel through the View Transitions API", () => {
-    const probe = installViewTransitions();
-    const { container, rerender } = render(
-      <StepPanelTransition activeKey="advert">
-        <h2>Advert</h2>
-        <input aria-label="Advert text" />
-      </StepPanelTransition>,
-    );
-    expect(container.firstElementChild?.getAttribute("data-transition")).toBe("view");
-
-    const outgoingField = screen.getByRole("textbox", { name: "Advert text" }) as HTMLInputElement;
-    fireEvent.change(outgoingField, { target: { value: "We need a data analyst" } });
-
-    rerender(
-      <StepPanelTransition activeKey="analysis">
-        <h2>Analysis</h2>
-        <input aria-label="Analysis text" />
-      </StepPanelTransition>,
-    );
-
-    // The wrapper handed the swap to the browser instead of swapping it behind the animation.
-    expect(probe.starts).toBe(1);
-
-    // Until the browser takes its snapshot, the outgoing panel is still the one in the document, with
-    // the value the reader typed: the snapshot is the real old DOM, not a second copy of it.
-    expect(panelKeys(container)).toEqual(["advert"]);
-    expect(screen.getByRole("textbox", { name: "Advert text" })).toBe(outgoingField);
-    expect(outgoingField.value).toBe("We need a data analyst");
-
-    act(() => {
-      probe.runUpdate();
-    });
-
-    // One panel, the incoming one, with no copy of the outgoing fields, ids or values beside it.
-    expect(panelKeys(container)).toEqual(["analysis"]);
-    expect(screen.getByRole("heading", { name: "Analysis" })).toBeTruthy();
-    expect(screen.queryByRole("textbox", { name: "Advert text" })).toBeNull();
-    expect(document.contains(outgoingField)).toBe(false);
-    expect(screen.getByRole("textbox", { name: "Analysis text" })).toHaveProperty("value", "");
-    expect(duplicatedIds(container)).toEqual([]);
-  });
-
-  it("collapses a burst of changes into one cross-fade of the step it ended on", () => {
-    const probe = installViewTransitions();
-    const { container, rerender } = render(
-      <StepPanelTransition activeKey="advert">
-        <h2>Advert</h2>
-      </StepPanelTransition>,
-    );
-
-    for (const [key, heading] of [
-      ["experience", "Experience"],
-      ["skills", "Skills"],
-      ["analysis", "Analysis"],
-    ] as const) {
-      rerender(
-        <StepPanelTransition activeKey={key}>
-          <h2>{heading}</h2>
-        </StepPanelTransition>,
-      );
-    }
-
-    // One transition for the burst, and the panel it swaps in is the one the burst ended on.
-    expect(probe.starts).toBe(1);
-    act(() => {
-      probe.runUpdate();
-    });
-
-    expect(container.querySelectorAll("[data-step-key]")).toHaveLength(1);
-    expect(panelKeys(container)).toEqual(["analysis"]);
-    expect(screen.queryByRole("heading", { name: "Experience" })).toBeNull();
-    expect(screen.queryByRole("heading", { name: "Skills" })).toBeNull();
-
-    // A change after the burst starts its own transition rather than joining the finished one.
-    rerender(
-      <StepPanelTransition activeKey="results">
-        <h2>Results</h2>
-      </StepPanelTransition>,
-    );
-    expect(probe.starts).toBe(2);
-    act(() => {
-      probe.runUpdate();
-    });
-    expect(panelKeys(container)).toEqual(["results"]);
   });
 
   it("changes the panel immediately when reduced motion is requested", () => {

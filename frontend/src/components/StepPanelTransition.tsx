@@ -1,6 +1,5 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { Component } from "react";
 import type { JSX, ReactNode } from "react";
-import { flushSync } from "react-dom";
 import { useMediaQuery } from "./useMediaQuery";
 import styles from "./StepPanelTransition.module.css";
 
@@ -39,16 +38,13 @@ export type StepPanelTransitionProps = {
   readonly statusMessage?: string;
 };
 
-/**
- * One panel together with the key it belongs to.
- *
- * Keeping the content with its key is what lets the wrapper hold the outgoing panel for the single
- * frame a view transition needs without ever pairing one step's key with another step's fields.
- */
-type PanelContent = {
-  /** The key the content was rendered under. */
-  readonly key: string;
-  /** The content the caller passed for that key. */
+/** Props of the one panel that is really in the document. */
+type LivePanelProps = {
+  /** Identity of the panel rendered here; a change of it is the logical step change. */
+  readonly panelKey: string;
+  /** Whether this environment may cross-fade the change with the View Transitions API. */
+  readonly crossFades: boolean;
+  /** The caller's live panel for that key: its heading, fields and actions. */
   readonly children: ReactNode;
 };
 
@@ -57,24 +53,30 @@ type PanelContent = {
  *
  * The transition is presentation only. The panel is inserted, focusable, readable and clickable on
  * the frame it becomes the current one, and no action waits for motion: the animation changes only
- * opacity and a 4 px offset, and nothing is deferred behind an animation event.
+ * opacity, and nothing is deferred behind an animation event.
  *
- * **Exactly one panel is in the document at any time.** The wrapper renders the active panel only, so
- * the outgoing content cannot hold focus, stay in the tab order or stay in the accessibility tree,
- * and its element ids never coexist with the incoming panel's, which would break the `htmlFor` and
- * `aria-labelledby` links of the live form. A re-render of the same key keeps this panel's instance,
- * and therefore the live field values inside it; a caller that must keep a draft across steps keeps
- * that draft above this wrapper.
+ * **Exactly one panel is in the document at any time, and it is always the caller's live subtree.**
+ * The wrapper renders the panel it was given for the key that is current, so the step change and the
+ * caller's own state change are one React commit: the outgoing content leaves the document on that
+ * commit and cannot hold focus, stay in the tab order or stay in the accessibility tree, the two
+ * panels' element ids never coexist, and the consumer's effects — a focus move to the destination
+ * heading, most of all — run against the incoming panel that is really there. A re-render of the
+ * same key keeps this panel's instance, and therefore the live field values inside it; a caller that
+ * must keep a draft across steps keeps that draft above this wrapper. No copy of the caller's
+ * children is ever rendered, held or replayed as the live tree, so no consumer handler can ever run
+ * against a stale panel and write an old answer back into a draft.
  *
  * Two motion paths carry that same contract:
  *
- * - **Supported browser (View Transitions API).** The previously committed panel is held for the
- *   pre-paint commit, then the key and its content are swapped together inside
- *   `document.startViewTransition`'s update callback. The browser snapshots the real outgoing panel
- *   and cross-fades it into the real incoming one, so no duplicate DOM copy, no duplicated id and no
- *   stale field value ever exists in the document. Only one transition is started per window and its
- *   callback reads the newest requested panel, so a burst of step changes animates once into the step
- *   the burst ended on instead of replaying the steps it passed through.
+ * - **Supported browser (View Transitions API).** The panel is replaced by the ordinary React commit
+ *   and the browser is asked for the cross-fade at the one moment it can still see the outgoing
+ *   panel: before that commit changes the document. Its old snapshot is therefore the real outgoing
+ *   panel, with the reader's real field values, and its new snapshot is the real incoming panel, so
+ *   no duplicate DOM copy, no duplicated id and no stale field value ever exists in the document.
+ *   The browser paints that cross-fade itself, over the two real panels; the wrapper only supplies
+ *   the panel's `view-transition-name`. Only one transition is started while one is playing, so a
+ *   burst of step changes never stacks animations, and the panel changes on each of those commits
+ *   regardless — the burst ends on the step it ended on whether or not the browser played anything.
  * - **CSS fallback (no View Transitions API, and every test environment).** The panel changes on the
  *   key's own commit, and the incoming panel fades in through a 180 ms CSS animation that the
  *   `prefers-reduced-motion: no-preference` query guards. No part of the step change depends on an
@@ -94,59 +96,6 @@ export function StepPanelTransition({
   const reducesMotion = useMediaQuery(REDUCED_MOTION_QUERY);
   const crossFades = !reducesMotion && supportsViewTransitions();
 
-  // The panel the caller asked for on this render.
-  const requested: PanelContent = { key: activeKey, children };
-
-  // The panel that is really in the document. It lags the request only on the view transition path.
-  const [committed, setCommitted] = useState<PanelContent>(requested);
-
-  // The newest request, read from the transition callback so a burst lands on the step it ended on.
-  const latest = useRef<PanelContent>(requested);
-
-  // The key of the transition already waiting to swap, so one change never starts a second one.
-  const starting = useRef<string | null>(null);
-
-  // The previous panel is held only while a supported transition is about to swap it out.
-  const holdsPrevious = crossFades && committed.key !== activeKey;
-  const shown = holdsPrevious ? committed : requested;
-
-  // On the CSS path nothing has to be held: the panel already changed on this commit, so the record
-  // of what is in the document is brought up to date during the render that changed it. This is the
-  // state adjustment React documents for keeping a previous value, and it re-renders before the DOM
-  // is touched, so no step is ever painted twice and no field is remounted.
-  if (!holdsPrevious && committed.key !== activeKey) {
-    setCommitted(requested);
-  }
-
-  // Record the request before the swap effect below reads it on the same commit.
-  useLayoutEffect(() => {
-    latest.current = requested;
-  });
-
-  useLayoutEffect(() => {
-    if (committed.key === activeKey) {
-      // Same step: the panel keeps its instance, so a draft inside it is never discarded.
-      return;
-    }
-    if (starting.current !== null) {
-      // A transition is already waiting; its callback reads the newest request, so starting another
-      // would only be skipped by the browser and cost the frame the reader is looking at.
-      return;
-    }
-    starting.current = activeKey;
-    document.startViewTransition(() => {
-      try {
-        // Reading the newest request here is what collapses a burst of changes into one visible swap.
-        flushSync(() => {
-          setCommitted(latest.current);
-        });
-      } finally {
-        // A consumer that throws while rendering must not leave the wrapper unable to swap again.
-        starting.current = null;
-      }
-    });
-  }, [activeKey, committed, crossFades]);
-
   return (
     <div
       className={styles.root}
@@ -158,16 +107,89 @@ export function StepPanelTransition({
       <p className={styles.status} role="status">
         {statusMessage ?? ""}
       </p>
-      {/*
-        The key mounts each logical step once, which restarts the CSS fade, and a re-render of the
-        same key keeps the panel's instance and the live form data inside it. On the view transition
-        path the key and the content are swapped together, never one ahead of the other.
-      */}
-      <div key={shown.key} className={styles.panel} data-step-key={shown.key}>
-        {shown.children}
-      </div>
+      <LivePanel crossFades={crossFades} panelKey={activeKey}>
+        {children}
+      </LivePanel>
     </div>
   );
+}
+
+/**
+ * The one panel in the document, which also asks the browser to cross-fade its replacement.
+ *
+ * A function component cannot run code between React producing its output and React changing the
+ * document, and the View Transitions API only cross-fades a change it captured both sides of.
+ * `getSnapshotBeforeUpdate` is the documented hook that runs at exactly that boundary: the document
+ * still shows the panel about to be replaced, so calling the API there gives the browser the real
+ * outgoing panel as its old snapshot, and React's own commit — not a deferred state update — supplies
+ * the real incoming panel as its new one. The class therefore exists for its timing, not for state:
+ * this is the same single-panel contract the fallback path has, with a cross-fade on top.
+ */
+class LivePanel extends Component<LivePanelProps, Record<string, never>, null> {
+  /**
+   * The transition this panel started and has not yet seen finish.
+   *
+   * One at a time is enough. The panel is replaced on every commit whether or not a transition runs,
+   * so a burst of changes already shows the newest answers; a second transition started during the
+   * first would only be skipped by the browser, and starting none keeps the frame it is painting.
+   */
+  private playing: ViewTransition | null = null;
+
+  /**
+   * Starts the cross-fade of the panel that is about to leave.
+   *
+   * Runs before React changes the document, which is the only moment the outgoing panel is still
+   * there for the browser to snapshot. The transition's own update callback changes nothing: by the
+   * time the browser takes its new snapshot, this commit has already put the destination panel in
+   * the document.
+   * @param previous The props of the previous commit, whose key says whether the step changed.
+   * @returns No remembered value; the document is read by the browser rather than by this component.
+   */
+  getSnapshotBeforeUpdate(previous: LivePanelProps): null {
+    if (previous.panelKey !== this.props.panelKey) {
+      this.crossFade();
+    }
+    return null;
+  }
+
+  /**
+   * Renders the caller's live panel for the current key, and nothing beside it.
+   *
+   * The key restarts the fallback fade on a step change and keeps the same instance — with the same
+   * live fields — when only the caller's data changed.
+   * @returns The one panel in the document.
+   */
+  render(): ReactNode {
+    return (
+      <div key={this.props.panelKey} className={styles.panel} data-step-key={this.props.panelKey}>
+        {this.props.children}
+      </div>
+    );
+  }
+
+  /**
+   * Asks the browser to cross-fade the change this commit is making.
+   *
+   * The panel is not marked busy, inert or hidden while it plays: the cross-fade is painted over the
+   * real panels, so focus, hit testing and the accessibility tree stay on the DOM the caller owns. A
+   * browser that is already playing a transition, or an environment whose preference asks for
+   * stillness, leaves the panel exactly where the commit put it.
+   */
+  private crossFade(): void {
+    if (!this.props.crossFades || this.playing !== null) {
+      return;
+    }
+    const transition = document.startViewTransition(() => undefined);
+    this.playing = transition;
+    void transition.finished
+      .catch(() => undefined)
+      .finally(() => {
+        // A transition the browser skipped rejects as well, so the next step may animate again.
+        if (this.playing === transition) {
+          this.playing = null;
+        }
+      });
+  }
 }
 
 /**
