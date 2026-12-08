@@ -17,6 +17,8 @@ import {
   readOnboardingDraft,
   writeOnboardingDraft,
 } from "./onboardingDraft";
+import { createAnswerCommitLedger } from "./onboardingAnswerCommit";
+import type { AnswerCommitIntent, AnswerCommitLedger } from "./onboardingAnswerCommit";
 import type { DraftAvailability, DraftGoal, DraftSkill, OnboardingDraft } from "./onboardingDraft";
 import {
   createPayloadOf,
@@ -76,12 +78,47 @@ function describeStep(step: OnboardingStepId): string {
 }
 
 /**
+ * Reads what keeps one step from being left, from the answers of that step alone.
+ *
+ * It takes the draft rather than reading the rail's state so a commit can ask the question about the
+ * answers the signal carries, a moment before those answers are on the screen. The account step
+ * answers it with nothing because its own action opens the session first, and the review step
+ * because its one action creates the journey.
+ * @param answers Draft whose current step is asked about.
+ * @returns One message per unanswered or invalid answer of that step.
+ */
+function stepBlockers(answers: OnboardingDraft): readonly string[] {
+  switch (answers.step) {
+    case "goal":
+      return validateGoalStep(answers.goal).map((entry) => entry.message);
+    case "skills":
+      return answers.skills.length > 0 && answers.skills.every((skill) => skill.level !== null)
+        ? []
+        : ["Choose at least one skill and say how you have used each of them."];
+    case "availability":
+      return validateAvailabilityStep(answers.availability).map((entry) => entry.message);
+    case "account":
+    case "review":
+      return [];
+  }
+}
+
+/**
  * The five-step onboarding rail (ADR-015; PRD US-25).
  *
  * **Steps, not a form.** One `h1`, an ordered step list where the current step carries
  * `aria-current="step"` and every current and completed step is also marked in words, and only Back
  * and Continue. There is no Save control anywhere: the durable parts are the skill profile committed
  * when the skills step is left, and the journey created by one action on the review step.
+ *
+ * **Advancement follows the committed answer, not a click.** Activating an option, pressing Enter in
+ * a field and leaving a field for the rest of the page all commit what is on the screen, and the rail
+ * moves on as soon as the committed step validates. Arrow-key traversal, an initial default, a
+ * hydrated draft, Back and focus alone never move it, and an incomplete answer stays exactly where
+ * the learner left it. `commitAnswers` holds that whole rule, including the ledger that makes the
+ * Enter and the blur after it one write, so no step component can advance itself. The Continue
+ * control stays for now because the skills step's profile commit and the rail's step marker are still
+ * driven from it — UX-09 removes it once nothing depends on it.
  *
  * **One landmark, two shapes.** Above 48rem the list sits beside the panel, unchanged. Below it the
  * count and the current task are stated above the form and the same list waits behind one labelled
@@ -140,10 +177,16 @@ export function OnboardingRail({ onComplete }: OnboardingRailProps): JSX.Element
 
   const summaryRef = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
+  // The element every step panel is rendered inside, so a blur that leaves a field can tell whether
+  // focus stayed on this step or moved out of it.
+  const panelRef = useRef<HTMLDivElement>(null);
   const skillsCommitRef = useRef<(() => void) | null>(null);
   const pendingCreate = useRef(false);
   const pendingKey = useRef<PendingCreate | null>(null);
   const knownOwner = useRef<string | null>(null);
+  // One ledger per mounted rail: it is what makes the Enter that leaves a field and the blur that
+  // follows it one intent, and what keeps a remount from resubmitting answers it merely restored.
+  const [commitLedger] = useState<AnswerCommitLedger>(createAnswerCommitLedger);
 
   const step = draft.step;
   const stepIndex = stepIndexOf(step);
@@ -243,29 +286,50 @@ export function OnboardingRail({ onComplete }: OnboardingRailProps): JSX.Element
   );
 
   /**
-   * Applies one change to the draft.
+   * Applies one change to the draft without claiming or forgetting a commit.
    *
-   * Editing clears the visible step messages, because those messages describe answers that are no
-   * longer on the screen; the answers themselves are never cleared.
+   * Editing and committing both end here, which is why it clears the visible step messages: those
+   * describe answers that are no longer on the screen. The answers themselves are never cleared.
    * @param update Members to replace on the draft.
    */
-  const changeDraft = useCallback((update: Partial<OnboardingDraft>): void => {
+  const applyDraft = useCallback((update: Partial<OnboardingDraft>): void => {
     setDraft((previous) => ({ ...previous, ...update }));
     setShowErrors(false);
     setCreateState({ kind: "idle" });
   }, []);
 
   /**
+   * Applies one edit to the draft.
+   *
+   * An edit is new information, so it forgets which answers were already committed: the same text
+   * typed again after a change is a new intent, not a repeat of the one already recorded.
+   * @param update Members to replace on the draft.
+   */
+  const changeDraft = useCallback(
+    (update: Partial<OnboardingDraft>): void => {
+      commitLedger.forget();
+      applyDraft(update);
+    },
+    [applyDraft, commitLedger],
+  );
+
+  /**
    * Moves the rail to one step with the draft's answers untouched, announcing the new step once.
    * @param target Step to show.
    */
-  const goToStep = useCallback((target: OnboardingStepId): void => {
-    setShowErrors(false);
-    setBackTo(step);
-    setDraft((previous) => ({ ...previous, step: target }));
-    setAnnouncement(describeStep(target));
-    setFocusTarget((previous) => ({ kind: "heading", count: previous.count + 1 }));
-  }, [step]);
+  const goToStep = useCallback(
+    (target: OnboardingStepId): void => {
+      // A step the learner returns to can be committed again: the answers are the same, but the
+      // decision to move on is new.
+      commitLedger.forget();
+      setShowErrors(false);
+      setBackTo(step);
+      setDraft((previous) => ({ ...previous, step: target }));
+      setAnnouncement(describeStep(target));
+      setFocusTarget((previous) => ({ kind: "heading", count: previous.count + 1 }));
+    },
+    [commitLedger, step],
+  );
 
   /**
    * Reports whether the current step's answers are complete.
@@ -274,19 +338,7 @@ export function OnboardingRail({ onComplete }: OnboardingRailProps): JSX.Element
    * answers the earlier steps already accepted.
    * @returns True when the rail may leave this step.
    */
-  const currentStepValid = useCallback((): boolean => {
-    switch (step) {
-      case "goal":
-        return validateGoalStep(draft.goal).length === 0;
-      case "skills":
-        return draft.skills.length > 0 && draft.skills.every((skill) => skill.level !== null);
-      case "availability":
-        return validateAvailabilityStep(draft.availability).length === 0;
-      case "account":
-      case "review":
-        return true;
-    }
-  }, [draft.availability, draft.goal, draft.skills, step]);
+  const currentStepValid = useCallback((): boolean => stepBlockers(draft).length === 0, [draft]);
 
   /**
    * Refuses the current step: shows its messages and moves focus to its summary.
@@ -295,6 +347,56 @@ export function OnboardingRail({ onComplete }: OnboardingRailProps): JSX.Element
     setShowErrors(true);
     setFocusTarget((previous) => ({ kind: "summary", count: previous.count + 1 }));
   }, []);
+
+  /**
+   * Commits one step's answers and moves the rail on when the answers allow it.
+   *
+   * This is the only path a step takes to the next one, and it decides five things in order:
+   *
+   * 1. **One intent, one write.** The ledger refuses a second signal about answers it has already
+   *    committed, so the Enter that leaves a field and the blur that follows it are one write and at
+   *    most one move.
+   * 2. **An arrow states a value and nothing more.** The committed value stays on the screen, the
+   *    rail does not move, and the intent is not spent: the activation or Enter that confirms the
+   *    arrowed value still advances.
+   * 3. **An incomplete answer never advances.** The step stays as it is with every edit still on the
+   *    screen; only an explicit `finish` shows the messages, because a learner still typing has not
+   *    asked to be corrected.
+   * 4. **Focus inside the step is not a decision to leave it.** A blur whose focus landed on another
+   *    control of the same step — another field, or the rail's own Back or Continue — commits
+   *    nothing, because the answers it would commit are already on the screen and saved; the leave
+   *    that really leaves the step is still a fresh intent.
+   * 5. **The move itself** happens only into a step that exists.
+   * @param update Answers the signal carries, merged over the draft on the screen.
+   * @param intent What the signal asks the rail to do.
+   */
+  const commitAnswers = useCallback(
+    (update: Partial<OnboardingDraft>, intent: AnswerCommitIntent): void => {
+      const answers: OnboardingDraft = { ...draft, ...update };
+      const panel = panelRef.current;
+      if (intent === "leave" && panel !== null && panel.contains(document.activeElement)) {
+        return;
+      }
+      if (intent !== "traverse" && !commitLedger.claim(answers)) {
+        return;
+      }
+      applyDraft(update);
+      if (intent === "traverse") {
+        return;
+      }
+      if (stepBlockers(answers).length > 0) {
+        if (intent === "finish") {
+          refuseStep();
+        }
+        return;
+      }
+      const next = ONBOARDING_STEPS[stepIndexOf(answers.step) + 1];
+      if (next !== undefined) {
+        goToStep(next.id);
+      }
+    },
+    [applyDraft, commitLedger, draft, goToStep, refuseStep],
+  );
 
   /**
    * Continues from the current step.
@@ -490,6 +592,9 @@ export function OnboardingRail({ onComplete }: OnboardingRailProps): JSX.Element
             onChange={(goal: DraftGoal) => {
               changeDraft({ goal });
             }}
+            onCommit={(goal: DraftGoal, intent: AnswerCommitIntent) => {
+              commitAnswers({ goal }, intent);
+            }}
             prefix={prefix}
             showErrors={showErrors}
             summaryRef={summaryRef}
@@ -521,6 +626,9 @@ export function OnboardingRail({ onComplete }: OnboardingRailProps): JSX.Element
             availability={draft.availability}
             onChange={(availability: DraftAvailability) => {
               changeDraft({ availability });
+            }}
+            onCommit={(availability: DraftAvailability, intent: AnswerCommitIntent) => {
+              commitAnswers({ availability }, intent);
             }}
             prefix={prefix}
             showErrors={showErrors}
@@ -579,6 +687,9 @@ export function OnboardingRail({ onComplete }: OnboardingRailProps): JSX.Element
         <button className={styles.secondaryButton} onClick={goBack} type="button">
           Back
         </button>
+        {/* TODO(UX-09): remove this fallback once the rail advances from the committed answer alone.
+            The skills step's profile commit is driven from it, and the step list's marker is still
+            read from the step this control moves, so it cannot go before that integration lands. */}
         <button
           className={styles.button}
           disabled={createState.kind === "creating"}
@@ -604,7 +715,7 @@ export function OnboardingRail({ onComplete }: OnboardingRailProps): JSX.Element
       </p>
       <div className={styles.layout}>
         {stepList()}
-        <div className={styles.panel}>
+        <div className={styles.panel} ref={panelRef}>
           <h2 className={styles.stepHeading} id={headingIds[step]} ref={headingRef} tabIndex={-1}>
             {stepLabelOf(step)}
           </h2>
