@@ -183,6 +183,13 @@ type OperationMembers = {
   readonly resultRunId?: string | null;
   /** Pinned inputs, which a reattach compares with the page's own selection. */
   readonly inputs?: readonly { readonly source_id: string; readonly version: number }[];
+  /**
+   * Absolute instant the server estimated this run's result, or undefined for a legacy document.
+   *
+   * Omitted by default, because the member is optional and an uncalibrated deployment omits it
+   * rather than publishing an empty value.
+   */
+  readonly estimatedFinishAt?: string;
 };
 
 /**
@@ -211,6 +218,11 @@ function reviewOperation(members: OperationMembers): AnalysisOperationSummary {
     retryable: members.retryable ?? false,
     error_code: members.errorCode ?? null,
     result_run_id: members.resultRunId ?? null,
+    // A legacy document publishes no estimate at all, so the optional member is added only when the
+    // script states one rather than being written as null on every fixture.
+    ...(members.estimatedFinishAt === undefined
+      ? {}
+      : { estimated_finish_at: members.estimatedFinishAt }),
   };
 }
 
@@ -962,6 +974,33 @@ async function expectAnnouncement(pattern: RegExp): Promise<void> {
     const statuses = screen.getAllByRole("status").map((element) => element.textContent ?? "");
     expect(statuses.some((text) => pattern.test(text))).toBe(true);
   });
+}
+
+/** The instant every estimate case starts the frozen clock the countdown reads at. */
+const ESTIMATE_START = Date.parse("2026-12-07T10:00:00.000Z");
+
+/** Accessible name of the one estimate the progress view renders, so it is findable as a unit. */
+const ESTIMATE_LABEL = "Remaining time";
+
+/**
+ * Writes the absolute instant a scripted estimate falls on.
+ * @param milliseconds Offset from {@link ESTIMATE_START} the estimated result is expected at.
+ * @returns The UTC instant the status route publishes.
+ */
+function instantAfter(milliseconds: number): string {
+  return new Date(ESTIMATE_START + milliseconds).toISOString();
+}
+
+/**
+ * Freezes the clock the countdown reads, so every remaining time this suite asserts is exact.
+ *
+ * Only `Date.now` is frozen: the page's real timers, waits and transports keep running, and a frozen
+ * reading makes the countdown's one-second redraw produce the same number rather than a value that
+ * depends on how long a case took.
+ * @param at Milliseconds since the epoch every clock reading reports.
+ */
+function frozenClock(at: number): void {
+  vi.spyOn(Date, "now").mockReturnValue(at);
 }
 
 /**
@@ -2665,6 +2704,194 @@ describe("AnalysisReviewPage", () => {
       expect(reviewFlowStepSentence(rail)).toBe(
         "Step 1 of 4: choose the saved job advert this analysis reads.",
       );
+    });
+  });
+
+  describe("the estimate the server published", () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it("test_shows_the_published_estimate_of_the_running_review", async () => {
+      // Arrange: a calibrated deployment, whose summary publishes the instant its result is
+      // expected at, and a status route that keeps reporting the same running operation.
+      frozenClock(ESTIMATE_START);
+      serve({
+        operationStart: () => queuedReview(),
+        operationStatus: () =>
+          jsonResponse(
+            200,
+            successBody(
+              reviewOperation({
+                state: "running",
+                revision: 2,
+                steps: bothChildrenRunning(),
+                estimatedFinishAt: instantAfter(90_000),
+              }),
+            ),
+          ),
+      });
+      renderRoute("/app/journey/review");
+
+      // Act
+      fireEvent.click(await chooseTheSavedInputs());
+
+      // Assert: exactly one estimate, derived from the published instant and the frozen clock.
+      const estimate = await screen.findByRole("group", { name: ESTIMATE_LABEL });
+      expect(estimate.textContent).toBe("Est. 1:30 left");
+      const progress = screen.getByRole("region", { name: "Analysis progress" });
+      expect(within(progress).getAllByRole("group", { name: ESTIMATE_LABEL })).toHaveLength(1);
+
+      // Assert: the number is not a proportion, and the published stages are still listed beside it.
+      expect(progress.textContent ?? "").not.toMatch(/\d+\s*%/u);
+      expect(progress.querySelector("progress")).toBeNull();
+      expect(within(progress).getAllByRole("listitem")).toHaveLength(3);
+      expect(
+        within(progress).getAllByRole("status").map((node) => node.textContent),
+      ).toContain("The advert is waiting for the model.");
+
+      // Assert: the countdown's own live region carries no number, so no second is announced.
+      expect(
+        within(progress)
+          .getAllByRole("status")
+          .filter((node) => (node.textContent ?? "").includes("Est.")),
+      ).toHaveLength(0);
+
+      // Assert: a further poll of the same operation and clock changes no visible time.
+      await waitFor(() => {
+        expect(screen.getByRole("group", { name: ESTIMATE_LABEL }).textContent).toBe(
+          "Est. 1:30 left",
+        );
+      });
+    });
+
+    it("test_keeps_the_stage_display_when_a_legacy_document_published_no_estimate", async () => {
+      // Arrange: a document from a deployment that published no member at all.
+      frozenClock(ESTIMATE_START);
+      serve({
+        operationStart: () => queuedReview(),
+        operationStatus: () =>
+          jsonResponse(
+            200,
+            successBody(reviewOperation({ state: "running", revision: 2, steps: bothChildrenRunning() })),
+          ),
+      });
+      renderRoute("/app/journey/review");
+
+      // Act
+      fireEvent.click(await chooseTheSavedInputs());
+      const progress = await progressRegionShowing("The advert is waiting for the model.");
+
+      // Assert: the stage display this page already had is unchanged, with no invented estimate.
+      expect(within(progress).queryByRole("group", { name: ESTIMATE_LABEL })).toBeNull();
+      expect(progress.textContent ?? "").not.toContain("Est.");
+      expect(within(progress).getAllByRole("status")).toHaveLength(1);
+    });
+
+    it("test_shows_no_estimate_for_a_review_pinned_to_another_selection", async () => {
+      // Arrange: the journey's latest review analysed another saved advert and published an instant
+      // of its own, so it is not this selection's operation.
+      frozenClock(ESTIMATE_START);
+      serve({
+        latestReview: () =>
+          jsonResponse(
+            200,
+            successBody(
+              reviewOperation({
+                state: "running",
+                revision: 2,
+                steps: bothChildrenRunning(),
+                inputs: [
+                  { source_id: "source:0190f3a0-d000-7000-8000-abcdefabcdef", version: 1 },
+                  { source_id: CANDIDATE_INPUT_ID, version: 1 },
+                ],
+                estimatedFinishAt: instantAfter(90_000),
+              }),
+            ),
+          ),
+      });
+      renderRoute("/app/journey/review");
+
+      // Act: the mount's reattach read answers with that other operation.
+      await findInputsStep();
+      await waitFor(() => {
+        expect(screen.getByRole("region", { name: "Analysis progress" })).toBeDefined();
+      });
+
+      // Assert: nothing was adopted, so another selection's instant is never shown as this one's.
+      const idle = screen.getByRole("region", { name: "Analysis progress" });
+      expect(within(idle).getByRole("status").textContent).toBe("No analysis has been started.");
+      expect(within(idle).queryByRole("group", { name: ESTIMATE_LABEL })).toBeNull();
+      expect(document.body.textContent ?? "").not.toContain("Est.");
+    });
+
+    it("test_stops_the_estimate_when_the_review_decides", async () => {
+      // Arrange: a running review counting down, whose next status read the server decides with one
+      // retryable outcome; the second read is held until the estimate has been read.
+      frozenClock(ESTIMATE_START);
+      let release: (response: Response) => void = () => {
+        throw new Error("the second status read was not held yet");
+      };
+      const held = new Promise<Response>((resolve) => {
+        release = resolve;
+      });
+      let reads = 0;
+      serve({
+        operationStart: () => queuedReview(),
+        operationStatus: () => {
+          reads += 1;
+          if (reads > 1) {
+            return held;
+          }
+          return jsonResponse(
+            200,
+            successBody(
+              reviewOperation({
+                state: "running",
+                revision: 2,
+                steps: bothChildrenRunning(),
+                estimatedFinishAt: instantAfter(60_000),
+              }),
+            ),
+          );
+        },
+      });
+      renderRoute("/app/journey/review");
+
+      // Act
+      fireEvent.click(await chooseTheSavedInputs());
+      expect(
+        (await screen.findByRole("group", { name: ESTIMATE_LABEL })).textContent,
+      ).toBe("Est. 1:00 left");
+
+      // Act: the server decides the attempt, still publishing the instant it published before.
+      await act(async () => {
+        release(
+          jsonResponse(
+            200,
+            successBody(
+              reviewOperation({
+                state: "failed",
+                revision: 3,
+                steps: experienceFailed(),
+                retryable: true,
+                errorCode: "PROVIDER_UNAVAILABLE",
+                estimatedFinishAt: instantAfter(60_000),
+              }),
+            ),
+          ),
+        );
+      });
+
+      // Assert: the decision ends the countdown, though the summary keeps publishing the instant.
+      await waitFor(() => {
+        expect(screen.queryByRole("group", { name: ESTIMATE_LABEL })).toBeNull();
+      });
+      const decided = screen.getByRole("region", { name: "Analysis progress" });
+      expect(decided.textContent ?? "").not.toContain("Est.");
+      expect(within(decided).getByRole("status").textContent).toBe("Your experience failed.");
+      // Assert: the region still offers the one explicit retry and sent none by itself.
+      expect(within(decided).getByRole("button", { name: "Try again" })).toBeDefined();
     });
   });
 });

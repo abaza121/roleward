@@ -42,6 +42,14 @@
  * or failed analysis therefore stays on Analysis with its own status, and the steps behind the current
  * one are the only ones called completed.
  *
+ * **The one estimate is the server's own instant.** When the deployment calibrated this operation,
+ * the summary it published carries an absolute UTC finish instant. The page does not measure or
+ * infer that instant: it hands the parsed deadline the shared model derived to the progress view,
+ * which renders one countdown for it while the operation is active, pauses it while a status read
+ * cannot be confirmed, and renders nothing once the attempt decides or its result is read. A legacy
+ * document that publishes no instant, and a summary pinned to another advert, therefore keep the
+ * stage display this page already had and gain no invented time.
+ *
  * Nothing here keeps the advert or the experience text: both live in this component's state only as
  * long as the field holds them, they are sent and forgotten, and a refusal clears no field.
  */
@@ -59,6 +67,8 @@ import type { GoalTemplate } from "../../api/goal";
 // `analysisProgress.ts` differs from this module's name only in casing, so a bare `AnalysisProgress`
 // specifier would resolve to that module first. TypeScript and Vite both map `.jsx` onto `.tsx`.
 import { AnalysisProgress } from "../analysis/AnalysisProgress.jsx";
+import { deadlineOf } from "../analysis/analysisProgress";
+import type { AnalysisDeadline } from "../analysis/analysisProgress";
 import { awaitJobRequirements, startJobAnalysis } from "./roleAnalysis";
 import type { RequirementStatement } from "./roleAnalysis";
 import { useAdvertProgress } from "./useAdvertProgress";
@@ -112,6 +122,16 @@ const FLOW_STEP_LABELS: Readonly<Record<GoalFlowStepId, string>> = {
 
 /** Accessible name of the rail, which is how a screen reader reaches the landmark. */
 const FLOW_RAIL_LABEL = "Advert analysis steps";
+
+/**
+ * Which attempt the estimate this page renders belongs to, as the progress model counts attempts.
+ *
+ * The model counts attempts so an explicit retry is kept apart from the attempt it replaced. This
+ * page holds exactly the summary it renders and offers no attempt counter of its own, and the model
+ * parses the estimate from that summary alone, so the deadline below states the operation on screen
+ * rather than a count this page would have to invent.
+ */
+const ESTIMATED_ATTEMPT = 1;
 
 /**
  * The one sentence each analysis state carries about the saved advert's committed requirements.
@@ -256,6 +276,42 @@ function flowProgressOf(
       // A result that is unreadable or belongs to another advert is not this advert's result, so the
       // Advert step stands until a document the page may use was read.
       return advertStepProgress(saved);
+  }
+}
+
+/**
+ * Reads the one estimate the advert flow may count down to, from the state it already renders.
+ *
+ * This states only which state of the shared progress model the page's own summary stands for; the
+ * model decides everything else. A `running` operation is that model's durable state, so its
+ * published instant counts down. A `timeout` is the model's reconnection, so the last instant is kept
+ * and paused while the status cannot be confirmed. Every other state of this page — idle, starting, a
+ * retryable or failed outcome, a committed result and an absent route — has nothing left to count
+ * down to, so no deadline is passed at all and the progress view renders no countdown.
+ * @param state The durable progress state this page shows, already dropped when it is foreign.
+ * @returns The parsed deadline, or undefined when this state has no estimate to render.
+ */
+function advertDeadline(state: AdvertProgressState): AnalysisDeadline | undefined {
+  switch (state.kind) {
+    case "running":
+      return deadlineOf({ kind: "durable", summary: state.summary, attempt: ESTIMATED_ATTEMPT });
+    case "timeout":
+      // A spent reconnection budget keeps the last summary and pauses its instant. The page states
+      // that reconnection in its own words and keeps no error code for it, and the model reads the
+      // estimate from the summary alone, so the failure recorded here is never shown as a code.
+      return deadlineOf({
+        kind: "reconnecting",
+        summary: state.summary,
+        failure: { code: null, retryable: true },
+        attempt: ESTIMATED_ATTEMPT,
+      });
+    case "idle":
+    case "starting":
+    case "retryable":
+    case "ready":
+    case "unavailable":
+    case "failed":
+      return undefined;
   }
 }
 
@@ -736,14 +792,15 @@ export function RoleIntake({
   // while the field is empty again, so an edited draft is never analysed as if it were that version.
   const advertDraftPending = advertText.trim() !== "";
 
-  // The flow the rail renders. A summary pinned to another advert is dropped here rather than shown
-  // beside this one, so the step a reader is told they are on is the advert they can see.
-  const progress = flowProgressOf(
-    advert,
-    summaryIsThisAdvert ? progressState : { kind: "idle" },
-    savedAdvertId,
-    analysedView,
-  );
+  // The durable state this page shows. A summary pinned to another advert is dropped here rather
+  // than shown beside this one, so neither the step a reader is told they are on nor the estimate
+  // beside it can describe an operation of another advert.
+  const durableView: AdvertProgressState = summaryIsThisAdvert
+    ? progressState
+    : { kind: "idle" };
+  const progress = flowProgressOf(advert, durableView, savedAdvertId, analysedView);
+  // The one estimate this advert's operation published, or nothing when it published none.
+  const deadline = advertDeadline(durableView);
   const currentStep = stepOfProgress(progress);
   // The steps behind the current one are the ones this flow has already asked the reader to answer,
   // so a step is completed exactly while the flow is past it.
@@ -939,11 +996,12 @@ export function RoleIntake({
                       </p>
                     ) : null}
                     {progress.kind === "running" && progressState.kind === "running" ? (
-                      <AnalysisProgress summary={progressState.summary} />
+                      <AnalysisProgress deadline={deadline} summary={progressState.summary} />
                     ) : null}
                     {progress.kind === "retryable" && progressState.kind === "retryable" ? (
                       <>
                         <AnalysisProgress
+                          deadline={deadline}
                           onRetry={retryProgress}
                           summary={progressState.summary}
                         />
@@ -956,7 +1014,7 @@ export function RoleIntake({
                     ) : null}
                     {progress.kind === "reconnecting" && progressState.kind === "timeout" ? (
                       <>
-                        <AnalysisProgress summary={progressState.summary} />
+                        <AnalysisProgress deadline={deadline} summary={progressState.summary} />
                         <p className={styles.hint}>
                           The analysis is still running on the server, and its progress could not be
                           read for a while. Reading the status again asks for one fresh check and
