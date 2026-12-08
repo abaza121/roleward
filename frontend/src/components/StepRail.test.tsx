@@ -366,6 +366,49 @@ describe("StepRail", () => {
     );
 
     expect(screen.getByRole("button", { name: "Change the Account answer" })).toBeTruthy();
+    // The visible word follows the caller's wording, so the name still contains what is on screen.
+    expect(screen.getByRole("button", { name: "Change the Account answer" }).textContent).toBe(
+      "Change",
+    );
+  });
+
+  it("paints the verb its own accessible name begins with, so no control hides its visible text", () => {
+    const steps: readonly StepRailStep[] = [
+      { id: "advert", label: "Advert", onEdit: () => undefined },
+      { id: "experience", label: "Experience", onEdit: () => undefined },
+    ];
+
+    // Arrange: the wording one surface supplies, which names the action without the default verb.
+    const { unmount } = render(
+      <StepRail
+        steps={steps}
+        activeStepId="experience"
+        completedStepIds={["advert"]}
+        label="Analysis review steps"
+        editActionLabel={(step) => `Reopen the ${step.label} step`}
+      />,
+    );
+
+    // Assert: each name still identifies its own step, and each shows the verb that name starts
+    // with, which is the label-in-name a reader who sees the word can speak.
+    const advert = screen.getByRole("button", { name: "Reopen the Advert step" });
+    const experience = screen.getByRole("button", { name: "Reopen the Experience step" });
+    expect(advert.textContent).toBe("Reopen");
+    expect(experience.textContent).toBe("Reopen");
+    for (const control of [advert, experience]) {
+      const name = control.getAttribute("aria-label") ?? "";
+      expect(name).toContain(control.textContent ?? "");
+    }
+    expect(advert.getAttribute("aria-label")).not.toBe(experience.getAttribute("aria-label"));
+    unmount();
+
+    // Assert: the default wording keeps its own verb and step, so no caller's name regressed it.
+    render(
+      <StepRail steps={steps} activeStepId="experience" completedStepIds={["advert"]} label="Setup" />,
+    );
+    const fallback = screen.getByRole("button", { name: "Edit Advert" });
+    expect(fallback.textContent).toBe("Edit");
+    expect(fallback.getAttribute("aria-label") ?? "").toContain(fallback.textContent ?? "");
   });
 
   it("paints the short label at 375 px and keeps the flow's order and state", () => {

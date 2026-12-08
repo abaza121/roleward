@@ -15,8 +15,13 @@ const COMPACT_RAIL_QUERY = "(max-width: 47.99rem)";
 /** The glyph painted on a completed step; the word beside it carries the same meaning. */
 const COMPLETED_MARK = "✓";
 
-/** The visible text of a step's edit control; its accessible name adds the step it edits. */
-const EDIT_TEXT = "Edit";
+/**
+ * The word a step's edit control paints when its accessible name names no action of its own.
+ *
+ * The visible text is otherwise the verb the control's own accessible name begins with, so the two
+ * cannot disagree.
+ */
+const DEFAULT_EDIT_TEXT = "Edit";
 
 /** Where one step stands in the flow. The value is also the item's `data-state`. */
 export type StepRailState = "completed" | "current" | "upcoming";
@@ -62,7 +67,13 @@ export type StepRailProps = {
   readonly completedStepIds?: readonly string[];
   /** Accessible name of the rail's navigation landmark, for example `Setup steps`. */
   readonly label: string;
-  /** Builds each edit control's name; the default is `Edit <label>`. */
+  /**
+   * Builds each edit control's accessible name; the default is `Edit <label>`.
+   *
+   * The word the control paints is the verb this name begins with, so the visible text is part of
+   * the accessible name (WCAG 2.5.3) whatever wording a consumer supplies, and the step stays named
+   * so two controls on one rail are never told apart only by position.
+   */
   readonly editActionLabel?: StepRailEditLabel;
 };
 
@@ -76,7 +87,9 @@ export type StepRailProps = {
  * so no state of a step is told apart from another by colour alone. Nothing scrolls sideways at
  * 375 px: the list wraps, labels break rather than widen the page, and the compact label keeps the
  * rows short. The narrower variant is also named in the markup as `data-compact`, so a stylesheet or
- * a test can tell which of the two label sets is on screen without measuring text.
+ * a test can tell which of the two label sets is on screen without measuring text. A step's edit
+ * control paints the verb its own accessible name begins with, so the visible text a reader sees is
+ * always part of the name assistive technology reads.
  * @param props Steps, the active and completed identifiers, and the rail's own name.
  * @returns A labelled navigation landmark holding the ordered step list.
  */
@@ -91,6 +104,9 @@ export function StepRail({
   const idPrefix = useId();
   const completed = new Set(completedStepIds);
   const editLabel = editActionLabel ?? defaultEditLabel;
+  // One name per control, read twice: it labels the button and it states the visible word, so the
+  // accessible name always contains the text a reader sees.
+  const editNameOf = (step: StepRailStep): string => editLabel(step);
 
   return (
     <nav className={styles.rail} aria-label={label} data-compact={compact ? "true" : "false"}>
@@ -125,9 +141,9 @@ export function StepRail({
                   type="button"
                   className={styles.edit}
                   onClick={step.onEdit}
-                  aria-label={editLabel(step)}
+                  aria-label={editNameOf(step)}
                 >
-                  {EDIT_TEXT}
+                  {visibleEditTextOf(editNameOf(step))}
                 </button>
               )}
             </li>
@@ -195,4 +211,19 @@ function labelOf(step: StepRailStep, compact: boolean): string {
  */
 function defaultEditLabel(step: StepRailStep): string {
   return `Edit ${step.label}`;
+}
+
+/**
+ * Reads the word one edit control paints, from the control's own accessible name.
+ *
+ * WCAG 2.5.3 (label in name) requires a control's visible text to be part of its accessible name, so
+ * the visible word is not a constant a caller's wording could contradict: it is the verb the name
+ * begins with, which is the action the name promises a reader. The default wording therefore paints
+ * `Edit`, and a caller that names the same action `Reopen the Advert step` paints `Reopen`.
+ * @param name The control's accessible name.
+ * @returns The word to paint; never empty, and always a prefix of the name.
+ */
+function visibleEditTextOf(name: string): string {
+  const [verb] = name.trim().split(/\s+/u);
+  return verb === undefined || verb === "" ? DEFAULT_EDIT_TEXT : verb;
 }
