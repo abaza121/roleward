@@ -123,7 +123,9 @@ export function StepPanelTransition({
  * still shows the panel about to be replaced, so calling the API there gives the browser the real
  * outgoing panel as its old snapshot, and React's own commit — not a deferred state update — supplies
  * the real incoming panel as its new one. The class therefore exists for its timing, not for state:
- * this is the same single-panel contract the fallback path has, with a cross-fade on top.
+ * this is the same single-panel contract the fallback path has, with a cross-fade on top. React only
+ * accepts that hook beside a `componentDidUpdate`, which this class defines as a no-op so the pair is
+ * complete rather than reported as a lifecycle error.
  */
 class LivePanel extends Component<LivePanelProps, Record<string, never>, null> {
   /**
@@ -150,6 +152,20 @@ class LivePanel extends Component<LivePanelProps, Record<string, never>, null> {
       this.crossFade();
     }
     return null;
+  }
+
+  /**
+   * Completes the lifecycle pair React requires beside a snapshot hook.
+   *
+   * The pair is deliberate, not vestigial: `getSnapshotBeforeUpdate` may only be used by a component
+   * that also defines this method, and React reports the unpaired definition as a lifecycle error
+   * when it validates the component on its first mount. There is nothing to do after the commit — the
+   * cross-fade was started before it and the browser paints over the document itself — so the body is
+   * empty on purpose and the panel still changes on this commit. The snapshot argument is unused for
+   * the same reason: nothing carried out of the previous document is read back here.
+   */
+  componentDidUpdate(): void {
+    // Intentionally empty: the snapshot hook's work is the transition start, not a post-commit read.
   }
 
   /**
