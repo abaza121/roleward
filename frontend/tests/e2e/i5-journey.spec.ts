@@ -407,28 +407,43 @@ test("test_a_learner_sets_up_with_the_rail_keyboard_only_and_keeps_the_draft_acr
   // The rail above this step groups "Site and account", whose `h2` also contains the word, so the
   // step heading is named exactly rather than by Playwright's default substring match.
   await expect(page.getByRole("heading", { level: 2, name: "Account", exact: true })).toBeVisible();
-  // A signed-in learner continues without re-authenticating, from the keyboard.
+  // A signed-in learner continues without re-authenticating, from the keyboard, and the move puts
+  // focus on the destination heading instead of leaving it on a control that has left the document.
   await tabTo(page, page.getByRole("button", { name: "Continue" }));
   await page.keyboard.press("Enter");
   await expect(page.getByRole("heading", { level: 2, name: "Goal" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 2, name: "Goal" })).toBeFocused();
 
   // Act: the goal step is answered with the keyboard only. A radio group is one tab stop, so the
-  // arrow key moves inside it rather than asking this walk for the second member directly.
+  // arrow key moves inside it rather than asking this walk for the second member directly, and a
+  // traversal states a value without being a decision to leave the step.
   const roleChoice = page.getByRole("radio", { name: "A role I am preparing for" });
   await tabTo(page, roleChoice);
   await page.keyboard.press("ArrowDown");
   await expect(page.getByRole("radio", { name: "A project I want to build" })).toBeChecked();
   await page.keyboard.press("ArrowUp");
   await expect(roleChoice).toBeChecked();
+  await expect(page.getByRole("heading", { level: 2, name: "Goal" })).toBeVisible();
   await tabTo(page, page.getByLabel("Short title"));
   await page.keyboard.type(JOURNEY_TITLE);
-  await tabTo(page, page.getByLabel("What reaching it looks like"));
-  await page.keyboard.type("Read stored evidence for one practice advert and publish a result.");
-  await tabTo(page, page.getByRole("button", { name: "Continue" }));
+  const outcome = page.getByLabel("What reaching it looks like");
+  await tabTo(page, outcome);
+  await page.keyboard.type("Read stored evidence for one practice advert");
+  // An unmodified Enter in this answer is a newline it keeps, so it is neither a commit nor a move.
   await page.keyboard.press("Enter");
+  await page.keyboard.type("and publish a repeatable result.");
+  const typedOutcome =
+    "Read stored evidence for one practice advert\nand publish a repeatable result.";
+  await expect(outcome).toHaveValue(typedOutcome);
+  await expect(page.getByRole("heading", { level: 2, name: "Goal" })).toBeVisible();
 
-  // Assert: the skills step mounted, and its first save will create the profile.
+  // Act: this step carries no Continue control any more — the committed answer moves the rail, and
+  // Ctrl with Enter is the explicit finish signal a text area offers in place of one.
+  await outcome.press("Control+Enter");
+
+  // Assert: the skills step mounted, and its arrival was announced rather than left silent.
   await expect(page.getByRole("heading", { level: 2, name: "Skills and experience" })).toBeVisible();
+  await expect(page.getByText("Step 3 of 5: Skills and experience.")).toBeVisible();
   await expect(page.getByText(/No skill profile is saved for your account yet/u)).toBeVisible();
 
   // Act: one skill is chosen from the reviewed catalogue with the keyboard alone.
@@ -449,20 +464,44 @@ test("test_a_learner_sets_up_with_the_rail_keyboard_only_and_keeps_the_draft_acr
   const level = page.getByRole("radio", { name: "Self-reported: used it in a project" });
   await expect(level).toBeChecked();
 
-  // Act: leaving the skills step commits the profile, so the rail advances to availability.
-  await tabTo(page, page.getByRole("button", { name: "Continue" }));
+  // Act: the skills step ends on its own explicit decision rather than on a Continue control:
+  // `Done adding skills` commits the profile the step published and moves the rail on.
+  await tabTo(page, page.getByRole("button", { name: "Done adding skills" }));
   await page.keyboard.press("Enter");
   await expect(page.getByRole("heading", { level: 2, name: "Availability" })).toBeVisible();
+  await expect(page.getByText("Step 4 of 5: Availability.")).toBeVisible();
 
-  // Act: the availability answers are typed with the keyboard.
+  // Act: two-digit answers, which is the width a real time budget is written in.
   await tabTo(page, page.getByLabel("Study weeks"));
-  await page.keyboard.type("6");
+  await page.keyboard.type("12");
   await tabTo(page, page.getByLabel("Study hours each week"));
-  await page.keyboard.type("6");
-  await tabTo(page, page.getByRole("button", { name: "Continue" }));
-  await page.keyboard.press("Enter");
+  await page.keyboard.type("12");
+
+  // Assert: the step's own arithmetic reads the two-digit answers back in words.
+  await expect(
+    page.getByText("That is 144 study hours in total: 720 minutes a week for 12 study weeks."),
+  ).toBeVisible();
+
+  // Act: this step has no Continue control either. Enter in a single-line answer commits it, and the
+  // committed answers validate, so the rail moves on by itself.
+  await page.getByLabel("Study hours each week").press("Enter");
   await expect(page.getByRole("heading", { level: 2, name: "Review" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 2, name: "Review" })).toBeFocused();
+  await expect(page.getByText("Step 5 of 5: Review.")).toBeVisible();
   await expect(page.getByText(new RegExp(`Signed in as ${EMAIL}`, "u"))).toHaveCount(2);
+  await audit(page, "the onboarding review step at 1280 px");
+
+  // Act and assert: the rail's Back reaches the answers behind the review, and forward again
+  // replays the same commits, so a learner can correct one number without retyping the rest.
+  await page.getByRole("button", { name: "Edit Availability" }).click();
+  await expect(page.getByRole("heading", { level: 2, name: "Availability" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 2, name: "Availability" })).toBeFocused();
+  await expect(page.getByText("Step 4 of 5: Availability.")).toBeVisible();
+  await expect(page.getByLabel("Study weeks")).toHaveValue("12");
+  await expect(page.getByLabel("Study hours each week")).toHaveValue("12");
+  await page.getByLabel("Study hours each week").press("Enter");
+  await expect(page.getByRole("heading", { level: 2, name: "Review" })).toBeVisible();
+  await expect(page.getByText("Step 5 of 5: Review.")).toBeVisible();
 
   // Assert: the unfinished answers live in the rail's own device draft and nowhere else.
   const draft = await browserState(page);
@@ -482,14 +521,25 @@ test("test_a_learner_sets_up_with_the_rail_keyboard_only_and_keeps_the_draft_acr
   await expect(page.getByText("Step 5 of 5: Review.")).toBeVisible();
   await expect(page.getByText(new RegExp(JOURNEY_TITLE, "u")).first()).toBeVisible();
 
-  // Act: the journey is created from the keyboard.
+  // Act: the journey is created from the keyboard, and a second Enter on the same control while the
+  // first request is open is still the same intent.
   await tabTo(page, page.getByRole("button", { name: "Create journey" }));
+  await page.keyboard.press("Enter");
   await page.keyboard.press("Enter");
 
   // Assert: the rail hands the journey to the journey page, and the draft is gone.
   await expect(page.getByRole("heading", { level: 1, name: "Journey" })).toBeVisible();
   await expect(page).toHaveURL((url) => url.pathname === "/app/journey");
   await expectOnlyOwnStorage(page, [], "/app/journey");
+
+  // Assert: one create intent wrote exactly one journey. A duplicate write would be a second row in
+  // the account's own list, which no idempotency key could undo.
+  expect(
+    server.answered.filter(
+      (entry) => entry.method === "POST" && entry.path === "/api/v1/journeys",
+    ),
+    "one create intent wrote more than one journey",
+  ).toHaveLength(1);
   await audit(page, "the journey page after set-up");
 });
 
@@ -949,7 +999,10 @@ test("test_the_export_downloads_and_journey_deletion_removes_the_journey", async
 }) => {
   // Arrange: the approved plan version is the one the export renders and downloads.
   await signInAt(page, "/app/journey/export");
-  await expect(page.getByRole("heading", { level: 1, name: "Export" })).toBeVisible();
+  // The page's own title is asserted exactly: the note it renders as a preview carries its own
+  // `# Journey export` heading, so a substring match would resolve to two level-one headings as
+  // soon as that preview arrives and would depend on which of the two reads landed first.
+  await expect(page.getByRole("heading", { level: 1, name: "Export", exact: true })).toBeVisible();
 
   // Assert: the render filed one note and the page names the file the server serves.
   const facts = page.getByRole("region", { name: "The artefact this render filed" });
