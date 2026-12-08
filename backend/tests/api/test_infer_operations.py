@@ -40,6 +40,19 @@ process:
 * a review parent is refused until its executor lands, and the retry route is scoped to the owner
   and journey exactly like the status read.
 
+UX-13 adds one optional member to the same durable document, and its tests prove:
+
+* a deployment with no installed profile states no estimate at all, and the reply is the documented
+  member set byte for byte, so a legacy reply and an older client stay compatible;
+* an eligible active run states the admitted instant its queue row recorded plus the expected
+  duration its own fingerprint published, and a move to `running` leaves that instant where it was;
+* two reads and a reattachment answer the same absolute instant, because the value comes from stored
+  facts and never from the time the poll arrived;
+* one changed fingerprint member — a moved prompt version, a review's group, another model — finds
+  no estimate instead of a duration measured under other conditions;
+* a terminal attempt states nothing, a retry states its own admitted instant, and a foreign, unknown
+  or other-owner read states nothing at all.
+
 Every fixture is synthetic: the database is a copy of the session's migrated template, the advert
 and CV text is the frozen `backend-01` scenario, the gateway is the committed scripted adapter and
 the suite's autouse network guard stays in force. Nothing here opens a socket or calls a provider.
@@ -51,7 +64,7 @@ import json
 import threading
 from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Final, cast
@@ -64,6 +77,7 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, Table, func, select, update
 
+from roleward.adapters.llm.capabilities import SCRIPTED_CAPABILITIES
 from roleward.adapters.persistence.sqlite.analysis_runs import (
     AnalysisRunPin,
     AnalysisRunStage,
@@ -95,8 +109,21 @@ from roleward.adapters.persistence.sqlite.store import (
     read_transaction,
     write_transaction,
 )
-from roleward.api.analysis import fixture_gateway
+from roleward.api.analysis import (
+    ANALYSIS_GATEWAY_ATTRIBUTE,
+    ANALYST_PROMPT_VERSION,
+    GAP_PROMPT_VERSION,
+    fixture_gateway,
+)
 from roleward.api.analysis_operations import AnalysisOperationAdmission, operation_name
+from roleward.api.analysis_timing import (
+    AnalysisTimingProfile,
+    ExecutionMode,
+    PromptPins,
+    ThresholdStatus,
+    TimingFingerprint,
+    TimingOperationKind,
+)
 from roleward.api.auth import (
     CSRF_HEADER_NAME,
     SESSION_COOKIE_NAME,
@@ -126,6 +153,8 @@ from roleward.engine.ports.model_gateway import (
     TutorStream,
 )
 from roleward.engine.ports.store import CapturedSourceRecord, payload_content_hash
+from roleward.engine.runtime import gap_analysis, job_analysis
+from roleward.engine.runtime.analysis_split import Strategy
 from roleward.engine.runtime.extraction import InputPin
 from roleward.engine.runtime.input_text import NormalisedText
 
@@ -235,6 +264,46 @@ DOCUMENT_KEYS: Final[frozenset[str]] = frozenset(
 
 #: Every member one published stage entry carries, and nothing else.
 STEP_KEYS: Final[frozenset[str]] = frozenset({"schema_version", "state", "phase", "run_id"})
+
+#: The optional member a deployment with an installed timing profile adds to the same document.
+#:
+#: It is asserted separately from `DOCUMENT_KEYS`, because an estimate is published only for an
+#: eligible active run: every other reply is the documented set unchanged.
+ESTIMATE_KEY: Final[str] = "estimated_finish_at"
+
+#: Expected durations the fixture profile publishes, in seconds, one per operation kind.
+JOB_DURATION_SECONDS: Final[float] = 790.0
+REVIEW_DURATION_SECONDS: Final[float] = 1140.0
+
+#: The execution fingerprint one job operation of this deployment runs under.
+#:
+#: It is the deployment's own identity rather than a run's: a queued attempt records no model or
+#: prompt pin until it executes, so the fingerprint an estimate is matched against is composed from
+#: the record the composition publishes and the versioned pins the analysis modules ship.
+JOB_FINGERPRINT: Final[TimingFingerprint] = TimingFingerprint(
+    kind=TimingOperationKind.JOB,
+    execution_mode=ExecutionMode.QUEUED,
+    model=SCRIPTED_CAPABILITIES.model,
+    pins=PromptPins(
+        policy_version=job_analysis.POLICY_VERSION,
+        prompt_versions=(ANALYST_PROMPT_VERSION,),
+        output_schema_version=job_analysis.OUTPUT_SCHEMA_VERSION,
+    ),
+    review_strategy=None,
+)
+
+#: The same for a review: two analyst extractions and one gap classification, run serially.
+REVIEW_FINGERPRINT: Final[TimingFingerprint] = TimingFingerprint(
+    kind=TimingOperationKind.REVIEW,
+    execution_mode=ExecutionMode.QUEUED,
+    model=SCRIPTED_CAPABILITIES.model,
+    pins=PromptPins(
+        policy_version=gap_analysis.POLICY_VERSION,
+        prompt_versions=(ANALYST_PROMPT_VERSION, ANALYST_PROMPT_VERSION, GAP_PROMPT_VERSION),
+        output_schema_version=gap_analysis.GAP_ANALYST_TASK.output_schema_version,
+    ),
+    review_strategy=Strategy.SERIAL,
+)
 
 #: Member names a closed metadata document must never publish, at any depth.
 FORBIDDEN_MEMBERS: Final[tuple[str, ...]] = (
@@ -495,6 +564,29 @@ class _LatchedGateway:
         """
         del task, context, limits
         raise NotImplementedError("the fixture analysis service does not stream")
+
+
+@dataclass(frozen=True, slots=True)
+class _DeclaredGateway:
+    """Gateway double that states one capability record and generates nothing.
+
+    The status route reads only the deployment's declared record, so this double is what proves an
+    estimate is matched against the model the deployment's runs are recorded under rather than
+    against whatever a profile happened to publish.
+
+    Attributes:
+        record: Capability record this deployment reports.
+    """
+
+    record: Capabilities
+
+    def capabilities(self) -> Capabilities:
+        """Return the record this double was composed with.
+
+        Returns:
+            The declared capability record, unmeasured and stating no usage.
+        """
+        return self.record
 
 
 @dataclass(frozen=True, slots=True)
@@ -2137,3 +2229,238 @@ def test_the_retry_route_is_scoped_to_the_owner_and_journey(harness: _Harness) -
         assert _object(_object(response.json())["result"])["details"] == {}
     assert foreign_journey.json() == own_journey_other_owner.json() == unknown.json()
     assert _counts(harness.engine) == before
+
+
+# --- UX-13 · the optional scoped finish estimate -----------------------------------------------
+#
+# The estimate is one optional member of the same durable status document: the run's own admitted
+# instant plus the expected duration the deployment's installed timing profile publishes for that
+# exactly matching execution fingerprint. Every test below drives the served application and reads
+# the stored rows, so none of them rests on a request-time clock or on a provider.
+
+
+def _published_profile(estimates: Mapping[TimingFingerprint, float]) -> AnalysisTimingProfile:
+    """Compose the immutable estimate table a deployment would have loaded at startup.
+
+    Args:
+        estimates: Fingerprint to expected duration in seconds, as a calibration published them.
+
+    Returns:
+        The frozen profile composition would have published on the application.
+    """
+    return AnalysisTimingProfile(
+        generated_at=START - timedelta(days=1),
+        thresholds_status=ThresholdStatus.EXPERIMENTAL,
+        _estimates=dict(estimates),
+    )
+
+
+def _publish(harness: _Harness, *estimates: tuple[TimingFingerprint, float]) -> None:
+    """Install one timing profile on the served application, as composition does at startup.
+
+    Args:
+        harness: Served application and principals.
+        estimates: Fingerprint and expected duration pairs the profile publishes.
+    """
+    harness.app.state.analysis_timing_profile = _published_profile(dict(estimates))
+
+
+def _estimate_of(document: Mapping[str, object]) -> datetime | None:
+    """Return the finish estimate one summary states, or `None` when it omits the member.
+
+    Args:
+        document: Parsed operation summary.
+
+    Returns:
+        The aware UTC instant, or `None` for an omitted estimate.
+    """
+    value = document.get(ESTIMATE_KEY)
+    return None if value is None else datetime.fromisoformat(str(value))
+
+
+def _admitted_at(harness: _Harness, run_id: str) -> datetime:
+    """Return the admitted instant one queue row itself recorded.
+
+    Args:
+        harness: Served application and principals.
+        run_id: Operation whose row is read.
+
+    Returns:
+        The persisted `created_at` instant, which is what an estimate is anchored on.
+    """
+    return datetime.fromisoformat(str(_work_item_of(harness, run_id)["created_at"]))
+
+
+def test_a_deployment_without_a_timing_profile_states_no_estimate(harness: _Harness) -> None:
+    """The documented default is no profile, so the member is absent rather than null."""
+    document, _location = _started(harness, _job_body(), JOB_KEY)
+
+    # Absent from the start answer and from both reads: an older client sees the reply it always
+    # saw, and no `null` invites a client to invent a deadline of its own.
+    assert ESTIMATE_KEY not in document
+    assert ESTIMATE_KEY not in _status(harness, str(document["run_id"]))
+    assert ESTIMATE_KEY not in _document_of(_latest(harness, "job"))
+    assert set(document) == DOCUMENT_KEYS
+
+
+def test_an_active_run_states_the_admitted_instant_plus_the_published_duration(
+    harness: _Harness,
+) -> None:
+    """An eligible queued run states admitted time plus its own group's expected duration."""
+    _publish(harness, (JOB_FINGERPRINT, JOB_DURATION_SECONDS))
+
+    document, _location = _started(harness, _job_body(), JOB_KEY)
+    run_id = str(document["run_id"])
+
+    estimate = _estimate_of(document)
+    assert estimate == _admitted_at(harness, run_id) + timedelta(seconds=JOB_DURATION_SECONDS)
+    # It describes admitted time through expected availability, so it is anchored on the stored
+    # admitted instant and never on the moment the poll arrived.
+    assert estimate is not None
+    assert estimate > START
+    # A move to `running` changes the state and the revision and leaves the deadline where it was:
+    # the estimate never gives a stage, a dispatch or a completion a value to compare against.
+    _advance(
+        harness.engine,
+        run_id,
+        WorkItemState.RUNNING,
+        phase=WorkItemPhase.LOADING_INPUTS,
+        revision=2,
+    )
+    running = _status(harness, run_id)
+    assert running["state"] == "running"
+    assert running["revision"] == 2
+    assert _estimate_of(running) == estimate
+    assert set(running) == DOCUMENT_KEYS | {ESTIMATE_KEY}
+
+
+def test_the_estimate_is_one_instant_across_reads_and_reattachment(harness: _Harness) -> None:
+    """An unchanged run and profile answer the same absolute instant every time they are read."""
+    _publish(harness, (JOB_FINGERPRINT, JOB_DURATION_SECONDS))
+    document, _location = _started(harness, _job_body(), JOB_KEY)
+    run_id = str(document["run_id"])
+
+    first = _status(harness, run_id)
+    # The clock the application reads advances on every call, so a deadline computed from request
+    # time would move between these two reads.
+    second = _status(harness, run_id)
+    reattached = _document_of(_latest(harness, "job"))
+
+    assert first[ESTIMATE_KEY] == second[ESTIMATE_KEY] == reattached[ESTIMATE_KEY]
+    assert first == second == reattached
+
+
+def test_only_the_exact_execution_fingerprint_is_eligible(harness: _Harness) -> None:
+    """One changed fingerprint member finds no estimate instead of a duration measured elsewhere."""
+    # A group that differs in the prompt version alone, which is what a prompt move produces.
+    moved_prompt = replace(
+        JOB_FINGERPRINT,
+        pins=replace(JOB_FINGERPRINT.pins, prompt_versions=("v2",)),
+    )
+    # A group measured for a review is not a job's group either.
+    _publish(harness, (moved_prompt, JOB_DURATION_SECONDS), (REVIEW_FINGERPRINT, 1140.0))
+    document, _location = _started(harness, _job_body(), JOB_KEY)
+
+    assert ESTIMATE_KEY not in _status(harness, str(document["run_id"]))
+
+    # The exact group publishes, and only for the run whose deployment states that model.
+    _publish(harness, (JOB_FINGERPRINT, JOB_DURATION_SECONDS))
+    assert ESTIMATE_KEY in _status(harness, str(document["run_id"]))
+
+
+def test_a_deployment_stating_another_model_states_no_estimate(harness: _Harness) -> None:
+    """A profile measured under another model cannot describe this deployment's runs."""
+    _publish(harness, (JOB_FINGERPRINT, JOB_DURATION_SECONDS))
+    # The composition publishes the record its runs are mapped through; another model identifier is
+    # a different execution fingerprint, so the exact-match lookup finds nothing.
+    setattr(
+        harness.app.state,
+        ANALYSIS_GATEWAY_ATTRIBUTE,
+        _DeclaredGateway(record=replace(SCRIPTED_CAPABILITIES, model="synthetic/another-model")),
+    )
+    document, _location = _started(harness, _job_body(), JOB_KEY)
+
+    assert ESTIMATE_KEY not in _status(harness, str(document["run_id"]))
+
+
+def test_a_terminal_operation_states_no_estimate(harness: _Harness) -> None:
+    """A finished or failed attempt has nothing left to wait for, so the member is absent."""
+    _publish(harness, (JOB_FINGERPRINT, JOB_DURATION_SECONDS))
+    complete, _location = _started(harness, _job_body(), JOB_KEY)
+    # A start over another advert is a different operation: one intent joins the attempt already
+    # queued, so two states need two intents.
+    failed, _second = _started(harness, _job_body(OTHER_JOB_SOURCE_ID), SECOND_JOB_KEY)
+
+    _advance(
+        harness.engine,
+        str(complete["run_id"]),
+        WorkItemState.COMPLETE,
+        phase=WorkItemPhase.READY,
+        revision=3,
+    )
+    _stop_operation(harness.engine, str(failed["run_id"]))
+
+    finished = _status(harness, str(complete["run_id"]))
+    stopped = _status(harness, str(failed["run_id"]))
+    assert finished["state"] == "complete"
+    assert stopped["state"] == "failed"
+    assert ESTIMATE_KEY not in finished
+    assert ESTIMATE_KEY not in stopped
+
+
+def test_a_review_states_the_estimate_of_its_serial_children(harness: _Harness) -> None:
+    """A review is one duration over three children, so its own group decides the deadline."""
+    _publish(harness, (JOB_FINGERPRINT, JOB_DURATION_SECONDS), (REVIEW_FINGERPRINT, 1140.0))
+
+    document, _location = _started(harness, _review_body(), REVIEW_KEY)
+
+    assert document["kind"] == "review"
+    assert _estimate_of(document) == _admitted_at(harness, str(document["run_id"])) + timedelta(
+        seconds=1140.0
+    )
+
+
+def test_a_retry_states_its_own_admitted_instant(harness: _Harness) -> None:
+    """A retry is a new attempt: its deadline comes from its own run and its own admitted time."""
+    _publish(harness, (JOB_FINGERPRINT, JOB_DURATION_SECONDS))
+    started, _location = _started(harness, _job_body(), JOB_KEY)
+    prior_run = str(started["run_id"])
+    prior_estimate = _estimate_of(started)
+    _stop_operation(harness.engine, prior_run)
+
+    retried, _retry_location = _retried(harness, prior_run, RETRY_KEY)
+    run_id = str(retried["run_id"])
+
+    assert run_id != prior_run
+    retried_estimate = _estimate_of(retried)
+    assert retried_estimate == _admitted_at(harness, run_id) + timedelta(
+        seconds=JOB_DURATION_SECONDS
+    )
+    # A new attempt is admitted later than the one it continues, so it never inherits a deadline
+    # that has already partly elapsed; the prior row keeps its own and stays terminal.
+    assert prior_estimate is not None and retried_estimate is not None
+    assert retried_estimate > prior_estimate
+    assert ESTIMATE_KEY not in _status(harness, prior_run)
+
+
+def test_the_estimate_is_scoped_to_the_owner_and_journey(harness: _Harness) -> None:
+    """A foreign or unknown read answers the identical 404 and states no estimate at all."""
+    _publish(harness, (JOB_FINGERPRINT, JOB_DURATION_SECONDS))
+    document, _location = _started(harness, _job_body(), JOB_KEY)
+    run_id = str(document["run_id"])
+
+    foreign = harness.client.get(
+        _operation_path(STRANGER.journey, run_id), headers=STRANGER.headers()
+    )
+    other_owner = harness.client.get(
+        _operation_path(LEARNER.journey, run_id), headers=STRANGER.headers()
+    )
+    unknown = harness.client.get(
+        _operation_path(LEARNER.journey, UNKNOWN_RUN_ID), headers=LEARNER.headers()
+    )
+
+    for response in (foreign, other_owner, unknown):
+        assert response.status_code == 404, response.text
+        assert _failure_code(response) == "NOT_FOUND"
+        assert ESTIMATE_KEY not in _members(_object(response.json()))
+    assert foreign.json() == other_owner.json() == unknown.json()

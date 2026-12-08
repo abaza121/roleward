@@ -287,7 +287,7 @@
       },
       "AnalysisOperationDocument": {
         "additionalProperties": false,
-        "description": "The closed summary of one admitted operation.\n\nEvery member is an identifier, a version, an instant, a closed vocabulary value or a boolean, so\nthe document can be persisted, logged and returned without redaction. It deliberately holds no\nsource text, prompt, model answer or provider payload; `result_run_id` only points at a run one\nof the existing detail routes serves.\n\nAttributes:\n    run_id: Reserved run identifier of the operation, which the status route addresses.\n    kind: Operation family the operation belongs to.\n    state: Closed state of the operation's queue row.\n    revision: Monotonic revision of that row, the only ordering authority a client compares.\n    updated_at: Last-change instant of the row, as display text.\n    inputs: Exact saved input versions the admitted run pinned, in the start's order.\n    steps: Stages the operation publishes, keyed by `job`, `candidate` or `gaps`; a stage is\n        present only when it applies.\n    retryable: True when the queue row states that a new attempt may continue the work.\n    error_code: Closed failure code the row records, or `None` while it records none.\n    result_run_id: Run whose authoritative result the existing detail route can read, or `None`\n        until a stage committed one.",
+        "description": "The closed summary of one admitted operation.\n\nEvery member is an identifier, a version, an instant, a closed vocabulary value or a boolean, so\nthe document can be persisted, logged and returned without redaction. It deliberately holds no\nsource text, prompt, model answer or provider payload; `result_run_id` only points at a run one\nof the existing detail routes serves.\n\nAttributes:\n    run_id: Reserved run identifier of the operation, which the status route addresses.\n    kind: Operation family the operation belongs to.\n    state: Closed state of the operation's queue row.\n    revision: Monotonic revision of that row, the only ordering authority a client compares.\n    updated_at: Last-change instant of the row, as display text.\n    inputs: Exact saved input versions the admitted run pinned, in the start's order.\n    steps: Stages the operation publishes, keyed by `job`, `candidate` or `gaps`; a stage is\n        present only when it applies.\n    retryable: True when the queue row states that a new attempt may continue the work.\n    error_code: Closed failure code the row records, or `None` while it records none.\n    result_run_id: Run whose authoritative result the existing detail route can read, or `None`\n        until a stage committed one.\n    estimated_finish_at: Expected instant this run's validated result becomes available, or\n        `None` when no estimate applies to it. Optional, so a legacy reply and an older client\n        stay compatible and an uncalibrated deployment simply omits it.",
         "properties": {
           "error_code": {
             "anyOf": [
@@ -298,6 +298,18 @@
                 "type": "null"
               }
             ]
+          },
+          "estimated_finish_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Finish At"
           },
           "inputs": {
             "items": {
@@ -12792,7 +12804,7 @@
     },
     "/api/v1/journeys/{journey_id}/analysis-operations": {
       "get": {
-        "description": "Read the newest analysis operation of one kind for the journey, which is how a client reattaches after a reload without a stored handle. The `kind` query selects `job` or `review`; the answer is the same closed summary the status route publishes. A journey that holds no operation of that kind answers the ordinary 404 failure envelope rather than an invented empty document, and a foreign or unknown journey answers identically.",
+        "description": "Read the newest analysis operation of one kind for the journey, which is how a client reattaches after a reload without a stored handle. The `kind` query selects `job` or `review`; the answer is the same closed summary the status route publishes. A journey that holds no operation of that kind answers the ordinary 404 failure envelope rather than an invented empty document, and a foreign or unknown journey answers identically. A deployment with an installed timing profile may also state the operation's optional UTC `estimated_finish_at`.",
         "operationId": "readLatestJourneyAnalysisOperation",
         "parameters": [
           {
@@ -12864,7 +12876,7 @@
         ]
       },
       "post": {
-        "description": "Queue one analysis operation over the saved inputs it names: one saved advert for a `job`, or one saved advert and one saved candidate for a `review`. The exact input versions are pinned and a queued operation is committed in one transaction before the answer is written, so the request returns as soon as the work is durable — no analysis runs inside it. The request must carry an Idempotency-Key; a replay with the same key and body answers 202 with the same handle and its current state, and the same key with another body is a 409. The answer carries the closed operation summary and a Location header addressing the status route, which is uncacheable.",
+        "description": "Queue one analysis operation over the saved inputs it names: one saved advert for a `job`, or one saved advert and one saved candidate for a `review`. The exact input versions are pinned and a queued operation is committed in one transaction before the answer is written, so the request returns as soon as the work is durable — no analysis runs inside it. The request must carry an Idempotency-Key; a replay with the same key and body answers 202 with the same handle and its current state, and the same key with another body is a 409. The answer carries the closed operation summary and a Location header addressing the status route, which is uncacheable. When the deployment installed a timing profile that published this exact configuration, the summary also states an optional UTC `estimated_finish_at`; without one the member is absent.",
         "operationId": "startJourneyAnalysisOperation",
         "parameters": [
           {
@@ -13044,7 +13056,7 @@
     },
     "/api/v1/journeys/{journey_id}/analysis-operations/{run_id}": {
       "get": {
-        "description": "Read one admitted analysis operation by the run identifier its start answered with: the closed state, revision, pinned input versions, the stage entries that apply, whether a retry may continue it, its closed error code and the run whose result the existing detail route can read. Every member is metadata; the document carries no source text, prompt, model answer or provider payload. A foreign or unknown identifier is the ordinary 404 and the response is uncacheable.",
+        "description": "Read one admitted analysis operation by the run identifier its start answered with: the closed state, revision, pinned input versions, the stage entries that apply, whether a retry may continue it, its closed error code and the run whose result the existing detail route can read. Every member is metadata; the document carries no source text, prompt, model answer or provider payload. An active operation whose exact configuration the deployment's installed timing profile published also states its optional UTC `estimated_finish_at`, computed from the admitted instant the row recorded; a terminal or uncalibrated operation omits it. A foreign or unknown identifier is the ordinary 404 and the response is uncacheable.",
         "operationId": "readJourneyAnalysisOperation",
         "parameters": [
           {
