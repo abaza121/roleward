@@ -221,7 +221,7 @@ from roleward.engine.ports.topic_research import (
 from roleward.engine.runtime import candidate_analysis, gap_analysis, job_analysis
 from roleward.engine.runtime.analysis_reuse import CompatibilityPins
 from roleward.engine.runtime.candidate_analysis import (
-    skill_label as _skill_label,
+    skill_label,
     ANALYSE_CANDIDATE,
     ANALYSIS_POLICY_VERSION,
     CandidateAnalysis,
@@ -1662,8 +1662,15 @@ class ReviewedSurfaces:
     and transfer endpoint it reads, and refuses two decisions that answer one surface. Each surface
     is therefore resolved once, against the one catalog version the attempt is pinned to, and the
     decision is proved to be a single reuse: of the entry a record pins, or — for a surface no
-    record names — of exactly one reviewed entry. A deferred, moved or mismatched decision is a
-    typed `INVALID_DOCUMENT`; nothing is invented to fill the gap.
+    record names — of exactly one reviewed entry.
+
+    One relaxation keeps a minted skill analysable. When the catalog claims nothing at all on the
+    surface (`NEW`), the decision is derived from the run's own proposal: its canonical id is the
+    identifier the record pins or the one derived from the label, and it is recorded as a `skill`
+    reuse of that id. That entry is not authoritative outside the analysis it came from — the
+    catalog still publishes no such row — but it lets the gap stage read findings the analyst
+    correctly minted. A surface the catalog matched ambiguously or split is still refused, because
+    a real ambiguity has more than one truthful answer and nothing may pick between them.
 
     Attributes:
         _catalog: Read-only reviewed catalog the decisions are read from.
@@ -1683,10 +1690,11 @@ class ReviewedSurfaces:
         self._documents: dict[str, EntityResolutionDocument] = {}
 
     def decide(self, label: str, *, expected: str | None, field: str) -> EntityResolutionDocument:
-        """Return the one reuse decision for a published catalog label, recording it once.
+        """Return the one reuse decision for a label, recording it once.
 
         Args:
-            label: Reviewed label of a catalog entry, as a pinned analysis or record names it.
+            label: Label of a catalog entry, or the derived label of a minted identifier, as a
+                pinned analysis or record names it.
             expected: Canonical identifier the record pins, or `None` when the decision itself
                 names the entry and there is no record to agree with.
             field: Request field the refusal names, so a client learns which input was refused.
@@ -1695,12 +1703,23 @@ class ReviewedSurfaces:
             The decision document to pin, identical to every other call for that surface.
 
         Raises:
-            ValidationFailure: `INVALID_DOCUMENT` when the catalog does not answer the label with
-                one reuse of the expected entry, when the decision was made against another
-                catalog version, or when another surface already carries a different decision.
+            ValidationFailure: `INVALID_DOCUMENT` when the catalog matched the label but did not
+                answer it with one reuse of the expected entry, when the decision was made against
+                another catalog version, or when another surface already carries a different
+                decision. A surface the catalog does not claim at all is minted instead of refused.
         """
         key = normalise_alias_key(label)
         resolution = resolve_catalog_entity(self._catalog, surface=label)
+        if resolution.outcome is ResolutionOutcome.NEW:
+            return self._record(
+                _dynamic_surface_document(
+                    label,
+                    key=key,
+                    expected=expected,
+                    catalog_version=self._catalog_version,
+                ),
+                field=field,
+            )
         if resolution.surface_key != key or resolution.outcome is not ResolutionOutcome.REUSE:
             raise ValidationFailure(
                 ErrorCode.INVALID_DOCUMENT, GAP_MAPPING_MESSAGE, details={"field": field}
@@ -1713,7 +1732,22 @@ class ReviewedSurfaces:
             raise ValidationFailure(
                 ErrorCode.INVALID_DOCUMENT, GAP_MAPPING_MESSAGE, details={"field": field}
             )
-        document = _resolution_document(resolution)
+        return self._record(_resolution_document(resolution), field=field)
+
+    def _record(self, document: EntityResolutionDocument, *, field: str) -> EntityResolutionDocument:
+        """Record one surface decision, refusing a second answer for the same surface.
+
+        Args:
+            document: Decision to pin.
+            field: Request field the refusal names.
+
+        Returns:
+            The decision already recorded for that surface, which equals `document`.
+
+        Raises:
+            ValidationFailure: `INVALID_DOCUMENT` when another surface already carries a different
+                decision, which would make one gap payload pin two answers for one surface.
+        """
         recorded = self._documents.setdefault(document.surface_key, document)
         if recorded != document:
             raise ValidationFailure(
@@ -3703,6 +3737,74 @@ def _proposal_document(proposal: KnowledgeProposal) -> KnowledgeProposalDocument
     )
 
 
+def _dynamic_surface_document(
+    label: str, *, key: str, expected: str | None, catalog_version: int
+) -> EntityResolutionDocument:
+    """Render the decision for a surface the reviewed catalog does not claim at all.
+
+    The analyst may name a skill no reviewed entry covers, so its minted identifier reaches the gap
+    stage as a surface the catalog answers with `NEW`. Refusing there costs the whole run for a
+    finding the analyst was asked to produce, so the decision is derived from the run's own
+    proposal: the identifier the record pins, or the one derived from the label. It is recorded as
+    a `skill` reuse at the catalog's own accepted status and carries the one candidate that states
+    what the decision rests on — the run's own proposal, in the `unreviewed` domain, because the
+    catalog published no row for it. It carries no authority outside the analysis that proposed it.
+
+    Args:
+        label: Label the pinned analysis published for the surface.
+        key: Normalised surface key the decision is recorded under.
+        expected: Canonical identifier the record pins, or `None` when the decision names it.
+        catalog_version: Reviewed catalog version the attempt is pinned to.
+
+    Returns:
+        The decision document to pin, which the gap payload supplies like any other decision.
+    """
+    canonical_id = expected or _skill_id_from_label(label)
+    return EntityResolutionDocument(
+        surface_key=key,
+        outcome=ResolutionOutcome.REUSE,
+        canonical_id=canonical_id,
+        kind="skill",
+        status=KnowledgeStatus.ACCEPTED,
+        # A reuse decision must state the claim it rests on, and here that claim is the analysis
+        # itself: no catalog row was reviewed, so the candidate names the derived label in an
+        # `unreviewed` domain rather than borrowing a reviewed one.
+        shortlist=(
+            ResolutionCandidateDocument(
+                canonical_id=canonical_id,
+                kind="skill",
+                label=skill_label(canonical_id),
+                domain="unreviewed",
+                status=KnowledgeStatus.ACCEPTED,
+                claim=AliasClaimKind.LABEL,
+                text=label,
+                context=None,
+                sense=None,
+                context_supported=False,
+            ),
+        ),
+        rationale=(
+            "No reviewed catalog entry claims this surface, so the decision reuses the identifier "
+            "the pinned analysis proposed for it."
+        ),
+        catalog_version=catalog_version,
+    )
+
+
+def _skill_id_from_label(label: str) -> str:
+    """Return the canonical identifier a derived label stands for.
+
+    Args:
+        label: Derived label of a minted skill, such as `Kubernetes cluster operations`.
+
+    Returns:
+        `skill:` plus the label lowercased with single spaces read as hyphens, which is the inverse
+        of the one label derivation (`skill_label`). It is used only when a decision names no
+        identifier, so a catalog-declared id is never re-derived from its label.
+    """
+    return "skill:" + "-".join(label.lower().split())
+
+
 def _resolution_document(resolution: EntityResolution) -> EntityResolutionDocument:
     """Render one resolver decision as its result document.
 
@@ -4455,7 +4557,7 @@ def _requirement_findings(
             # A reviewed entry publishes its own label; a slug the analyst minted from the
             # obligation's own words has none to look up, so its label is derived from the
             # identifier. The decision then records that surface as the run's own proposal.
-            label = labels.get(skill_id) or _skill_label(skill_id)
+            label = labels.get(skill_id) or skill_label(skill_id)
             findings.append(
                 RequirementFindingInput(
                     requirement_id=record.record_id,
@@ -4492,8 +4594,8 @@ def _pinned_claims(
 
     Raises:
         ValidationFailure: `INVALID_DOCUMENT` when a finding's passage is not of the pinned
-            snapshot, when its reviewed mapping is not one reuse, when its experience link names no
-            finding of the same analysis, or when no single stored record holds its logical
+            snapshot, when its mapping is an ambiguity the catalog refuses, when its experience link
+            names no finding of the same analysis, or when no single stored record holds its logical
             identity — none, or more than one.
     """
     experiences = {item.logical_key: item for item in document.experiences}
@@ -4517,13 +4619,9 @@ def _pinned_claims(
                 details={"field": "candidate_run_id"},
             )
         decision = surfaces.decide(finding.skill, expected=None, field="candidate_run_id")
-        skill_id = decision.canonical_id
-        if skill_id is None:
-            raise ValidationFailure(
-                ErrorCode.INVALID_DOCUMENT,
-                GAP_MAPPING_MESSAGE,
-                details={"field": "candidate_run_id"},
-            )
+        # A decision names its identifier; the derived one stands in only when it names none, so a
+        # label the catalog does not publish still pairs the finding with the record it minted.
+        skill_id = decision.canonical_id or _skill_id_from_label(finding.skill)
         scope = _claim_pairing_scope(finding, experiences, span=span)
         key = (skill_id, finding.basis, scope, finding.asserted_level or UNSTATED_ASSERTED_LEVEL)
         minted = index.get(key)

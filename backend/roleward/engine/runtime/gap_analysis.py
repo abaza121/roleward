@@ -74,10 +74,13 @@ Catalog membership is pinned, not assumed
 The reviewed catalog version is read once for the attempt, recorded in the run's pinned request, and
 must be the version the committed seed document holds; a stored catalog that moved under the pin is
 a refusal rather than a silent re-map. The endpoints this module derives itself — a transfer's
-related ability — must be reviewed identifiers of that version (`reviewed_skills`). The analysed
-skill is not re-gated against the catalog: the requirement record is a reviewed record whose single
-mapping the resolver already decided, and a second gate over the same input could only contradict
-it.
+related ability — must be identifiers the attempt pins: a reviewed entry of that version
+(`reviewed_skills`), or a skill one of the run's own requirement mappings or claims already names.
+The second case is what lets a transfer between two findings the analyst minted compose at all; the
+context block lists those identifiers beside the reviewed ones so the analyst reads the vocabulary
+the validator accepts. An endpoint nothing in the run names is refused. The analysed skill is not
+re-gated against the catalog: the requirement record is a reviewed record whose single mapping the
+resolver already decided, and a second gate over the same input could only contradict it.
 
 Refusals are typed, and one repair is the gateway's
 ---------------------------------------------------
@@ -138,6 +141,7 @@ from roleward.engine.runtime.candidate_analysis import (
     ClaimFinding,
     TransferHypothesis,
     Uncertainty,
+    skill_label,
 )
 from roleward.engine.runtime.entity_resolver import EntityResolution, ResolutionOutcome
 from roleward.engine.runtime.extraction import ExtractionTask
@@ -636,7 +640,8 @@ class GapAttempt:
             the composer refuses a reviewed vocabulary that is not that version.
         reviewed_skills: Canonical identifiers the pinned catalog version reviewed. A transfer's
             endpoints are derived by this module rather than carried by a reviewed requirement, so
-            they must be members of this set; an empty sequence therefore permits no transfer.
+            each must be a member of this set or a skill one of the run's pinned findings names; an
+            empty sequence therefore permits a transfer only between findings the run pinned.
         accepted_evidence: Evidence records the caller has already accepted, in the caller's order.
             A documented finding may cite one as further documentation; nothing else may.
         scope: Deterministic allowlist the run published from these same reviewed records, or
@@ -1544,27 +1549,57 @@ def _single_claim_skill(claims: Sequence[PinnedClaim]) -> str:
 
 
 def _require_reviewed_endpoints(tables: _AttemptTables, *, related: str, skill_id: str) -> None:
-    """Require both endpoints of a composed transfer edge to be reviewed catalog entries.
+    """Require both endpoints of a composed transfer edge to be identifiers the run pins.
+
+    An endpoint is acceptable when the pinned catalog version reviewed it, or when it is one of the
+    skill identifiers the pinned requirement mappings and candidate claims already hold. The second
+    case exists because the analyst may mint a slug no reviewed entry covers: the analysis that
+    proposed it is the only authority for it, and a transfer between two such findings is still a
+    labelled hypothesis over records a reviewer can read. An identifier nothing in the run names is
+    refused, because that would make this module the inventor of an ability.
 
     Args:
-        tables: The attempt's proven, numbered records, holding the pinned version and the
-            identifiers that version reviewed.
+        tables: The attempt's proven, numbered records, holding the pinned version, the identifiers
+            that version reviewed and the findings the run pinned.
         related: Canonical skill the transfer starts from, derived from the cited claims.
         skill_id: Canonical skill the transfer targets, the analysed skill.
 
     Raises:
-        ContractValidationError: With `INVALID_DOCUMENT` when an endpoint is not a reviewed entry of
-            the pinned catalog version. That is the card's membership rule for the one edge this
-            module derives itself; a catalog that moved under the pin is a refusal, not a re-map.
+        ContractValidationError: With `INVALID_DOCUMENT` when an endpoint is neither a reviewed
+            entry of the pinned catalog version nor an identifier a pinned finding names. A catalog
+            that moved under the pin is a refusal, not a re-map.
     """
+    acceptable = tables.reviewed_skills | _pinned_skill_ids(tables)
     for endpoint in (related, skill_id):
-        if endpoint in tables.reviewed_skills:
+        if endpoint in acceptable:
             continue
         raise _invalid(
             f"{endpoint} is not a reviewed entry of the pinned catalog version "
-            f"{tables.catalog_version}, so no transfer edge may name it; a catalog that changed "
-            "under the pin is a refusal rather than a silent re-map."
+            f"{tables.catalog_version} and no pinned finding names it, so no transfer edge may "
+            "use it; a catalog that changed under the pin is a refusal rather than a silent re-map."
         )
+
+
+def _pinned_skill_ids(tables: _AttemptTables) -> frozenset[str]:
+    """Return every skill identifier the attempt's pinned findings name.
+
+    A requirement's identifier is the skill its reviewed decision pinned; a claim carries its own
+    `skill_id`. Both sets are read from the records, never from a proposal, so an identifier the
+    analyst minted is only admitted when the run already committed it.
+
+    Args:
+        tables: The attempt's proven, numbered records.
+
+    Returns:
+        The identifiers the pinned findings name, whether or not the catalog reviewed them.
+    """
+    requirement_skills = {
+        skill
+        for _, finding in tables.requirements
+        if (skill := finding.resolution.canonical_id) is not None
+    }
+    claim_skills = {pinned.claim.skill_id for _, pinned in tables.claims}
+    return frozenset(requirement_skills | claim_skills)
 
 
 def _require_pinned_hypothesis(
@@ -2320,6 +2355,11 @@ def gap_analysis_context(attempt: GapAttempt) -> str:
         lines.append("- none")
     lines.append("reviewed_skills:")
     lines.extend(f"- {entry.id} | {entry.label} | {entry.definition}" for entry in seed.entries)
+    # The analyst must see the same vocabulary the validator accepts, so the identifiers the pinned
+    # findings minted are listed beside the reviewed ones, marked as having no catalog entry.
+    reviewed = {entry.id for entry in seed.entries}
+    dynamic = sorted(_pinned_skill_ids(tables) - reviewed)
+    lines.extend(f"- {skill_id} | {skill_label(skill_id)} | minted by this run, not reviewed" for skill_id in dynamic)
     lines.append(CONTEXT_DATA_SENTENCE)
     return "\n".join(lines)
 
