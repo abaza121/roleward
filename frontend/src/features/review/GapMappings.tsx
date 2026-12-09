@@ -18,16 +18,20 @@ export type GapBasis = "documented" | "inferred_transfer" | "self_reported" | "u
  * How far the recorded experience covers one requirement, copied from the gap result
  * (`GapClassification`).
  *
- * All five IDD §5.2 classes are carried, including the two that assert no coverage. The panel does
- * not translate a class into a proficiency, a readiness state or a probability: no member is one,
- * and `transferable_needs_validation` is displayed as an unvalidated hypothesis.
+ * All six IDD §5.2 classes are carried: the supported and partially supported match, an unvalidated
+ * transfer, a confirmed gap, an unknown case and a suspected one. `suspected` asserts nothing about
+ * coverage and asks for a check, so it is displayed as a verification request rather than as a
+ * finding. The panel does not translate a class into a proficiency, a readiness state or a
+ * probability: no member is one, and `transferable_needs_validation` is displayed as an unvalidated
+ * hypothesis.
  */
 export type GapClassification =
   | "supported"
   | "transferable_needs_validation"
   | "partially_supported"
   | "confirmed_learning_gap"
-  | "unknown";
+  | "unknown"
+  | "suspected";
 
 /** Priority the requirement carries, copied from the job analysis result. */
 export type RequirementPriority = "essential" | "desirable" | "uncertain";
@@ -287,7 +291,9 @@ const BASIS_EXPLANATIONS: Readonly<Record<GapBasis, string>> = {
  *
  * The unknown classification is worded apart from the unknown basis, so a reader can tell "nothing
  * establishes this" from "the basis is that nothing was found"; both are shown, and neither is a
- * failure verdict about the learner.
+ * failure verdict about the learner. The suspected classification is worded as a request to check,
+ * because the analysis asserts nothing about coverage there and a reader must not read a verdict —
+ * least of all a gap — into it.
  */
 const CLASSIFICATION_LABELS: Readonly<Record<GapClassification, string>> = {
   supported: "Supported by the recorded experience",
@@ -295,6 +301,7 @@ const CLASSIFICATION_LABELS: Readonly<Record<GapClassification, string>> = {
   transferable_needs_validation: "Transferable, needs validation",
   confirmed_learning_gap: "Confirmed learning gap",
   unknown: "Nothing established",
+  suspected: "Worth a check, not a finding",
 };
 
 /** Priority wording a reader sees, matching the requirements panel's vocabulary. */

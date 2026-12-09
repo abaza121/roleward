@@ -437,6 +437,12 @@ class CapturedSource:
     def verify_span(self, proposal: SpanProposal) -> VerifiedSpan:
         """Prove one proposed passage against this capture, or refuse it.
 
+        Counting code points is arithmetic a model cannot do reliably, so the quoted text decides
+        the offsets: when the range the proposal names does not hold the excerpt it quoted, the
+        excerpt is located in this capture and the unique occurrence becomes the passage. Evidence
+        stays proved — a quote that occurs nowhere, or more than once, is still refused rather than
+        guessed at — and the excerpt of the verified span is always this capture's own slice.
+
         Args:
             proposal: Untrusted span proposal, typically model output.
 
@@ -445,8 +451,9 @@ class CapturedSource:
 
         Raises:
             ValidationFailure: If the proposal names another snapshot, carries a non-integer
-                offset, is reversed or outside the text, or quotes an excerpt that is not the exact
-                slice. Details name the field; no excerpt text travels in the message.
+                offset, is reversed or outside the text and quotes nothing this capture holds, or
+                quotes an excerpt that neither matches its offsets nor occurs exactly once.
+                Details name the field; no excerpt text travels in the message.
         """
         if proposal.snapshot_id != self.source_id:
             raise _invalid(
@@ -457,35 +464,77 @@ class CapturedSource:
         # The capture is the only text a proposal can be proven against, so the offsets are checked
         # against this text's code-point length and never against a caller-supplied document.
         text = self.text.text
-        length = len(text)
         if type(proposal.start) is not int or type(proposal.end) is not int:
             raise _invalid(
                 "span",
                 "span offsets must be integers; a JSON boolean or a quoted "
                 "number is not a code-point offset",
             )
-        # One comparison covers reversed and out-of-range offsets: a half-open range needs
-        # `0 <= start <= end <= length`, and the empty span is valid at both ends.
-        if proposal.start < 0 or proposal.end < proposal.start or proposal.end > length:
-            raise _invalid(
-                "span",
-                f"the span [{proposal.start}:{proposal.end}] is not a half-open range inside the "
-                f"{length}-code-point text",
-            )
-        excerpt = text[proposal.start : proposal.end]
-        if proposal.excerpt is not None and proposal.excerpt != excerpt:
-            raise _invalid(
-                "excerpt",
-                f"the quoted excerpt of {len(proposal.excerpt)} code points does not equal the "
-                f"{proposal.end - proposal.start} code points stored at "
-                f"[{proposal.start}:{proposal.end}]; a span must quote the exact slice",
-            )
+        start, end = _resolved_range(text, proposal)
         return VerifiedSpan(
             snapshot_id=self.source_id,
-            start=proposal.start,
-            end=proposal.end,
-            excerpt=excerpt,
+            start=start,
+            end=end,
+            excerpt=text[start:end],
         )
+
+
+def _resolved_range(text: str, proposal: SpanProposal) -> tuple[int, int]:
+    """Return the half-open range of `text` a proposal actually addresses.
+
+    Args:
+        text: The captured text the proposal is proved against.
+        proposal: Span proposal whose offsets and excerpt may disagree.
+
+    Returns:
+        The proposal's own offsets when they are a half-open range inside the text and hold the
+        excerpt it quoted, or the offsets of the excerpt's one occurrence in the text.
+
+    Raises:
+        ValidationFailure: If the offsets are not a half-open range inside the text and the excerpt
+            is not found either, or if the offsets are inside the text but hold other text and the
+            excerpt occurs nowhere or more than once. A repeated quote is ambiguous, so it is never
+            resolved by picking an occurrence.
+    """
+    start, end = proposal.start, proposal.end
+    in_range = 0 <= start <= end <= len(text)
+    if in_range and (proposal.excerpt is None or text[start:end] == proposal.excerpt):
+        return start, end
+    located = _unique_occurrence(text, proposal.excerpt)
+    if located is not None:
+        return located
+    if not in_range:
+        raise _invalid(
+            "span",
+            f"the span [{start}:{end}] is not a half-open range inside the "
+            f"{len(text)}-code-point text",
+        )
+    excerpt = proposal.excerpt or ""
+    raise _invalid(
+        "excerpt",
+        f"the quoted excerpt of {len(excerpt)} code points does not equal the "
+        f"{end - start} code points stored at [{start}:{end}] and does not occur exactly once in "
+        "the captured text; a span must quote a passage the snapshot holds",
+    )
+
+
+def _unique_occurrence(text: str, excerpt: str | None) -> tuple[int, int] | None:
+    """Return the one half-open range where an excerpt occurs in a text.
+
+    Args:
+        text: Text the excerpt is searched in.
+        excerpt: Quoted passage, or `None` when the proposal quoted none.
+
+    Returns:
+        The offsets of the excerpt's single occurrence, or `None` when it is absent, empty or
+        occurs more than once.
+    """
+    if not excerpt:
+        return None
+    first = text.find(excerpt)
+    if first < 0 or text.find(excerpt, first + 1) >= 0:
+        return None
+    return first, first + len(excerpt)
 
 
 def _checked_source_id(value: str) -> str:

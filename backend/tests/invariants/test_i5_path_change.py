@@ -76,6 +76,7 @@ from roleward.engine.contracts.knowledge import KnowledgeStatus, RelationBasis
 from roleward.engine.contracts.path import (
     PathChangePreview,
     PathChangeRequest,
+    PathStep,
     SkillPathVersion,
     StepKind,
     path_content_hash,
@@ -99,7 +100,7 @@ from roleward.engine.runtime.goal_gap import (
     gap_key,
 )
 from roleward.engine.runtime.knowledge_graph import EdgeProvenance, GraphEdge, KnowledgeGraph
-from roleward.engine.runtime.learning_path import LearningPathService
+from roleward.engine.runtime.learning_path import PATH_POLICY_VERSION, LearningPathService
 from roleward.engine.runtime.operation_registry import (
     APPLY_PATH_CHANGE,
     PREVIEW_PATH_CHANGE,
@@ -185,6 +186,17 @@ ANCHOR_CREATED_AT: Final[str] = FIRST_INSTANT.isoformat()
 STATED_DEPTH: Final[str] = "apply"
 
 #: The step kinds an uncovered skill contributes, in the order the learner works them.
+#:
+#: "Uncovered" here means `unknown`: nothing has established the skill's coverage, so the path
+#: policy confirms it with one `validate` step before it is studied, applied and demonstrated.
+_UNCOVERED: Final[tuple[StepKind, ...]] = (
+    StepKind.VALIDATE,
+    StepKind.LEARN,
+    StepKind.PRACTISE,
+    StepKind.ASSESS,
+)
+
+#: The study-apply-demonstrate chain alone, which a claimed or evidenced skill does not keep.
 _STUDY: Final[tuple[StepKind, ...]] = (StepKind.LEARN, StepKind.PRACTISE, StepKind.ASSESS)
 
 
@@ -790,8 +802,9 @@ def _baseline(engine: Engine) -> SkillPathVersion:
 
     The journey holds one empty profile version, one goal version whose targets order the three
     independent skills before the prerequisite chain, the stored gap those pins derive, and version
-    1 of the path. Every skill is uncovered, so each carries the study-apply-demonstrate chain, and
-    the goal's own target order decides the sequence of the independents.
+    1 of the path. Every skill is uncovered, so each carries a leading validation and then the
+    study-apply-demonstrate chain, and the goal's own target order decides the sequence of the
+    independents.
 
     Args:
         engine: This test's engine.
@@ -814,8 +827,12 @@ def _baseline(engine: Engine) -> SkillPathVersion:
     # The scenario's own baseline, asserted first: the goal's target order is the path's skill
     # order, and the independent skills precede the chain the last target pulls in.
     assert _step_keys(path) == [
-        *(step_key_for(skill_id, kind) for skill_id in (FIRST, DROPPED, SECOND) for kind in _STUDY),
-        *(step_key_for(skill_id, kind) for skill_id in CHAIN_ORDER for kind in _STUDY),
+        *(
+            step_key_for(skill_id, kind)
+            for skill_id in (FIRST, DROPPED, SECOND)
+            for kind in _UNCOVERED
+        ),
+        *(step_key_for(skill_id, kind) for skill_id in CHAIN_ORDER for kind in _UNCOVERED),
     ]
     return path
 
@@ -853,8 +870,8 @@ def test_a_preview_reports_added_removed_and_reordered_step_keys(engine: Engine)
 
     preview = _preview(engine, _request(path, goal_version=2))
 
-    expected_removed = tuple(step_key_for(DROPPED, kind) for kind in _STUDY)
-    expected_added = tuple(step_key_for(ADDED, kind) for kind in _STUDY)
+    expected_removed = tuple(step_key_for(DROPPED, kind) for kind in _UNCOVERED)
+    expected_added = tuple(step_key_for(ADDED, kind) for kind in _UNCOVERED)
     assert preview.expected_path_version == path.version
     assert preview.removed == expected_removed
     assert preview.added == expected_added
@@ -993,8 +1010,8 @@ def test_a_goal_or_profile_moved_since_the_preview_is_refused(engine: Engine) ->
     preview = _preview(engine, _request(path, goal_version=2))
     service = _change_service(engine, clock=_CountingClock())
 
-    # The profile moves: `FIRST` is now claimed, so its three study steps become one validation and
-    # the candidate differs from the approved path by a change the learner never reviewed.
+    # The profile moves: `FIRST` is now claimed, so its four uncovered steps become one validation
+    # and the candidate differs from the approved path by a change the learner never reviewed.
     _seed_profile(engine, (FIRST, SelfReportedLevel.PROJECT_USE), version=2)
     _store_gap(engine)
     after_profile = _family_counts(engine)
@@ -1114,26 +1131,86 @@ def test_a_replayed_apply_returns_the_stored_path_without_a_second_row(engine: E
     assert _family_counts(engine) == after_first
 
 
-def test_a_self_report_change_adds_a_validate_step_in_the_preview(engine: Engine) -> None:
-    """A profile version that claims a target skill replaces its study steps with one validation."""
+def test_a_path_stored_under_the_first_policy_stays_readable_beside_the_second(
+    engine: Engine,
+) -> None:
+    """A v1 row keeps its keys and pins; the new table adds a version, not a rewrite."""
+    _seed_profile(engine)
+    _seed_goal(engine, _goal(_learner_target(FIRST)))
+    _store_gap(engine)
+    # The document `path-policy/v1` produced for one unknown skill: study, apply, demonstrate and no
+    # leading validation. Built by hand because the derivation no longer produces that table, and
+    # this row stands for a path a learner already holds under the old policy.
+    v1_steps = tuple(
+        PathStep(
+            step_key=step_key_for(FIRST, kind),
+            skill_id=FIRST,
+            kind=kind,
+            prerequisite_step_keys=(
+                () if index == 0 else (step_key_for(FIRST, _STUDY[index - 1]),)
+            ),
+        )
+        for index, kind in enumerate(_STUDY)
+    )
+    v1 = _store_path(
+        engine,
+        SkillPathVersion(
+            version=1,
+            goal_version=1,
+            graph_version=_catalog().graph_version(),
+            profile_version=1,
+            policy_version="path-policy/v1",
+            steps=v1_steps,
+            content_hash=path_content_hash(v1_steps),
+        ),
+    )
+
+    # A read at the same pins derives the v2 table, which differs from the stored row by exactly the
+    # leading validation, so it files the next version instead of rewriting the one already held.
+    current = LearningPathService(
+        goals=SqliteGoalStore(engine, clock=_FixedClock()),
+        profiles=SqliteSkillProfileStore(engine),
+        catalog=_catalog(),
+        paths=SqliteSkillPathStore(engine),
+        clock=_FixedClock(),
+    ).derive_and_file(_scope(), DeriveLearningPathPayload())
+    assert current.version == 2
+    assert current.policy_version == PATH_POLICY_VERSION
+    assert [step.kind for step in current.steps] == list(_UNCOVERED)
+    previous = SqliteSkillPathStore(engine).stored_path(_scope(), v1.version)
+    assert previous is not None
+    assert previous.path == v1
+    # The two versions differ only where the policy differs, so the v1 row stays explainable: its
+    # own step keys are unchanged and nothing the learner held was renumbered or replaced.
+    assert set(_step_keys(current)) - set(_step_keys(v1)) == {
+        step_key_for(FIRST, StepKind.VALIDATE)
+    }
+    assert set(_step_keys(v1)) <= set(_step_keys(current))
+
+
+def test_a_self_report_change_keeps_the_validation_and_drops_the_study_steps(
+    engine: Engine,
+) -> None:
+    """A claim replaces the study steps of an uncovered skill with the validation it already has."""
     _seed_profile(engine)
     _seed_goal(engine, _goal(_learner_target(CHAIN[2]), _learner_target(FIRST)))
     _store_gap(engine)
     path = _seeded_path(engine)
-    study = tuple(
-        step_key_for(FIRST, kind) for kind in (StepKind.LEARN, StepKind.PRACTISE, StepKind.ASSESS)
-    )
-    assert set(study) <= set(_step_keys(path))
+    validate = step_key_for(FIRST, StepKind.VALIDATE)
+    study = tuple(step_key_for(FIRST, kind) for kind in _STUDY)
+    assert {validate, *study} <= set(_step_keys(path))
 
-    # The learner now claims the skill, so a new profile version changes what the skill needs.
+    # The learner now claims the skill, so a new profile version changes what the skill needs. An
+    # unknown skill already lists the leading validation a claim asks for, so the claim adds no step
+    # and only the three study steps leave the path.
     _seed_profile(engine, (FIRST, SelfReportedLevel.PROJECT_USE), version=2)
     _store_gap(engine)
     preview = _preview(engine, _request(path, profile_version=2))
 
-    validate = step_key_for(FIRST, StepKind.VALIDATE)
-    assert preview.added == (validate,)
+    assert preview.added == ()
     assert set(preview.removed) == set(study)
-    # No plan exists, so the added step budgets no minutes and no rubric is affected.
+    assert validate not in preview.removed
+    # No plan exists, so a change of this shape budgets no minutes and touches no rubric.
     assert preview.minutes_delta is None
     assert preview.affected_rubric_ids == ()
 
@@ -1147,10 +1224,8 @@ def test_a_removed_step_reports_its_evidence_as_affected_but_deletes_nothing(
     _seed_goal(engine, _goal(_learner_target(CHAIN[2]), _learner_target(FIRST)))
     _store_gap(engine)
     path = _seeded_path(engine)
-    study = tuple(
-        step_key_for(FIRST, kind) for kind in (StepKind.LEARN, StepKind.PRACTISE, StepKind.ASSESS)
-    )
-    assert set(study) <= set(_step_keys(path))
+    uncovered = tuple(step_key_for(FIRST, kind) for kind in _UNCOVERED)
+    assert set(uncovered) <= set(_step_keys(path))
 
     # The learner demonstrates the skill and the goal keeps it as a target, so the candidate gap
     # reports it as evidenced and its steps leave the path.
@@ -1166,7 +1241,7 @@ def test_a_removed_step_reports_its_evidence_as_affected_but_deletes_nothing(
 
     preview = _preview(engine, _request(path, goal_version=2))
 
-    assert set(preview.removed) == set(study)
+    assert set(preview.removed) == set(uncovered)
     assert preview.affected_evidence_ids == (evidence_id,)
     assert preview.affected_rubric_ids == ()
     # Nothing is deleted: every record row is still stored, the evidence record included.

@@ -14,6 +14,11 @@ transition table (IDD §5.2). This module transcribes both as data:
   T19/T20: a self-report, a CV export, a reading completion or an assisted answer can never be
   considered for `demonstrated` at all, whatever the rubric says. `can_support_demonstration`
   answers only that structural question.
+* `DemonstrationTier` is the one exception ADR-017 decision 3 adds to that gate, and it is an
+  exception only because it is labelled: a hints-assisted record that declares itself
+  `assisted_validated` may support `demonstrated` at the scope it was recorded at, while the same
+  record without the label stays refused. A direct solution, a self-report, a CV export or a
+  completion never reaches either tier.
 
 Promotion logic is deliberately absent. Deciding that all required criteria were met, aggregating a
 rubric, recording an assessment and rebuilding a projection are I4 work (plan §5, X-03); the policy
@@ -171,9 +176,69 @@ DEMONSTRATION_METHODS: Final[frozenset[EvidenceMethod]] = frozenset(
 #:
 #: Deliberately one member. A hinted or directly solved answer is learning progress, and an
 #: unrecorded assistance level cannot be assumed independent, so neither may reach `demonstrated`.
+#: ADR-017 decision 3 widens nothing here: the assisted case is admitted by its own tier below,
+#: which keeps this set the statement of what an *unlabelled* record may claim.
 INDEPENDENT_ASSISTANCE_LEVELS: Final[frozenset[AssistanceLevel]] = frozenset(
     {AssistanceLevel.UNASSISTED}
 )
+
+
+class DemonstrationTier(StrEnum):
+    """Which demonstration claim one evidence record may support (ADR-017 decision 3).
+
+    Independence stays the stronger claim. The assisted tier is the one relaxation the record
+    allows, and it is a tier of `demonstrated` rather than a sixth skill state: the projection
+    vocabulary is unchanged, and a consumer reads the label to know that assistance was involved.
+    The tier never changes the record's `scope`, which stays the scope the assessor stated because
+    `scope` is mandatory and immutable; a narrower claim is expressed by recording a narrower scope,
+    never by computing one from the tier.
+
+    Attributes:
+        INDEPENDENT: The learner met the criteria without assistance, so the full recorded scope is
+            claimed. This is the default, so an existing record keeps the claim it always had.
+        ASSISTED_VALIDATED: The learner met every required criterion of an attempt they worked
+            through with hints. Legal only with `AssistanceLevel.HINTS`, a `SUPPORTS` direction and
+            a method in `DEMONSTRATION_METHODS`.
+    """
+
+    INDEPENDENT = "independent"  # Unassisted work; the default and the stronger claim.
+    ASSISTED_VALIDATED = "assisted_validated"  # ADR-017 decision 3: hints, all criteria met.
+
+
+#: The assistance level the assisted tier admits, and the only one (ADR-017 decision 3).
+#:
+#: A direct solution is the case the decision refuses outright, and an unrecorded level cannot be
+#: labelled as an assisted pass because nothing says whether help was given.
+ASSISTED_TIER_ASSISTANCE: Final[AssistanceLevel] = AssistanceLevel.HINTS
+
+
+def _assisted_tier_is_eligible(
+    *,
+    assistance_level: AssistanceLevel,
+    claim_direction: EvidenceClaimDirection,
+    method: EvidenceMethod,
+) -> bool:
+    """Report whether a record's own fields may carry the assisted demonstration tier.
+
+    The three conditions are stated once, here, so the model validator and
+    `can_support_demonstration` cannot disagree about what an assisted pass is: hints rather than a
+    direct solution, evidence that supports the claim rather than contradicting it, and a method a
+    rubric can judge at all.
+
+    Args:
+        assistance_level: How much help the learner had while producing the record.
+        claim_direction: Whether the record argues for or against the claim.
+        method: How the evidence was obtained.
+
+    Returns:
+        True only for a hints-assisted supporting record from a judged method.
+    """
+    return (
+        assistance_level is ASSISTED_TIER_ASSISTANCE
+        and claim_direction is EvidenceClaimDirection.SUPPORTS
+        and method in DEMONSTRATION_METHODS
+    )
+
 
 #: One row of the IDD §5.2 transition table: event → starting state → permitted target states.
 type TransitionTable = Mapping[EvidenceEvent, Mapping[SkillState, frozenset[SkillState]]]
@@ -284,10 +349,14 @@ class Evidence(StrictModel):
         skill_id: Canonical skill the evidence is about (IDD §5.1 `skill_id`).
         objective_id: Objective the evidence was gathered for, when it was gathered for one.
         scope: Stated scope of the claim, for example a target depth; IDD §5.2 allows demonstrated
-            status only at a stated scope.
+            status only at a stated scope. It is recorded at the scope the assessor stated, which
+            the assisted tier never widens.
         method: How the evidence was obtained (IDD §5.1).
         claim_direction: Whether it supports or contradicts the claim (IDD §3.3).
         assistance_level: How much help the learner had (Engine Spec §5.3).
+        demonstration_tier: Which demonstration claim the record carries (ADR-017 decision 3).
+            `independent` by default, so a record that does not say which tier it is belongs to the
+            unassisted one and gains nothing from the relaxation.
         source_ids: Sources the evidence rests on, for example the CV snapshot (IDD §5.1
             `source_ref`).
         resource_ids: Canonical resources involved, for example the lesson a completion refers to.
@@ -303,6 +372,7 @@ class Evidence(StrictModel):
     method: EvidenceMethod
     claim_direction: EvidenceClaimDirection
     assistance_level: AssistanceLevel
+    demonstration_tier: DemonstrationTier = DemonstrationTier.INDEPENDENT
     source_ids: tuple[SourceId, ...] = ()
     resource_ids: tuple[ResourceId, ...] = ()
     attempt_id: AttemptId | None = None
@@ -337,6 +407,24 @@ class Evidence(StrictModel):
                 "against; PRD §5 rule 1 makes the rubric version part of an attempt's immutable "
                 "provenance, and Engine Spec §5.2 freezes the rubric before submission."
             )
+        if self.demonstration_tier is DemonstrationTier.ASSISTED_VALIDATED and not (
+            _assisted_tier_is_eligible(
+                assistance_level=self.assistance_level,
+                claim_direction=self.claim_direction,
+                method=self.method,
+            )
+        ):
+            # The tier is a claim in its own right, so the record may not carry it beside a field
+            # that contradicts it: a direct solution or an unrecorded level is exactly what ADR-017
+            # decision 3 refuses, and a contradicting or unjudgeable record demonstrates nothing to
+            # label in the first place.
+            raise ValueError(
+                "demonstration_tier may be 'assisted_validated' only for a supporting record "
+                "from a judged method whose assistance is hints; ADR-017 decision 3 admits an "
+                f"assisted pass at that one level and refuses {self.assistance_level.value} "
+                f"assistance, a {self.claim_direction.value} direction and the "
+                f"{self.method.value} method."
+            )
         return self
 
 
@@ -345,20 +433,39 @@ def can_support_demonstration(evidence: Evidence) -> bool:
 
     This is the structural gate behind T19/T20, not the promotion decision. It answers only whether
     the record is the right *kind* of evidence: it supports rather than contradicts the claim, its
-    method can be judged against criteria, and it was produced without assistance. Deciding that
-    the rubric threshold was met, that the scope is the required one, and that no conflict is
-    outstanding is I4 policy against `EVIDENCE_POLICY_VERSION`.
+    method can be judged against criteria, and it was either produced without assistance or carries
+    the assisted tier ADR-017 decision 3 admits. Deciding that the rubric threshold was met, that
+    the scope is the required one, and that no conflict is outstanding is I4 policy against
+    `EVIDENCE_POLICY_VERSION`.
+
+    Two things the relaxation does not do. `INDEPENDENT_ASSISTANCE_LEVELS` is untouched, so a hints
+    record that does not declare the assisted tier still cannot demonstrate. And the tier never
+    touches the record's scope, which stays the scope the assessor stated and which the assisted
+    tier never widens; acceptance answers eligibility, not how much of the skill was shown.
 
     Args:
         evidence: Evidence record to test.
 
     Returns:
-        True only for support-direction evidence from a judged method produced unassisted. False for
-        a CV export, a self-report or correction, a reading completion, an unassessed link, an
+        True for support-direction evidence from a judged method that was produced unassisted, or
+        that is labelled `assisted_validated` and meets the tier's three conditions. False for a CV
+        export, a self-report or correction, a reading completion, an unassessed link, an unlabelled
         assisted answer, an unknown assistance level, and any contradicting record.
     """
-    return (
-        evidence.claim_direction is EvidenceClaimDirection.SUPPORTS
-        and evidence.method in DEMONSTRATION_METHODS
-        and evidence.assistance_level in INDEPENDENT_ASSISTANCE_LEVELS
+    if (
+        evidence.claim_direction is not EvidenceClaimDirection.SUPPORTS
+        or evidence.method not in DEMONSTRATION_METHODS
+    ):
+        return False
+    if evidence.assistance_level in INDEPENDENT_ASSISTANCE_LEVELS:
+        return True
+    # The assisted tier is the only other route, and it is admitted only when it is both declared
+    # and true of the record's own fields; a label on a direct solution, an unrecorded level or a
+    # contradicting record is a validation failure rather than an eligibility question.
+    return evidence.demonstration_tier is DemonstrationTier.ASSISTED_VALIDATED and (
+        _assisted_tier_is_eligible(
+            assistance_level=evidence.assistance_level,
+            claim_direction=evidence.claim_direction,
+            method=evidence.method,
+        )
     )

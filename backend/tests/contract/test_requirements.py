@@ -300,15 +300,30 @@ def test_only_a_transfer_hypothesis_may_carry_a_transfer_scope() -> None:
     assert "carries no transfer_scope" in str(failure.value)
 
 
-def test_the_gap_vocabulary_is_the_idd_classification_list() -> None:
-    """All five IDD §5.2 classifications are present and nothing else is invented."""
+def test_the_gap_vocabulary_is_the_idd_classification_list_plus_suspected() -> None:
+    """IDD §5.2's five classifications are present, plus ADR-017's `suspected`, in order."""
     assert [member.value for member in GapClassification] == [
         "supported",
         "transferable_needs_validation",
         "partially_supported",
         "confirmed_learning_gap",
         "unknown",
+        "suspected",
     ]
+
+
+def test_suspected_is_a_verification_request_and_never_evidence_backed() -> None:
+    """A suspected classification asserts nothing, so no candidate evidence can be required."""
+    assert requires_candidate_evidence(GapClassification.SUSPECTED) is False
+    assert GapClassification.SUSPECTED not in EVIDENCE_BACKED_GAP_CLASSIFICATIONS
+
+
+def test_a_version_one_gap_record_refuses_the_version_three_classification() -> None:
+    """The frozen v1 record publishes five classes, so the live v1 model refuses the sixth."""
+    with pytest.raises(ValidationError) as failure:
+        _gap(GapClassification.SUSPECTED)
+
+    assert "suspected is a version-3 gap classification" in str(failure.value)
 
 
 def test_a_cv_that_never_mentions_a_skill_leaves_only_an_unknown_gap() -> None:

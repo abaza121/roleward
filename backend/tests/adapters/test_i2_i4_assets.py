@@ -686,6 +686,28 @@ def test_the_manifest_registers_every_i2_i4_asset_at_its_exact_key() -> None:
         assert (PROMPTS_ROOT / entry.response_file).is_file(), response_file
 
 
+def test_the_manifest_registers_the_taught_objective_planner_at_v5() -> None:
+    """The planner's current prompt version is indexed with its own prompt and response."""
+    entries = [
+        entry
+        for entry in load_prompt_manifest().entries
+        if entry.task == PLANNER_TASK and entry.prompt_version == "v5"
+    ]
+
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry.output_schema == PlanProposal.__name__
+    assert entry.call_index == 0
+    assert entry.response_file == "tasks/planner/v5/response-backend-01.json"
+    assert (PROMPTS_ROOT / entry.response_file).is_file()
+    prompt = (PROMPTS_ROOT / "tasks" / PLANNER_TASK / "v5" / "prompt.md").read_text(
+        encoding="utf-8"
+    )
+    assert "`prompt_version`: `v5`" in prompt
+    assert "`policy_version`: `planning-policy:v1`" in prompt
+    assert "`taught_objectives`" in prompt
+
+
 def test_an_unregistered_key_is_a_missing_fixture_defect() -> None:
     """A schema name no entry answers raises the adapter's setup error, never a nearby response."""
     with pytest.raises(MissingFixtureError) as caught:

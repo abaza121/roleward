@@ -266,6 +266,32 @@ describe("GapMappings", () => {
     expect(screen.getAllByRole("heading", { level: 3 })).toHaveLength(4);
   });
 
+  it("words a suspected classification as a check, never as a gap", () => {
+    // Arrange: the sixth class, which the contract admits from an unknown basis and asserts nothing.
+    renderView(
+      ready([
+        mappedEntry(
+          mapped({
+            classification: "suspected",
+            basis: "unknown",
+            rationale: "The posting implies incident response, but no record mentions it.",
+            claimRefs: [],
+            sourceRefs: [],
+            evidenceRefs: [],
+            spans: [],
+          }),
+        ),
+      ]),
+    );
+
+    // Assert: the label asks for a check, and neither an absence nor a gap is claimed anywhere.
+    const label = screen.getByText("Worth a check, not a finding");
+    expect(label.tagName).toBe("DD");
+    expect(label.textContent?.toLowerCase()).not.toContain("gap");
+    expect(screen.queryByText("Nothing established")).toBeNull();
+    expect(screen.queryByText("Confirmed learning gap")).toBeNull();
+  });
+
   it("shows every rationale and uncertainty the analysis reported", () => {
     // Arrange and act
     const container = renderView(ready(FOUR_BASES));

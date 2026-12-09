@@ -33,7 +33,7 @@ from fastapi import APIRouter
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
-from roleward.api.app import create_app
+from roleward.api.app import LIVE_TASK_PROMPT_VERSIONS, create_app
 from roleward.api.routes import (
     analysis,
     analysis_operations,
@@ -56,6 +56,7 @@ from roleward.api.routes import (
 from roleward.api.settings import Settings
 from roleward.dev import cli
 from roleward.engine.contracts.enums import ErrorCode
+from roleward.engine.runtime.planning import PLANNER_TASK
 
 #: Environment the mounted surface is built under; `test` is not `dev`, so no dev route is mounted.
 TEST_ENVIRONMENT: Final[str] = "test"
@@ -502,3 +503,8 @@ def test_the_previously_mounted_journey_and_input_operations_are_unchanged(
         assert operation["operationId"] == operation_id
         responses = cast("dict[str, object]", operation["responses"])
         assert status_codes.get(operation_id, "200") in responses
+
+
+def test_the_application_selects_the_taught_objective_planner_prompt() -> None:
+    """The live task map pins the planner to the prompt version that reads taught objectives."""
+    assert LIVE_TASK_PROMPT_VERSIONS[PLANNER_TASK] == "v5"

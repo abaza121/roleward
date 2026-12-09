@@ -3285,19 +3285,20 @@ export interface components {
         };
         /**
          * GapAnalysis
-         * @description One requirement analysed against the candidate, at contract version 2.
+         * @description One requirement analysed against the candidate, at contract version 3.
          *
-         *     This is a new schema version of the `gap:<uuid7>` record `GapRecord` publishes at version 1,
+         *     This is a later schema version of the `gap:<uuid7>` record `GapRecord` publishes at version 1,
          *     not a second identifier space: both models are registered for the same stored record type, and
          *     the version a stored payload declares selects the model that decodes it.
          *
          *     Attributes:
-         *         schema_version: Wire contract version; always 2 for this record.
+         *         schema_version: Wire contract version; always 3 for this record.
          *         id: `gap:<uuid7>` instance identifier, shared with the version-1 record.
          *         requirement: Requirement identifier and record version this analysis is about.
          *         skill_id: Canonical skill the requirement maps to, and the target of the mapping edge.
          *         objective_ids: Learning objectives that cover the requirement, when objectives exist yet.
-         *         classification: One of the five IDD §5.2 gap classes.
+         *         classification: One of the six gap classes: IDD §5.2's five plus ADR-017 decision 2's
+         *             `SUSPECTED`, which asks for verification and asserts nothing.
          *         basis: What the classification rests on (documented, inferred transfer, self-report or
          *             unknown), independent of the classification itself.
          *         rationale: Why this classification and basis hold, including what remains unknown (Engine
@@ -3335,10 +3336,10 @@ export interface components {
             review_status: components["schemas"]["KnowledgeStatus"];
             /**
              * Schema Version
-             * @default 2
+             * @default 3
              * @constant
              */
-            schema_version: 2;
+            schema_version: 3;
             /** Skill Id */
             skill_id: string;
             /**
@@ -3395,12 +3396,15 @@ export interface components {
         };
         /**
          * GapClassification
-         * @description Classification of one requirement against the candidate (IDD §5.2).
+         * @description Classification of one requirement against the candidate (IDD §5.2; ADR-017 decision 2).
          *
-         *     All five members are the IDD §5.2 list "supported, transferable/needs validation, partially
-         *     supported, confirmed learning gap, or unknown"; each value is the snake-case form of that name.
-         *     The vocabulary is deliberately parallel to, and separate from, `SkillState`: IDD §5.2 keeps gap
-         *     classification a separate projection, and no member here states a proficiency level.
+         *     Five of the six members are the IDD §5.2 list "supported, transferable/needs validation,
+         *     partially supported, confirmed learning gap, or unknown"; each value is the snake-case form of
+         *     that name. `SUSPECTED` is ADR-017 decision 2's sixth member, and it is not a sixth claim: it
+         *     records that a model thinks a requirement is probably not covered without asserting it, so it is
+         *     read as a request for verification rather than as a finding. The vocabulary is deliberately
+         *     parallel to, and separate from, `SkillState`: IDD §5.2 keeps gap classification a separate
+         *     projection, and no member here states a proficiency level.
          *
          *     Attributes:
          *         SUPPORTED: Candidate evidence covers the requirement.
@@ -3409,9 +3413,12 @@ export interface components {
          *         PARTIALLY_SUPPORTED: Some candidate evidence covers part of the requirement.
          *         CONFIRMED_LEARNING_GAP: Candidate evidence establishes the gap.
          *         UNKNOWN: Nothing is asserted; the case where a CV never mentions the skill (IDD §5.1, T04).
+         *         SUSPECTED: The requirement is probably not covered, but nothing establishes that: it
+         *             asserts nothing about coverage, is never evidence-backed, and asks the learner to verify
+         *             the skill rather than treating it as a gap (ADR-017 decision 2).
          * @enum {string}
          */
-        GapClassification: "supported" | "transferable_needs_validation" | "partially_supported" | "confirmed_learning_gap" | "unknown";
+        GapClassification: "supported" | "transferable_needs_validation" | "partially_supported" | "confirmed_learning_gap" | "unknown" | "suspected";
         /**
          * GapFindingDocument
          * @description One requirement analysed against the candidate, with its basis and exact lineage.

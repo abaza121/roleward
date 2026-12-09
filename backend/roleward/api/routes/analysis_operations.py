@@ -143,6 +143,7 @@ from roleward.adapters.persistence.sqlite.analysis_work_items import (
 from roleward.api.analysis import (
     ANALYSIS_GATEWAY_ATTRIBUTE,
     ANALYST_PROMPT_VERSION,
+    CANDIDATE_PROMPT_VERSION,
     GAP_PROMPT_VERSION,
     InputVersionDocument,
 )
@@ -260,8 +261,9 @@ SHIPPED_REVIEW_STRATEGY: Final[Strategy] = Strategy.SERIAL
 #: Prompt pins each operation kind's run records, so an estimate's fingerprint is that run's own.
 #:
 #: The analysis service writes these values onto the run pin it opens before any model call: a job
-#: analysis applies the job policy at the analyst prompt and its own output schema, and a review
-#: runs the two analyst extractions and the gap classification under the gap policy and schema.
+#: analysis applies the job policy at the job analyst prompt and its own output schema, and a review
+#: runs the two analyst extractions — one prompt version each, because the two trees are versioned
+#: separately — and the gap classification under the gap policy and schema.
 #: Stating them from the same versioned constants keeps the published estimate and the recorded run
 #: pin from describing two different executions.
 EXECUTION_PINS: Final[Mapping[AnalysisOperationKind, PromptPins]] = {
@@ -272,7 +274,11 @@ EXECUTION_PINS: Final[Mapping[AnalysisOperationKind, PromptPins]] = {
     ),
     "review": PromptPins(
         policy_version=gap_analysis.POLICY_VERSION,
-        prompt_versions=(ANALYST_PROMPT_VERSION, ANALYST_PROMPT_VERSION, GAP_PROMPT_VERSION),
+        prompt_versions=(
+            ANALYST_PROMPT_VERSION,
+            CANDIDATE_PROMPT_VERSION,
+            GAP_PROMPT_VERSION,
+        ),
         output_schema_version=gap_analysis.GAP_ANALYST_TASK.output_schema_version,
     ),
 }

@@ -640,12 +640,13 @@ def test_the_routes_ingest_and_analyse_the_frozen_inputs_over_a_migrated_file(
         assert status["resumable"] is False
         assert status["result_available"] is True
         assert "result" not in status
-    # Both analysts ran the catalog-aware v3 prompt; the gap analyst ran its own v1 prompt.
+    # Both analysts ran the catalog-aware v3 prompt; the gap analyst ran its own v2 prompt, which
+    # is the version the run records as its provenance because it is the version that ran.
     assert (
         journey.job_status["prompt_version"],
         journey.candidate_status["prompt_version"],
         journey.gap_status["prompt_version"],
-    ) == ("v3", "v3", "v1")
+    ) == ("v3", "v3", "v2")
     assert journey.job_status["policy_version"] == "analysis-policy-v1"
     assert journey.candidate_status["policy_version"] == "analysis-policy-v1"
     # A gap run pins records and two runs, so it reports no snapshot input.

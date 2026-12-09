@@ -45,7 +45,12 @@ import pytest
 from pydantic import ValidationError
 
 from roleward.adapters.llm.scripted import ScriptedGateway, load_prompt_manifest
-from roleward.api.analysis import ANALYST_PROMPT_VERSION, GAP_PROMPT_VERSION, AnalyseJobResult
+from roleward.api.analysis import (
+    ANALYST_PROMPT_VERSION,
+    CANDIDATE_PROMPT_VERSION,
+    GAP_PROMPT_VERSION,
+    AnalyseJobResult,
+)
 from roleward.dev.fixtures import load_scenario
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.claim import ClaimBasis
@@ -80,8 +85,18 @@ DEFECT_PROMPT_VERSION: Final[str] = "v2"
 #: Version whose examples this regression requires to be exact and complete.
 VALIDATED_PROMPT_VERSION: Final[str] = "v3"
 
+#: Prompt version each analyst task pins now. The two trees are versioned separately, so the
+#: active pin is a mapping rather than one constant, and every active example is checked.
+ACTIVE_PROMPT_VERSIONS: Final[Mapping[str, str]] = {
+    job_analysis.TASK: ANALYST_PROMPT_VERSION,
+    candidate_analysis.CANDIDATE_TASK: CANDIDATE_PROMPT_VERSION,
+}
+
 #: Version each analyst task's status and fixtures must keep before the current binding.
 EARLIER_PROMPT_VERSION: Final[str] = "v1"
+
+#: Prompt task slug of the Gap Analyst, whose own pin this suite only proves resolves to an asset.
+GAP_TASK: Final[str] = "analyse-gaps"
 
 #: The production proposal model of each analyst task, and the only model its examples are read by.
 ANALYST_MODELS: Final[Mapping[str, type[StrictModel]]] = {
@@ -427,9 +442,19 @@ def test_the_v2_prompt_example_is_refused_at_the_reproduced_fields(task: str) ->
 
 
 @pytest.mark.parametrize("task", tuple(ANALYST_MODELS))
-def test_the_v3_prompt_examples_validate_and_quote_their_own_source_exactly(task: str) -> None:
-    """Every `v3` example is a valid proposal whose spans are its synthetic source's own slices."""
-    pairs = _example_pairs(_prompt_text(task, VALIDATED_PROMPT_VERSION))
+@pytest.mark.parametrize("version", (VALIDATED_PROMPT_VERSION, "active"))
+def test_the_v3_prompt_examples_validate_and_quote_their_own_source_exactly(
+    task: str, version: str
+) -> None:
+    """Every validated example is a valid proposal whose spans are its own synthetic slices.
+
+    The `v3` case is the historic repair and `active` is the version the task pins now, so a
+    promoted prompt cannot ship an example this suite never read.
+    """
+    prompt_version = (
+        ACTIVE_PROMPT_VERSIONS[task] if version == "active" else VALIDATED_PROMPT_VERSION
+    )
+    pairs = _example_pairs(_prompt_text(task, prompt_version))
     snapshot_id = (
         JOB_EXAMPLE_SNAPSHOT_ID if task == job_analysis.TASK else CANDIDATE_EXAMPLE_SNAPSHOT_ID
     )
@@ -449,15 +474,29 @@ def test_the_v3_prompt_examples_validate_and_quote_their_own_source_exactly(task
         _assert_example_follows_the_rules(proposal)
 
 
-def test_the_v3_worked_examples_are_a_sectioned_advert_and_a_career_change_cv() -> None:
+@pytest.mark.parametrize("version", (VALIDATED_PROMPT_VERSION, "active"))
+def test_the_v3_worked_examples_are_a_sectioned_advert_and_a_career_change_cv(
+    version: str,
+) -> None:
     """The repaired pair keeps the incident's shape: a longer advert and a transition CV.
 
     The regression uses only synthetic text, distinct from the frozen scenario, so the pair proves
-    the convention without carrying any supplied advert or CV.
+    the convention without carrying any supplied advert or CV. It runs for the historic repair and
+    for the version each task pins now, because a promotion copies the examples forward.
     """
-    job_pairs = _example_pairs(_prompt_text(job_analysis.TASK, VALIDATED_PROMPT_VERSION))
+    job_version = (
+        ACTIVE_PROMPT_VERSIONS[job_analysis.TASK]
+        if version == "active"
+        else VALIDATED_PROMPT_VERSION
+    )
+    candidate_version = (
+        ACTIVE_PROMPT_VERSIONS[candidate_analysis.CANDIDATE_TASK]
+        if version == "active"
+        else VALIDATED_PROMPT_VERSION
+    )
+    job_pairs = _example_pairs(_prompt_text(job_analysis.TASK, job_version))
     candidate_pairs = _example_pairs(
-        _prompt_text(candidate_analysis.CANDIDATE_TASK, VALIDATED_PROMPT_VERSION)
+        _prompt_text(candidate_analysis.CANDIDATE_TASK, candidate_version)
     )
     job_source = job_pairs[0][0]
     candidate_source = candidate_pairs[0][0]
@@ -475,19 +514,27 @@ def test_the_v3_worked_examples_are_a_sectioned_advert_and_a_career_change_cv() 
     assert any(line.startswith("• ") for line in candidate_source.splitlines())
 
 
-def test_the_active_analyst_pin_resolves_both_v3_fixtures_through_the_gateway() -> None:
-    """The pinned version is `v3`, both v3 responses resolve, and their spans still quote the
-    scenario; the gap analyst keeps its own pin and the earlier assets stay registered."""
-    assert ANALYST_PROMPT_VERSION == VALIDATED_PROMPT_VERSION
-    assert GAP_PROMPT_VERSION == EARLIER_PROMPT_VERSION
-    gateway = ScriptedGateway(prompt_version=ANALYST_PROMPT_VERSION)
+def test_the_active_analyst_pins_resolve_both_fixtures_through_the_gateway() -> None:
+    """Each task pins its own version, that version's response resolves, and its spans still quote
+    the scenario; the gap analyst keeps its own pin and the earlier assets stay registered."""
+    # The two analyst trees are versioned separately, so one version number cannot name both pins.
+    assert ACTIVE_PROMPT_VERSIONS[job_analysis.TASK] == ANALYST_PROMPT_VERSION
+    assert ACTIVE_PROMPT_VERSIONS[candidate_analysis.CANDIDATE_TASK] == CANDIDATE_PROMPT_VERSION
+    # The gap analyst keeps a pin of its own rather than borrowing an analyst version, and that
+    # pin names the gap tree a live deployment loads; the coverage agreement between the recorded
+    # pin and `LIVE_TASK_PROMPT_VERSIONS` is stated in the gap prompt-manifest suite.
+    assert GAP_PROMPT_VERSION != ANALYST_PROMPT_VERSION
+    assert GAP_PROMPT_VERSION != CANDIDATE_PROMPT_VERSION
+    assert _prompt_text(GAP_TASK, GAP_PROMPT_VERSION)
 
     for task, model in ANALYST_MODELS.items():
+        version = ACTIVE_PROMPT_VERSIONS[task]
+        gateway = ScriptedGateway(prompt_version=version)
         result = gateway.generate(task, SYNTHETIC_CONTEXT, model, GENERATION_LIMITS)
 
-        assert result.prompt_version == ANALYST_PROMPT_VERSION
+        assert result.prompt_version == version
         assert result.repairs == 0
-        expected = model.model_validate(_fixture_document(task, ANALYST_PROMPT_VERSION))
+        expected = model.model_validate(_fixture_document(task, version))
         assert result.output == expected
         text, snapshot_id = _scenario_text(task)
         capture = _capture(INPUT_KINDS[task], text, snapshot_id)
@@ -496,7 +543,12 @@ def test_the_active_analyst_pin_resolves_both_v3_fixtures_through_the_gateway() 
 
     registered = {entry.key for entry in load_prompt_manifest().entries}
     for task, schema in OUTPUT_SCHEMA_NAMES.items():
-        for version in (EARLIER_PROMPT_VERSION, DEFECT_PROMPT_VERSION, VALIDATED_PROMPT_VERSION):
+        for version in (
+            EARLIER_PROMPT_VERSION,
+            DEFECT_PROMPT_VERSION,
+            VALIDATED_PROMPT_VERSION,
+            ACTIVE_PROMPT_VERSIONS[task],
+        ):
             assert (task, version, schema, 0) in registered
             assert _fixture_document(task, version)
             assert _prompt_text(task, version)

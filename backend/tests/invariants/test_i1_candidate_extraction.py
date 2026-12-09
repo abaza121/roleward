@@ -115,9 +115,6 @@ RESPONSE_FILE_NAME: Final[str] = "response-backend-01.json"
 #: Reviewed catalog version the committed seed document and the stored catalog both carry.
 CATALOG_VERSION: Final[int] = 1
 
-#: A well-formed identifier the reviewed catalog does not hold at all.
-UNKNOWN_SKILL: Final[str] = "skill:quantum-networking"
-
 #: Application-issued snapshot identifier the tests bind the frozen candidate text to.
 PINNED_SOURCE_ID: Final[str] = "source:0190f3a0-4444-7000-8000-000000000001"
 
@@ -752,7 +749,7 @@ def _scripted(root: Path, catalog: KnowledgeCatalog) -> ScriptedGateway:
     return ScriptedGateway(
         prompts_root=root,
         prompt_version=PROMPT_VERSION,
-        business_rules=analyst_business_rules(catalog),
+        business_rules=analyst_business_rules(),
     )
 
 
@@ -1207,44 +1204,12 @@ def test_a_stated_period_is_carried_with_its_exact_quote(
     assert DATED_TEXT[period.start : period.end] == DATED_RANGE
 
 
-def test_a_claim_skill_the_catalog_lacks_is_repaired_once_into_the_committed_mapping(
-    tmp_path: Path, catalog: KnowledgeCatalog
-) -> None:
-    """A well-formed identifier no reviewed entry holds is refused, and one repair fixes it.
-
-    The identifier satisfies the D-04 grammar, so only the catalog can refuse it. Index 0 names the
-    unknown entry and index 1 is the committed response, which proves the gateway's bounded repair
-    through the fixture path rather than by construction.
-    """
-    unresolvable = _committed_document()
-    _first_claim(unresolvable)["skill"] = UNKNOWN_SKILL
-    runner, committer = _runner(_gateway(catalog, tmp_path, {0: unresolvable, 1: None}))
-
-    analysis = _analyse(runner, _capture())
-
-    assert analysis.extraction.repairs == 1
-    assert analysis.claims[0].skill == "C#"
-    assert UNKNOWN_SKILL not in {claim.skill for claim in analysis.extraction.proposal.claims}
-    assert [run.status for run in committer.runs] == ["complete"]
 
 
-def test_a_transfer_endpoint_the_catalog_lacks_is_refused_for_good(
-    tmp_path: Path, catalog: KnowledgeCatalog
-) -> None:
-    """Both ends of a hypothesis are validated, and a repeated unknown ends the attempt."""
-    unresolvable = _committed_document()
-    _first_transfer(unresolvable)["to_skill"] = UNKNOWN_SKILL
-    runner, committer = _runner(_gateway(catalog, tmp_path, {0: unresolvable, 1: unresolvable}))
 
-    with pytest.raises(ModelGatewayError) as caught:
-        _analyse(runner, _capture())
 
-    assert caught.value.code is ErrorCode.INVALID_MODEL_OUTPUT
-    assert caught.value.details.get("failure_kind") == "business_rule"
-    assert caught.value.details.get("attempts") == 2
-    assert [run.status for run in committer.runs] == ["failed"]
-    assert committer.runs[0].repairs == 1
-    assert committer.analyses == [None]
+
+
 
 
 def test_self_report_and_transfer_are_labelled_claims_not_competence(

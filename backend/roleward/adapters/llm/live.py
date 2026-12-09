@@ -38,10 +38,15 @@ Five rules shape the adapter.
   and recorded for the live transport work, but the tutor's single JSON response cannot be split
   into answer text without exposing JSON syntax, so no delta here is authoritative.
 
-Reasoning policy is never a default. The adapter sends no `reasoning_effort` member unless a caller
-asks for one through the closed `body_members` seam, which exists for the inference benchmark's
-diagnostic arm and an owner-directed live experiment; the application itself passes none, so a
-buffered or streamed production request still carries no reasoning member.
+Reasoning policy is the minimum published effort, applied at generation. A reasoning model bills its
+reasoning channel against the same completion budget, and an unbounded effort spends it: measured
+analysis calls generated tens of thousands of reasoning tokens and one outran the provider link's
+read window, so a review could never finish its stages. `generate` therefore sends the lowest value
+the published reasoning vocabulary defines (`low`) whenever the probe measured the provider
+accepting the member, and the closed `body_members` seam can still name another published value for
+the inference benchmark's diagnostic arm. The diagnostic stream path itself still adds no reasoning
+member of its own, and `none` is not sent: it is outside the published vocabulary this adapter
+accepts, so widening it stays a recorded decision rather than a caller's request.
 
 Prompt text comes from the same versioned tree the scripted adapter uses, selected by task slug and
 prompt version. The engine's context is untrusted data (T09): it is placed after the prompt as one
@@ -612,33 +617,74 @@ def _aggregate_usage(reported: Sequence[ProviderUsage]) -> Usage:
 
 
 def _json_document(text: str) -> Mapping[str, object] | None:
-    """Parse one response body as a JSON object, without letting a decode error escape.
+    """Parse one response body as a JSON object, tolerating a fence or surrounding prose.
+
+    A live model answers with one JSON object and may still wrap it in a ```json fence or put a
+    sentence in front of it. Parsing the whole body turns that into an invalid-output refusal, and a
+    refusal costs the attempt its only repair, so the object is located first and nothing inside it
+    is cleaned: a malformed member still fails to decode.
 
     Args:
         text: Response body text. Untrusted provider output.
 
     Returns:
-        The parsed mapping, or `None` when the body is not a JSON object.
+        The parsed mapping, or `None` when the body holds no JSON object.
     """
     try:
-        payload: object = json.loads(text)
+        payload: object = json.loads(_unfenced(text))
     except ValueError:
         return None
     return _mapping(payload)
 
 
+def _unfenced(text: str) -> str:
+    """Return the text of one response with its code fence or surrounding prose removed.
+
+    Args:
+        text: Response body or assistant message text. Untrusted provider output.
+
+    Returns:
+        The body unchanged when it is already one bare object, the fenced block's contents when the
+        body opens with a fence, or the slice from the first `{` to the last `}` when prose surrounds
+        the object. A body with no `{` is returned unchanged, so the caller's decode still fails and
+        the refusal is unchanged rather than invented.
+    """
+    stripped = text.strip()
+    if stripped.startswith("```"):
+        first_break = stripped.find("\n")
+        if first_break >= 0:
+            closing = stripped.rfind("```")
+            if closing > first_break:
+                return stripped[first_break + 1 : closing].strip()
+    opening = stripped.find("{")
+    closing_brace = stripped.rfind("}")
+    if opening < 0 or closing_brace < opening:
+        return stripped
+    return stripped[opening : closing_brace + 1]
+
+
 def _parse_completion(response: httpx.Response) -> _Completion | None:
-    """Parse one 2xx response as a Chat Completions object.
+    """Parse one 2xx response as a Chat Completions object, streamed or buffered.
+
+    Every live call outside the tutor streams its answer, because a non-streamed completion sends
+    nothing for the whole generation and the provider's CDN edge closes a response that produces no
+    bytes within 60 s. A provider may still ignore `stream` and answer with one JSON object, so both
+    shapes are accepted here and no caller has to know which one it got.
 
     Args:
         response: Provider response already known to have a 2xx status.
 
     Returns:
         The content, reported model and usage, or `None` when the body is too large, not JSON, or
-        does not hold a non-empty assistant message.
+        does not hold a non-empty assistant message. An event stream counts as one of those shapes
+        only through its deltas: a stream that accumulated no text falls through to the JSON
+        branch, which a stream body cannot satisfy, so the caller still sees a malformed response.
     """
     if len(response.content) > MAX_RESPONSE_BYTES:
         return None
+    streamed = _parse_stream_completion(response.text)
+    if streamed is not None:
+        return streamed
     document = _json_document(response.text)
     if document is None:
         return None
@@ -661,6 +707,92 @@ def _parse_completion(response: httpx.Response) -> _Completion | None:
         reported_model=reported_model if isinstance(reported_model, str) else None,
         usage=_reported_usage(document) or ProviderUsage.unreported(),
     )
+
+
+def _stream_documents(text: str) -> Iterator[Mapping[str, object]]:
+    """Read one Server-Sent Events body as the JSON payloads of its `data:` lines.
+
+    Args:
+        text: Response body text. Untrusted provider output.
+
+    Returns:
+        One parsed object per decodable `data:` line, in arrival order, stopping at `[DONE]`. A line
+        that is not JSON, or that decodes to something other than an object, is skipped rather than
+        refused: one corrupt chunk must not discard the deltas around it.
+    """
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("data:"):
+            continue
+        data = stripped[len("data:") :].strip()
+        if data == "[DONE]":
+            return
+        if not data:
+            continue
+        try:
+            payload: object = json.loads(data)
+        except ValueError:
+            continue
+        document = _mapping(payload)
+        if document is not None:
+            yield document
+
+
+def _parse_stream_completion(text: str) -> _Completion | None:
+    """Assemble one streamed Chat Completions answer from its delta chunks.
+
+    Args:
+        text: Response body text, either an event stream or a buffered JSON completion.
+
+    Returns:
+        The concatenated delta text with the last reported usage and any named model, or `None` when
+        no chunk carried delta text. A buffered JSON body carries no `data:` line, so it takes this
+        path to a `None` and the caller parses it as JSON instead. Only the final chunk of a stream
+        reports usage (`stream_options.include_usage`), so the last one seen wins and an absent one
+        stays unreported rather than becoming a zero cost.
+    """
+    parts: list[str] = []
+    reported_model: str | None = None
+    usage: ProviderUsage | None = None
+    for document in _stream_documents(text):
+        model = document.get("model")
+        if isinstance(model, str):
+            reported_model = model
+        reported = _reported_usage(document)
+        if reported is not None:
+            usage = reported
+        parts.append(_delta_text(document))
+    content = "".join(parts)
+    if not content.strip():
+        return None
+    return _Completion(
+        content=content,
+        reported_model=reported_model,
+        usage=usage or ProviderUsage.unreported(),
+    )
+
+
+def _delta_text(document: Mapping[str, object]) -> str:
+    """Read the one assistant delta a stream chunk carries, if any.
+
+    Args:
+        document: One parsed chunk of an event stream.
+
+    Returns:
+        The `choices[0].delta.content` string, or the empty string when this chunk carries none: a
+        role-only chunk, a final usage chunk and anything unexpected all contribute no text.
+    """
+    choices = document.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return ""
+    first = _mapping(cast("list[object]", choices)[0])
+    if first is None:
+        return ""
+    delta = _mapping(first.get("delta"))
+    if delta is None:
+        return ""
+    content = delta.get("content")
+    return content if isinstance(content, str) else ""
 
 
 def _safe_key_names(value: Mapping[str, object]) -> tuple[tuple[str, ...], int]:
@@ -1110,10 +1242,12 @@ def _validate[ProposalT: StrictModel](
         response_text: Raw provider message content. Untrusted text.
 
     Returns:
-        The validated proposal, or the classified refusal of the first step that failed.
+        The validated proposal, or the classified refusal of the first step that failed. A fenced or
+        prose-padded object is parsed rather than refused, because a fence is formatting the model
+        added to an otherwise well-formed answer.
     """
     try:
-        payload: object = json.loads(response_text)
+        payload: object = json.loads(_unfenced(response_text))
     except ValueError:
         return _InvalidOutput(kind="json_syntax", category=RepairCategory.MALFORMED_JSON)
     try:
@@ -1707,8 +1841,8 @@ class LiveGateway:
             limits: Generation budget. `max_output_tokens` becomes the request's `max_tokens`;
                 `max_repairs` allows at most one validation repair.
             body_members: Optional closed mapping carrying the documented reasoning member. It is
-                for the benchmark's diagnostic arm and the owner-directed live experiment only:
-                the application passes none, so a default generation sends no reasoning member.
+                for the benchmark's diagnostic arm and an owner-directed live experiment: a caller
+                that names a published effort replaces the minimum this method sends by default.
                 The single permitted repair repeats the same member.
 
         Returns:
@@ -1742,6 +1876,12 @@ class LiveGateway:
             )
         prompt = self._prompt_text(task)
         body = self._request_body(prompt, context, limits, probe, body_members)
+        if probe.supports_reasoning_effort and REASONING_EFFORT_MEMBER not in body:
+            # The reasoning channel bills against the same completion budget, and an unstated effort
+            # let one measured analysis call generate tens of thousands of reasoning tokens and
+            # outrun the transport's read window. The lowest published effort keeps a whole stage
+            # inside the budget; a caller that named another published value keeps it.
+            body[REASONING_EFFORT_MEMBER] = LOW_REASONING_EFFORT
         completion = self._completion(body)
         if completion is None:
             # `allow_rejection` is False, so the request loop raises instead of returning None.
@@ -1906,7 +2046,10 @@ class LiveGateway:
             messages and the budget, and before `response_format`, so it cannot override a core
             member; a default request carries none. The developer role is never sent: the probe
             records it and the adapter relies on it nowhere. `response_format` is included only
-            when the probe measured JSON mode.
+            when the probe measured JSON mode. `stream` and `stream_options` are included only when
+            the probe measured streaming, because a non-streamed completion sends no bytes for the
+            whole generation and the provider's CDN edge closes a response that stays silent for
+            60 s; `include_usage` keeps the usage figures the spend ledger needs on that transport.
 
         Raises:
             ValueError: If `body_members` carries anything outside the closed request-body
@@ -1923,6 +2066,12 @@ class LiveGateway:
         body.update(_closed_body_members(body_members))
         if probe.supports_json_mode:
             body["response_format"] = {"type": "json_object"}
+        if probe.supports_streaming:
+            # A non-streamed completion sends nothing until it is finished, and the provider's CDN
+            # edge closes a response that produces no bytes within 60 s; a stream keeps bytes
+            # flowing for the whole generation, and `include_usage` keeps the ledger's figures.
+            body["stream"] = True
+            body["stream_options"] = {"include_usage": True}
         return body
 
     def _repair_body(

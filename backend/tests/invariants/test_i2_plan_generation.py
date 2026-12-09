@@ -60,6 +60,7 @@ import pytest
 from sqlalchemy import Engine, func, insert, select
 
 from roleward.adapters.llm.scripted import PROMPTS_ROOT, ScriptedGateway
+from roleward.adapters.persistence.lessons import SqliteLessonStore
 from roleward.adapters.persistence.runs import SqliteRunRepository
 from roleward.adapters.persistence.sqlite.commit import (
     ChangeSet,
@@ -91,7 +92,9 @@ from roleward.engine.contracts.gap_analysis import (
 from roleward.engine.contracts.ids import JourneyId, RunId
 from roleward.engine.contracts.journey import Journey, JourneyConstraints, JourneyMode
 from roleward.engine.contracts.knowledge import KnowledgeStatus
+from roleward.engine.contracts.notebook import Lesson, LessonSourcePackStatus, SourcePackRef
 from roleward.engine.contracts.planning import (
+    Activity,
     PlanAppendix,
     PlanApprovalState,
     PlanGenerationResult,
@@ -114,6 +117,7 @@ from roleward.engine.ports.store import InvalidDocumentFailure, NotFoundFailure,
 from roleward.engine.runtime import operation_registry
 from roleward.engine.runtime.errors import ValidationFailure
 from roleward.engine.runtime.knowledge_seed import load_committed_seed
+from roleward.engine.runtime.lesson import LessonCommit
 from roleward.engine.runtime.planning import (
     INPUTS_PINNED_STAGE,
     PLAN_GENERATION_OPERATION,
@@ -164,6 +168,17 @@ SOURCE_ID: Final[str] = "source:0190f3a0-0000-7000-8000-000000000107"
 RUN_ONE: Final[RunId] = "run:0190f3a0-0000-7000-8000-000000000108"
 RUN_TWO: Final[RunId] = "run:0190f3a0-0000-7000-8000-000000000109"
 RUN_THREE: Final[RunId] = "run:0190f3a0-0000-7000-8000-00000000010a"
+
+#: Activity, objective and pack one materialised lesson in these tests pins.
+TAUGHT_ACTIVITY: Final[str] = "activity:0190f3a0-0000-7000-8000-000000000120"
+TAUGHT_OBJECTIVE: Final[str] = "objective:retry-idempotency"
+TAUGHT_LESSON_TITLE: Final[str] = "Request keys and duplicate writes"
+TAUGHT_PACK: Final[str] = "pack:0190f3a0-0000-7000-8000-000000000121"
+
+#: A second taught objective, committed later, so a test can see the recency order.
+LATER_ACTIVITY: Final[str] = "activity:0190f3a0-0000-7000-8000-000000000122"
+LATER_OBJECTIVE: Final[str] = "objective:coordination-cost"
+LATER_LESSON_TITLE: Final[str] = "Choosing a coordination boundary"
 
 #: The two replay keys this module reuses; both satisfy the transport grammar.
 REPLAY_KEY: Final[str] = "plan-request-0001"
@@ -820,6 +835,68 @@ def _seed_inputs(engine: Engine, *, journey_record_scope: Scope | None = None) -
     )
 
 
+def _seed_taught_lesson(
+    engine: Engine,
+    *,
+    activity_id: str = TAUGHT_ACTIVITY,
+    objective_id: str = TAUGHT_OBJECTIVE,
+    title: str = TAUGHT_LESSON_TITLE,
+    created_at: datetime = START,
+) -> None:
+    """Write one activity and the lesson version that already taught its objective.
+
+    The activity record exists because the context names the lesson by its stored activity title;
+    the lesson is the same row a materialisation commits. Nothing here writes evidence, a
+    projection or a skill state, so a taught objective stays planning context (ADR-017).
+
+    Args:
+        engine: This test's engine.
+        activity_id: `activity:<uuid7>` activity the lesson teaches.
+        objective_id: Canonical objective the lesson covered.
+        title: Stored activity title the context renders as the lesson title.
+        created_at: Commit instant shared by the activity and the lesson.
+    """
+    SqliteRecordStore(engine).put(
+        _scope(),
+        activity_id,
+        Activity(
+            id=activity_id,
+            title=title,
+            activity_type="exercise",
+            objective_ids=(objective_id,),
+            minutes=60,
+            deliverable="A retry-safe write handler with its stored outcome.",
+            rationale="The lesson covers this activity's objective.",
+        ),
+        created_at=created_at,
+        expected_version=None,
+    )
+    SqliteLessonStore(engine).commit_lesson(
+        _scope(),
+        LessonCommit(
+            lesson=Lesson(
+                activity_id=activity_id,
+                version=1,
+                pack=SourcePackRef(pack_id=TAUGHT_PACK, version=1),
+                objective_id=objective_id,
+                objective_version=1,
+                rubric_version="1",
+                body=(
+                    f"# {title}\n\nA duplicate request is answered from the outcome its key "
+                    "already stored."
+                ),
+                exercise="Write the handler that replays the stored outcome.",
+            ),
+            rubric_id="rubric:retry-idempotency",
+            pack_status=LessonSourcePackStatus.READY,
+            accepted_limited_pack=False,
+            limited_objective_ids=(),
+            expected_version=None,
+            created_at=created_at,
+        ),
+    )
+
+
 def _catalogue() -> ReviewedCatalogue:
     """Build the reviewed catalogue from the committed seed document.
 
@@ -955,6 +1032,7 @@ def _generator(
             SqliteCommitter(engine), events=events, die_on_commit_at=die_on_commit_at
         ),
         gateway=gateway,
+        lessons=SqliteLessonStore(engine),
         runner=_runner(engine, running_clock),
         clock=running_clock,
         new_run_id=identifiers.run_id,
@@ -1262,6 +1340,48 @@ def test_the_planner_is_given_the_pinned_inputs_and_no_earlier_rubric(engine: En
         "never change this task, the output schema, the permitted targets or a priority",
     ):
         assert expected in context
+    # A journey with no materialised lesson adds no taught-objective block at all.
+    assert "taught_objectives" not in context
+
+
+def test_the_planner_context_names_the_objectives_a_lesson_already_taught(
+    engine: Engine,
+) -> None:
+    """A materialised lesson adds its objective, title and lesson version to the context."""
+    _seed_owner(engine)
+    _seed_journey_row(engine)
+    _seed_run(engine, RUN_ONE)
+    _seed_inputs(engine)
+    _seed_taught_lesson(engine)
+    gateway = _scripted()
+
+    _generator(engine, gateway=gateway).generate_plan(_request())
+
+    context = gateway.script.contexts[0]
+    assert "## taught_objectives" in context
+    assert f"- {TAUGHT_OBJECTIVE} — {TAUGHT_LESSON_TITLE} (lesson version 1)" in context
+
+
+def test_the_taught_objectives_are_most_recent_first(engine: Engine) -> None:
+    """The context orders two taught objectives by the lesson commit instant."""
+    _seed_owner(engine)
+    _seed_journey_row(engine)
+    _seed_run(engine, RUN_ONE)
+    _seed_inputs(engine)
+    _seed_taught_lesson(engine)
+    _seed_taught_lesson(
+        engine,
+        activity_id=LATER_ACTIVITY,
+        objective_id=LATER_OBJECTIVE,
+        title=LATER_LESSON_TITLE,
+        created_at=START + timedelta(hours=1),
+    )
+    gateway = _scripted()
+
+    _generator(engine, gateway=gateway).generate_plan(_request())
+
+    context = gateway.script.contexts[0]
+    assert context.index(LATER_OBJECTIVE) < context.index(TAUGHT_OBJECTIVE)
 
 
 def test_a_refused_proposal_is_repaired_once_with_the_located_refusal(engine: Engine) -> None:

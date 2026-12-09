@@ -62,11 +62,13 @@ from roleward.engine.contracts.gap_analysis import (
 from roleward.engine.contracts.ids import PersistedId
 from roleward.engine.contracts.knowledge import ContractValidationError, KnowledgeStatus
 from roleward.engine.contracts.requirements import (
+    EVIDENCE_BACKED_GAP_CLASSIFICATIONS,
     GapClassification,
     GapRecord,
     Requirement,
     RequirementBasis,
     RequirementPriority,
+    requires_candidate_evidence,
 )
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.contracts.sources import (
@@ -79,6 +81,7 @@ from roleward.engine.ports.store import (
     RECORD_MODELS,
     InvalidDocumentFailure,
     RecordType,
+    payload_content_hash,
     record_type_of,
 )
 
@@ -112,9 +115,12 @@ SOURCE_VERSION = 3
 OBSERVED_AT = datetime(2026, 1, 5, 9, 30, tzinfo=UTC)
 
 #: SHA-256 over the committed `schema/v1` file names and LF-normalised bytes, recorded when I1.10
-#: published v2. Publishing the analysis record must leave this value unchanged: a change means a
-#: committed v1 schema moved, which is a contract-version decision rather than a new document.
-V1_FROZEN_DIGEST = "8c6b2c101de5e2ea4715734d74a3f55d221f5e4b76222b4a3d3879d6668ec609"
+#: published v2 and revised once when the approved S1 main merge added journey and planning fields.
+#: Publishing the analysis record must leave this value unchanged: a change means a committed v1
+#: schema moved, which is a contract-version decision rather than a new document. ADR-017
+#: decision 3 is the one such decision since: the evidence record gained `demonstration_tier`, so
+#: exactly one v1 document's bytes moved and the gap record's own fields and bytes did not.
+V1_FROZEN_DIGEST = "5d6a6fcb78308b80393bfd5062a95226114a8e7eaeac96c7d7964717d0766b00"
 
 #: The owner every store fixture is scoped to.
 OWNER_ID = "owner-gap-fixture"
@@ -360,14 +366,14 @@ def test_a_v1_gap_record_still_decodes_and_a_v2_payload_does_not() -> None:
         GapAnalysis.model_validate(stored)
 
 
-def test_the_v2_record_is_the_same_gap_identity_at_a_new_version() -> None:
-    """The analysis addresses `gap:<uuid7>`, declares version 2 and refuses other versions."""
-    assert GAP_ANALYSIS_SCHEMA_VERSION == 2
+def test_the_v3_record_is_the_same_gap_identity_at_a_new_version() -> None:
+    """The analysis addresses `gap:<uuid7>`, declares version 3 and refuses other versions."""
+    assert GAP_ANALYSIS_SCHEMA_VERSION == 3
     assert RecordType.GAP.value == "gap"
     analysis = _analysis()
     assert analysis.id == GAP_ID
-    assert analysis.schema_version == 2
-    for version in (1, 3):
+    assert analysis.schema_version == 3
+    for version in (1, 2, 4):
         with pytest.raises(ValidationError):
             GapAnalysis.model_validate(
                 {**_payload(GapBasis.UNKNOWN, GapClassification.UNKNOWN), "schema_version": version}
@@ -379,14 +385,15 @@ def test_the_v2_record_is_the_same_gap_identity_at_a_new_version() -> None:
         )
 
 
-def test_the_five_classes_and_four_bases_are_closed() -> None:
-    """The vocabularies are exactly the IDD §5.2 classes and the four plan §5 bases, no sixth."""
+def test_the_six_classes_and_four_bases_are_closed() -> None:
+    """The vocabularies are exactly IDD §5.2's five classes plus `suspected`, and four bases."""
     assert set(GapClassification) == {
         GapClassification.SUPPORTED,
         GapClassification.TRANSFERABLE_NEEDS_VALIDATION,
         GapClassification.PARTIALLY_SUPPORTED,
         GapClassification.CONFIRMED_LEARNING_GAP,
         GapClassification.UNKNOWN,
+        GapClassification.SUSPECTED,
     }
     assert {basis.value for basis in GapBasis} == {
         "documented",
@@ -500,6 +507,45 @@ def test_omission_is_unknown_and_never_a_positive_match() -> None:
                 "claim_refs": [{"id": CLAIM_ID, "version": 1}],
             }
         )
+
+
+def test_suspected_is_reachable_only_from_the_bases_that_claim_nothing() -> None:
+    """ADR-017 decision 2: a verification request rests on an inferred transfer or on nothing."""
+    unknown = _analysis(GapBasis.UNKNOWN, GapClassification.SUSPECTED)
+    assert unknown.classification is GapClassification.SUSPECTED
+    assert unknown.claim_refs == ()
+    assert unknown.source_refs == ()
+    assert unknown.transfer_scope is None
+    validate_gap_analysis(unknown, requirement=_requirement(), claims=(), sources=())
+
+    transfer = _analysis(GapBasis.INFERRED_TRANSFER, GapClassification.SUSPECTED)
+    assert transfer.classification is GapClassification.SUSPECTED
+    assert transfer.transfer_scope is not None
+    validate_gap_analysis(
+        transfer,
+        requirement=_requirement(),
+        claims=(_claim(skill_id=RELATED_SKILL_ID),),
+        sources=(_snapshot(),),
+    )
+
+    # A documented or self-reported basis makes a claim, so it cannot state a request for
+    # verification: the pair is outside the closed table.
+    for basis in (GapBasis.DOCUMENTED, GapBasis.SELF_REPORTED):
+        with pytest.raises(ValidationError, match="cannot rest on the"):
+            GapAnalysis.model_validate(_payload(basis, GapClassification.SUSPECTED))
+
+
+def test_suspected_asserts_nothing_so_it_needs_no_claim_and_is_never_positive() -> None:
+    """The sixth class sits outside the evidence-backed and the positive-match sets."""
+    assert requires_candidate_evidence(GapClassification.SUSPECTED) is False
+    assert GapClassification.SUSPECTED not in EVIDENCE_BACKED_GAP_CLASSIFICATIONS
+    assert GapClassification.SUSPECTED not in POSITIVE_GAP_CLASSIFICATIONS
+
+    # `_payload` supplies exactly the support its basis implies, and the unknown basis implies
+    # none: the record validates with no claim and no source behind a suspected finding.
+    suspected = GapAnalysis.model_validate(_payload(GapBasis.UNKNOWN, GapClassification.SUSPECTED))
+    assert suspected.claim_refs == ()
+    assert suspected.source_refs == ()
 
 
 @pytest.mark.parametrize("basis", list(GapBasis))
@@ -752,19 +798,29 @@ def test_the_mapping_reference_names_its_edge_exactly() -> None:
 
 
 def test_the_store_decodes_a_gap_by_its_declared_schema_version() -> None:
-    """One record type, two contract versions: the payload's version selects the model."""
+    """One record type, three versions: the payload's declared version selects the model."""
     entry = RECORD_MODELS[RecordType.GAP]
     v1 = _v1_record().model_dump(mode="json")
-    v2 = _analysis().model_dump(mode="json")
+    analysis = _analysis().model_dump(mode="json")
+    # A version-2 payload is the version-3 document minus the member version 3 added, so the current
+    # model decodes it and the record keeps the version its own bytes declare.
+    earlier = {**analysis, "schema_version": 2}
 
     assert isinstance(entry.model_validate(v1), GapRecord)
-    assert isinstance(entry.model_validate(v2), GapAnalysis)
+    decoded = entry.model_validate(analysis)
+    assert isinstance(decoded, GapAnalysis)
+    assert decoded.schema_version == GAP_ANALYSIS_SCHEMA_VERSION
+    tolerant = entry.model_validate(earlier)
+    assert isinstance(tolerant, GapAnalysis)
+    # The version is read from the payload's own bytes rather than from the annotated field, which
+    # states the current version for a payload the store writes today.
+    assert tolerant.model_dump(mode="json") == earlier
 
     for payload in (
-        {**v2, "schema_version": 3},
+        {**analysis, "schema_version": 4},
         {**v1, "schema_version": 0},
         {"id": GAP_ID},
-        {"id": GAP_ID, "schema_version": "2"},
+        {"id": GAP_ID, "schema_version": "3"},
         {"id": GAP_ID, "schema_version": True},
         [GAP_ID],
     ):
@@ -966,10 +1022,20 @@ def test_a_duplicate_scoped_record_is_refused_rather_than_resolved() -> None:
     )
 
 
-def test_the_v2_schema_is_published_beside_the_frozen_v1_set() -> None:
-    """`GapAnalysis.json` is in the v2 manifest and drift-clean, and the v1 set is untouched."""
+def test_the_v2_schema_stays_frozen_at_the_five_classes_it_published() -> None:
+    """The version-2 document keeps its bytes: a sixth class publishes in a later version's file."""
     assert schema_manifest.export_name(GapAnalysis) == "GapAnalysis.json"
-    assert GapAnalysis in schema_manifest.SCHEMA_V2_SET.exports
+    frozen = {
+        schema_manifest.export_name(target): target
+        for target in schema_manifest.SCHEMA_V2_SET.exports
+        if isinstance(target, schema_manifest.FrozenSchemaDocument)
+    }
+    assert "GapAnalysis.json" in frozen
+    committed = (schema_manifest.SCHEMA_V2_DIRECTORY / "GapAnalysis.json").read_bytes()
+    assert (
+        frozen["GapAnalysis.json"].sha256
+        == hashlib.sha256(committed.replace(b"\r\n", b"\n")).hexdigest()
+    )
     assert schema_manifest.schema_drift(schema_manifest.SCHEMA_V2_SET) == ()
     assert schema_manifest.schema_sets_drift() == ()
 
@@ -988,8 +1054,13 @@ def test_the_v2_schema_is_published_beside_the_frozen_v1_set() -> None:
     definitions = _json_object(document.get("$defs"))
     assert definitions is not None
     assert _enum_values(definitions, "GapBasis") == [basis.value for basis in GapBasis]
+    # The published grammar, not today's: `suspected` is a version-3 member and cannot appear here.
     assert _enum_values(definitions, "GapClassification") == [
-        classification.value for classification in GapClassification
+        "supported",
+        "transferable_needs_validation",
+        "partially_supported",
+        "confirmed_learning_gap",
+        "unknown",
     ]
     assert set(properties) == {
         "basis",
@@ -1007,6 +1078,48 @@ def test_the_v2_schema_is_published_beside_the_frozen_v1_set() -> None:
         "transfer_scope",
     }
     assert "evidence_ids" not in properties
+
+
+def test_the_v3_schema_publishes_the_sixth_class_beside_the_frozen_sets() -> None:
+    """`GapAnalysis` at version 3 is a new document; the v2 file and every earlier byte stay."""
+    assert schema_manifest.SCHEMA_GAP_ANALYSIS_SET.version == 5
+    assert schema_manifest.SCHEMA_GAP_ANALYSIS_SET.directory.name == "v5"
+    assert schema_manifest.SCHEMA_GAP_ANALYSIS_SET.exports == (GapAnalysis,)
+    assert schema_manifest.schema_drift(schema_manifest.SCHEMA_GAP_ANALYSIS_SET) == ()
+
+    document = _schema_document("v5", "GapAnalysis.json")
+    assert document.get("$schema") == schema_manifest.JSON_SCHEMA_DIALECT
+    assert document.get("additionalProperties") is False
+    properties = _json_object(document.get("properties"))
+    assert properties is not None
+    version = _json_object(properties.get("schema_version"))
+    assert version == {
+        "const": 3,
+        "default": 3,
+        "title": "Schema Version",
+        "type": "integer",
+    }
+    definitions = _json_object(document.get("$defs"))
+    assert definitions is not None
+    assert _enum_values(definitions, "GapClassification") == [
+        classification.value for classification in GapClassification
+    ]
+    assert "suspected" in (_enum_values(definitions, "GapClassification") or [])
+    assert set(properties) == {
+        "basis",
+        "claim_refs",
+        "classification",
+        "id",
+        "mapping",
+        "objective_ids",
+        "rationale",
+        "requirement",
+        "review_status",
+        "schema_version",
+        "skill_id",
+        "source_refs",
+        "transfer_scope",
+    }
 
 
 def _schema_document(version: str, name: str) -> dict[str, object]:
@@ -1137,20 +1250,72 @@ def test_a_v2_analysis_and_a_claim_round_trip_through_the_scoped_store(
     assert stored_claim.record_type is RecordType.CLAIM
 
     # A stored payload whose declared version the store does not decode is refused, not guessed.
+    future = {**_analysis().model_dump(mode="json"), "schema_version": 4}
     with write_transaction(engine) as connection:
         connection.execute(
             sa.insert(RECORDS).values(
                 record_id=UNKNOWN_VERSION_GAP_ID,
                 version=1,
                 record_type=RecordType.GAP.value,
-                schema_version=3,
+                schema_version=4,
                 owner_id=OWNER_ID,
                 journey_id=None,
-                payload={**_analysis().model_dump(mode="json"), "schema_version": 3},
-                content_hash="0" * 64,
+                payload=future,
+                # A hash that matches the stored bytes, so the refusal can only be the version.
+                content_hash=payload_content_hash(future),
                 created_at=COMMIT_TIME.isoformat(),
                 superseded_by=None,
             )
         )
-    with pytest.raises(InvalidDocumentFailure):
+    with pytest.raises(InvalidDocumentFailure) as refused:
         store.read(scope, UNKNOWN_VERSION_GAP_ID)
+    assert dict(refused.value.details)["field"] == "schema_version"
+
+
+def test_a_stored_version_2_analysis_decodes_without_rewriting_its_bytes(
+    engine: Engine, store: SqliteRecordStore
+) -> None:
+    """A row an earlier gap contract wrote stays readable, at the version its bytes declare.
+
+    Version 3 only added a member to a closed enum, so this is the one earlier document the current
+    model decodes; the payload is returned exactly as stored so the row's content hash still
+    verifies, and the version-1 record beside it keeps decoding as `GapRecord`.
+    """
+    scope = Scope(owner_id=OWNER_ID, journey_id=None)
+    current = _analysis()
+    earlier = {**current.model_dump(mode="json"), "schema_version": 2}
+    v1_payload = _v1_record().model_dump(mode="json")
+    for record_id, schema_version, payload in (
+        (GAP_ID, 2, earlier),
+        (UNKNOWN_VERSION_GAP_ID, CONTRACT_SCHEMA_VERSION, v1_payload),
+    ):
+        with write_transaction(engine) as connection:
+            connection.execute(
+                sa.insert(RECORDS).values(
+                    record_id=record_id,
+                    version=1,
+                    record_type=RecordType.GAP.value,
+                    schema_version=schema_version,
+                    owner_id=OWNER_ID,
+                    journey_id=None,
+                    payload=payload,
+                    content_hash=payload_content_hash(payload),
+                    created_at=COMMIT_TIME.isoformat(),
+                    superseded_by=None,
+                )
+            )
+
+    decoded = store.read(scope, GAP_ID)
+    assert isinstance(decoded.payload, GapAnalysis)
+    # The row states its own version twice, and the two agree: nothing was re-stamped in place.
+    assert (decoded.schema_version, decoded.payload.schema_version) == (2, 2)
+    assert decoded.payload.model_dump(mode="json") == earlier
+    assert decoded.payload.model_dump(exclude={"schema_version"}) == current.model_dump(
+        exclude={"schema_version"}
+    )
+
+    # The version-1 path is untouched: the same entry still routes version 1 to `GapRecord`.
+    legacy = store.read(scope, UNKNOWN_VERSION_GAP_ID)
+    assert isinstance(legacy.payload, GapRecord)
+    assert legacy.schema_version == CONTRACT_SCHEMA_VERSION
+    assert legacy.payload.model_dump(mode="json") == v1_payload

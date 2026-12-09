@@ -76,8 +76,8 @@ whose ceiling is the documented worst case of one extraction attempt, priced fro
 token ceilings at the published rates. The port borrows the engine the application already holds and
 reads the ledger rows that engine already stores, so no second engine, database file, table or
 setting exists. With the setting false nothing is constructed: the start returns before the worker
-or its port is built, so a default deployment keeps the synchronous analysis path and opens no
-connection for either.
+or its port is built, so an operator who switches the executor off keeps the synchronous analysis
+path and opens no connection for either.
 
 The review strategy is composed at the same seam, from the published flag: the worker is handed
 `ReviewOptions(two_way_enabled=settings.analysis_review_two_way_enabled)`, so an operator who sets
@@ -154,7 +154,7 @@ from roleward.adapters.search.composite import build_search_provider
 from roleward.api.analysis import (
     ANALYSIS_GATEWAY_ATTRIBUTE,
     ANALYST_PROMPT_VERSION,
-    GAP_PROMPT_VERSION,
+    CANDIDATE_PROMPT_VERSION,
     TaskPinnedGateway,
     build_analysis_service,
 )
@@ -819,9 +819,10 @@ def _build_lifespan(
         never address a second database, and its dispatch budget is a reservation port over that
         same engine, so every dispatched call holds its spend before its marker and settles once
         after it. It starts only after the catalog seed and only when the
-        `ROLEWARD_ANALYSIS_WORKER_ENABLED` setting is true. With the default (`False`) no worker is
-        built, no reservation port is constructed, no thread is started and no connection is opened
-        for one, so a default deployment keeps the synchronous analysis path exactly as it was.
+        `ROLEWARD_ANALYSIS_WORKER_ENABLED` setting is true, which is the default: a single-process
+        deployment is the only supported topology, and its one worker thread is what a queued
+        review needs in order to run at all. With the flag set to false no worker is built, no
+        reservation port is constructed, no thread is started and no connection is opened for one.
         Shutdown sets the stop event, joins the one thread within `ANALYSIS_WORKER_JOIN_SECONDS`,
         and then disposes the engine; it starts and stops nothing else.
     """
@@ -1583,6 +1584,7 @@ class _PlanSurface:
             store=self._stores.records,
             committer=self._stores.plans,
             gateway=self._gateway,
+            lessons=self._stores.lessons,
             runner=self._runner,
             clock=self._clock,
             new_run_id=_mint_run_id,
@@ -3615,15 +3617,19 @@ class _MountedSurfaces:
 
 #: Prompt version each task pins in a live deployment.
 #:
-#: The v2 assets are the ones whose output contract is written against the proposal model the
+#: Each task pins the newest version whose output contract is written against the proposal model the
 #: runtime validates now: an exact field list, no unknown field, booleans spelled as booleans. The
-#: tasks without a v2 asset keep v1. The fixture composition keeps its own pins, because its
-#: recorded responses are frozen at v1 and the offline corpus is what makes those runs reproducible.
+#: planner pins v5, which adds the taught-objective context (ADR-017 decision 4); the gap analyst
+#: pins v2, which adds the sixth classification (decision 2). The remaining tasks pin v2, and the
+#: ones with no such asset keep v1. The fixture composition keeps its own pins, because its
+#: recorded responses are frozen and the offline corpus is what makes those runs reproducible; the
+#: gap analyst is the one task whose two pins differ, so a live deployment loads its v2 prompt while
+#: a scripted run replays the v1 response the manifest records.
 LIVE_TASK_PROMPT_VERSIONS: Final[Mapping[str, str]] = {
     job_analysis.TASK: ANALYST_PROMPT_VERSION,
-    candidate_analysis.CANDIDATE_TASK: ANALYST_PROMPT_VERSION,
-    gap_analysis.GAP_ANALYST_TASK.name: GAP_PROMPT_VERSION,
-    PLANNER_TASK: "v2",
+    candidate_analysis.CANDIDATE_TASK: CANDIDATE_PROMPT_VERSION,
+    gap_analysis.GAP_ANALYST_TASK.name: "v2",
+    PLANNER_TASK: "v5",
     LESSON_MATERIALISER_TASK: "v2",
     ASSESSOR_TASK: "v2",
     RESEARCH_QUERY_TASK: "v1",
@@ -3636,20 +3642,29 @@ def _build_model_gateway(settings: Settings) -> ModelGateway:
 
     A live deployment resolves one adapter per task tree, because the model gateway port pins one
     prompt version per deployment while the runtime pins a different version per task. A fixture
-    deployment keeps the committed scripted adapter, whose responses resolve by task and prompt
-    version.
+    deployment resolves one scripted member per task tree for the same reason, so a replayed
+    response always carries the prompt version the run recorded.
 
     Args:
         settings: Validated settings. Live mode requires a base URL, a model and (optionally) a
             credential, which `Settings` already proved; fixture mode needs none of them.
 
     Returns:
-        The committed scripted adapter in fixture mode, or the task-pinned live composition in live
-        mode. Construction opens no socket: each live adapter measures on its first generation,
+        The task-pinned scripted adapter set in fixture mode, or the task-pinned live composition in
+        live mode. Construction opens no socket: each live adapter measures on its first generation,
         never here, so `create_app` and `--check` stay offline.
     """
     if settings.llm_mode is not LlmMode.LIVE:
-        return ScriptedGateway()
+        # The scripted members are pinned per task exactly as the live ones are, because a review
+        # records each stage's prompt version and replays that stage's recorded response: one
+        # unpinned member would answer a v4 job run with a v1 document and a v5 candidate run with
+        # the same one, which the runner refuses as an invalid proposal.
+        return TaskPinnedGateway(
+            {
+                task: ScriptedGateway(prompt_version=version)
+                for task, version in LIVE_TASK_PROMPT_VERSIONS.items()
+            }
+        )
 
     def adapter(prompt_version: str) -> ProbeOnFirstCall:
         """Build one probe-on-first-call live adapter at a pinned prompt version.

@@ -734,6 +734,36 @@ keeps measuring plain completion, `reasoning_effort` and streaming. Generated JS
 strict schema, business validation and the single bounded repair. The dev provider diagnostic now
 measures the same route instead of a retired one.
 
+## Relaxation workstream (2026-12-08)
+
+Owner-directed workstream on `milestone-relax-restrictions`. It separates four *claim* rules, which
+stay, from the costs the current rules impose on an unresolved gap, a suspicion, assisted practice
+and a regenerated plan. Recorded as [ADR-017](decisions/ADR-017-relaxed-model-participation.md),
+status `proposed`; all four decisions below are implemented on this branch, and the ADR's "Status of
+the implementation" section is the record of what the code does for each one.
+
+| Decision | What changes | What it preserves |
+|---|---|---|
+| 1. `validate` step for an `unknown` target | An `unknown` goal-gap target enters the path with a `validate` step ahead of the study chain | The step completes only on an unassisted accepted pass; an unresolved target stays `unknown` and falls through to study |
+| 2. `suspected` gap classification | A sixth classification, reachable only from the `inferred_transfer` and `unknown` bases | It asserts nothing about coverage, is never evidence-backed, and the five existing classes keep their meaning and basis table |
+| 3. `assisted_validated` demonstration tier | A hints-assisted record whose every required criterion was met may support `demonstrated` at a narrower stated scope, labelled assisted | A direct-solution record never may and a self-report never may; independence keeps the full scope; the runtime still computes the tier |
+| 4. Taught objectives in the planner context | The planner prompt context gains the objectives existing lessons already covered, so a regenerated plan does not re-teach them | Context only: no evidence, no projection and no skill state changes; the runtime still owns the schedule |
+
+Unchanged and non-negotiable: completion is not mastery, assistance is not independence, silence is
+not absence, and a rubric is not frozen after it is read. ADR-017 also names the alternatives it
+rejects — a completed activity promoting a skill state, assisted success counted as independent
+demonstration, an absent CV skill classified as a confirmed gap, a rubric generated or amended after
+the submitted answer is visible, and a model choosing the basis its own proposal rests on.
+
+**Limitations, stated rather than closed.** The assisted tier is implemented in the contract and in
+the eligibility gate, but no engine path mints it yet: evidence minted from an accepted evaluation
+keeps the `independent` default, so a hints-assisted pass still cannot demonstrate until the runtime
+decides which accepted evaluations earn the tier. The other three decisions are implemented end to
+end — the leading `validate` step for an `unknown` target, the `suspected` classification reachable
+from the gap analyst prompt and worded as a check in the review view, and the taught objectives the
+planner context carries — and the ADR states each against the code rather than against the card
+that delivered it.
+
 ## Change log
 
 | Date | Change | Commits | Evidence |

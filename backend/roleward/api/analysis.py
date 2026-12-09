@@ -128,6 +128,7 @@ afterwards.
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -220,6 +221,7 @@ from roleward.engine.ports.topic_research import (
 from roleward.engine.runtime import candidate_analysis, gap_analysis, job_analysis
 from roleward.engine.runtime.analysis_reuse import CompatibilityPins
 from roleward.engine.runtime.candidate_analysis import (
+    skill_label,
     ANALYSE_CANDIDATE,
     ANALYSIS_POLICY_VERSION,
     CandidateAnalysis,
@@ -268,7 +270,8 @@ from roleward.engine.runtime.input_text import (
     VerifiedSpan,
     verify_text_hash,
 )
-from roleward.engine.runtime.knowledge_seed import SeedCatalog, Sense, load_committed_seed
+from roleward.engine.runtime.job_analysis import SKILL_SLUG_PATTERN
+from roleward.engine.runtime.knowledge_seed import Sense, load_committed_seed
 from roleward.engine.runtime.operation_registry import (
     ANALYSE_GAPS,
     ANALYSE_JOB,
@@ -459,27 +462,41 @@ CANDIDATE_TEXT_KIND: Final[str] = "candidate_text"
 #: Most topics one fixture research run may name, matching the acquisition port's own ceiling.
 MAX_FIXTURE_TOPICS: Final[int] = 3
 
-#: Prompt version the two analyst tasks resolve their prompt tree and scripted response with. The
-#: analysts are the only tasks this service calls, so the version is pinned here once and travels
-#: with the run pin, the gateway and the result; `contract-probe` and every other task stay on `v1`
-#: because no other gateway is constructed here. A missing `v3` entry raises the gateway's
-#: `MissingFixtureError`; there is no fallback to an earlier version, and a stored result keeps the
-#: version it recorded so an earlier completed analysis stays readable.
-ANALYST_PROMPT_VERSION: Final[str] = "v3"
+#: Prompt version the Job Analyst task resolves its prompt tree and scripted response with. The two
+#: analyst tasks pin separately, because each prompt is its own versioned tree and a promotion of one
+#: is never a promotion of the other. The version travels with the run pin, the gateway and the
+#: result; `contract-probe` and every other task stay on `v1` because no other gateway is constructed
+#: here. A missing `v4` entry raises the gateway's `MissingFixtureError`; there is no fallback to an
+#: earlier version, and a stored result keeps the version it recorded so an earlier completed
+#: analysis stays readable. `v4` is the dynamic-slug binding: a requirement reuses a listed identifier
+#: when one covers it and otherwise mints `skill:` plus a slug of the obligation's own words.
+ANALYST_PROMPT_VERSION: Final[str] = "v4"
+
+#: Prompt version the Candidate Analyst task resolves its prompt tree and scripted response with.
+#: The analyst tasks pin separately because a candidate prompt is a different tree from a job prompt,
+#: so one version number cannot name both: `v5` is the candidate tree's own latest version and the
+#: dynamic-slug binding for CV findings. It travels with the run pin, the gateway and the result
+#: exactly as the job pin does, and the two must both be registered in the manifest.
+CANDIDATE_PROMPT_VERSION: Final[str] = "v5"
 
 #: Prompt version the Gap Analyst task resolves its prompt tree and scripted response with. The gap
 #: analysis is its own task with its own output document, so it pins its own version: a later gap
 #: prompt is a new directory and a new manifest entry, never an in-place edit of the analyst trees.
-GAP_PROMPT_VERSION: Final[str] = "v1"
+#:
+#: The value is the version the deployment actually calls, not the first version the manifest
+#: registers: it names the run's recorded `prompt_version` and the reuse fingerprint, so a value a
+#: later prompt bump left behind would make the status document contradict the prompt that ran. A
+#: live deployment's gap pin (`LIVE_TASK_PROMPT_VERSIONS` in `roleward.api.app`) selects the same
+#: version, and a test fails if the two ever disagree. `v2` adds ADR-017 decision 2's `suspected` to
+#: the classified vocabulary; the earlier `v1` tree and both of its recorded responses stay
+#: registered and readable, and a stored result keeps the version it recorded.
+GAP_PROMPT_VERSION: Final[str] = "v2"
 
 #: Safe text a refused analyst attempt whose stored catalog holds no reviewed version carries.
 UNSEEDED_CATALOG_MESSAGE: Final[str] = (
     "The analysis maps every requirement, claim and transfer to a reviewed skill, and the stored "
     "catalog holds no reviewed version to map against."
 )
-
-#: Canonical kind a proposed skill identifier must claim in the pinned catalog.
-SKILL_KIND: Final[str] = "skill"
 
 #: Prefix of the private requirement record one job analysis mints (`requirement:<uuid7>`).
 REQUIREMENT_ID_PREFIX: Final[str] = "requirement"
@@ -1645,8 +1662,15 @@ class ReviewedSurfaces:
     and transfer endpoint it reads, and refuses two decisions that answer one surface. Each surface
     is therefore resolved once, against the one catalog version the attempt is pinned to, and the
     decision is proved to be a single reuse: of the entry a record pins, or — for a surface no
-    record names — of exactly one reviewed entry. A deferred, moved or mismatched decision is a
-    typed `INVALID_DOCUMENT`; nothing is invented to fill the gap.
+    record names — of exactly one reviewed entry.
+
+    One relaxation keeps a minted skill analysable. When the catalog claims nothing at all on the
+    surface (`NEW`), the decision is derived from the run's own proposal: its canonical id is the
+    identifier the record pins or the one derived from the label, and it is recorded as a `skill`
+    reuse of that id. That entry is not authoritative outside the analysis it came from — the
+    catalog still publishes no such row — but it lets the gap stage read findings the analyst
+    correctly minted. A surface the catalog matched ambiguously or split is still refused, because
+    a real ambiguity has more than one truthful answer and nothing may pick between them.
 
     Attributes:
         _catalog: Read-only reviewed catalog the decisions are read from.
@@ -1666,10 +1690,11 @@ class ReviewedSurfaces:
         self._documents: dict[str, EntityResolutionDocument] = {}
 
     def decide(self, label: str, *, expected: str | None, field: str) -> EntityResolutionDocument:
-        """Return the one reuse decision for a published catalog label, recording it once.
+        """Return the one reuse decision for a label, recording it once.
 
         Args:
-            label: Reviewed label of a catalog entry, as a pinned analysis or record names it.
+            label: Label of a catalog entry, or the derived label of a minted identifier, as a
+                pinned analysis or record names it.
             expected: Canonical identifier the record pins, or `None` when the decision itself
                 names the entry and there is no record to agree with.
             field: Request field the refusal names, so a client learns which input was refused.
@@ -1678,12 +1703,23 @@ class ReviewedSurfaces:
             The decision document to pin, identical to every other call for that surface.
 
         Raises:
-            ValidationFailure: `INVALID_DOCUMENT` when the catalog does not answer the label with
-                one reuse of the expected entry, when the decision was made against another
-                catalog version, or when another surface already carries a different decision.
+            ValidationFailure: `INVALID_DOCUMENT` when the catalog matched the label but did not
+                answer it with one reuse of the expected entry, when the decision was made against
+                another catalog version, or when another surface already carries a different
+                decision. A surface the catalog does not claim at all is minted instead of refused.
         """
         key = normalise_alias_key(label)
         resolution = resolve_catalog_entity(self._catalog, surface=label)
+        if resolution.outcome is ResolutionOutcome.NEW:
+            return self._record(
+                _dynamic_surface_document(
+                    label,
+                    key=key,
+                    expected=expected,
+                    catalog_version=self._catalog_version,
+                ),
+                field=field,
+            )
         if resolution.surface_key != key or resolution.outcome is not ResolutionOutcome.REUSE:
             raise ValidationFailure(
                 ErrorCode.INVALID_DOCUMENT, GAP_MAPPING_MESSAGE, details={"field": field}
@@ -1696,7 +1732,22 @@ class ReviewedSurfaces:
             raise ValidationFailure(
                 ErrorCode.INVALID_DOCUMENT, GAP_MAPPING_MESSAGE, details={"field": field}
             )
-        document = _resolution_document(resolution)
+        return self._record(_resolution_document(resolution), field=field)
+
+    def _record(self, document: EntityResolutionDocument, *, field: str) -> EntityResolutionDocument:
+        """Record one surface decision, refusing a second answer for the same surface.
+
+        Args:
+            document: Decision to pin.
+            field: Request field the refusal names.
+
+        Returns:
+            The decision already recorded for that surface, which equals `document`.
+
+        Raises:
+            ValidationFailure: `INVALID_DOCUMENT` when another surface already carries a different
+                decision, which would make one gap payload pin two answers for one surface.
+        """
         recorded = self._documents.setdefault(document.surface_key, document)
         if recorded != document:
             raise ValidationFailure(
@@ -2680,7 +2731,7 @@ class AnalysisService:
                 request=_snapshot_request(captured, catalog_version=catalog_version),
                 inputs=(InputPin(source_id=captured.source_id, version=captured.version),),
                 policy_version=ANALYSIS_POLICY_VERSION,
-                prompt_version=ANALYST_PROMPT_VERSION,
+                prompt_version=CANDIDATE_PROMPT_VERSION,
                 output_schema_name=CANDIDATE_OUTPUT_SCHEMA_NAME,
                 output_schema_version=CANDIDATE_OUTPUT_SCHEMA_VERSION,
                 budget=budget_document(self._limits),
@@ -3219,12 +3270,14 @@ class TaskPinnedGateway:
     """Answer each task from the gateway pinned to that task's own prompt version.
 
     The model gateway port pins one prompt version per deployment — `generate` carries no version
-    argument (Engine Spec section 2.2) — while this milestone runs the two analyst extractions at
-    `v2` and the Gap Analyst at `v1`. A deployment therefore resolves one gateway per task tree and
-    dispatches by task slug, which keeps each pin where the prompt lives instead of moving a version
-    into a request. A task no gateway answers is a composition defect and is refused rather than
-    guessed at, and two members that disagree about their capabilities are refused at construction,
-    because the runner reads the record once per attempt.
+    argument (Engine Spec section 2.2) — while this deployment runs the Job Analyst at
+    `ANALYST_PROMPT_VERSION`, the Candidate Analyst at `CANDIDATE_PROMPT_VERSION` and the Gap Analyst
+    at `GAP_PROMPT_VERSION`, which is the version a live deployment loads for that task. A deployment
+    therefore resolves one gateway per task tree
+    and dispatches by task slug, which keeps each pin where the prompt lives instead of moving a
+    version into a request. A task no gateway answers is a composition defect and is refused rather
+    than guessed at, and two members that disagree about their capabilities are refused at
+    construction, because the runner reads the record once per attempt.
 
     Attributes:
         _gateways: Task slug to the gateway pinned to that task's prompt version.
@@ -3314,19 +3367,23 @@ def fixture_gateway(catalog: KnowledgeCatalog) -> ModelGateway:
         catalog: Read-only reviewed catalog the semantic rules are proved against.
 
     Returns:
-        The task-pinned gateway over the two analyst tasks at `ANALYST_PROMPT_VERSION` and the Gap
-        Analyst task at `GAP_PROMPT_VERSION`. It reads the committed manifest once per member and
-        contacts nothing until an operation calls it.
+        The task-pinned gateway over the Job Analyst at `ANALYST_PROMPT_VERSION`, the Candidate
+        Analyst at `CANDIDATE_PROMPT_VERSION` and the Gap Analyst task at `GAP_PROMPT_VERSION`. Each
+        analyst keeps its own scripted member, because the two pins are separate versions of two
+        separate trees. It reads the committed manifest once per member and contacts nothing until
+        an operation calls it.
     """
-    rules = analyst_business_rules(catalog)
-    analysts = ScriptedGateway(
-        prompt_version=ANALYST_PROMPT_VERSION,
-        business_rules=rules,
-    )
+    rules = analyst_business_rules()
     return TaskPinnedGateway(
         {
-            job_analysis.TASK: analysts,
-            candidate_analysis.CANDIDATE_TASK: analysts,
+            job_analysis.TASK: ScriptedGateway(
+                prompt_version=ANALYST_PROMPT_VERSION,
+                business_rules=rules,
+            ),
+            candidate_analysis.CANDIDATE_TASK: ScriptedGateway(
+                prompt_version=CANDIDATE_PROMPT_VERSION,
+                business_rules=rules,
+            ),
             gap_analysis.GAP_ANALYST_TASK.name: ScriptedGateway(
                 prompt_version=GAP_PROMPT_VERSION,
                 business_rules=rules,
@@ -3379,91 +3436,40 @@ def build_analysis_service(
     )
 
 
-class AnalystSkillMembership:
-    """Gate every canonical skill one analyst proposal names against the reviewed catalog.
+class AnalystSkillShape:
+    """Prove every canonical skill one analyst proposal names is a skill identifier, and no other kind.
 
-    A `skill:` value that matches the grammar is worth nothing on its own: the model can invent a
-    plausible identifier, spell a real one differently, or name a reviewed concept. This rule is
-    what turns "the shape is right" into "the catalog claims it", and the gateway runs it after the
-    strict proposal model has validated, so a refusal is a `business_rule` failure with the
-    attempt's single bounded repair and then a recorded `INVALID_MODEL_OUTPUT` with no analysis.
+    Coverage used to be this rule's job: it read the pinned seed document and refused every
+    identifier the reviewed catalog did not hold, which made an advert or a CV whose duties the
+    reviewed entries never named impossible to analyse. The prompts now let the model mint
+    `skill:` plus a slug of the obligation's own words, so the rule proves shape instead. That is
+    the whole check, and `SKILL_SLUG_PATTERN` is what makes it sufficient: the prefix is part of the
+    value, so a label, a body without its prefix and a `concept:` entry all fail, while a minted
+    slug and a reviewed identifier satisfy it alike.
 
-    Three checks, all against the one pinned vocabulary:
-
-    * the identifier is an entry of the reviewed seed document of the pinned version, so a model's
-      invented entry and a `concept:` entry both fail;
-    * the entry's own label is a claimed surface of the stored catalog at the version those claims
-      report, so a stored catalog that never wrote that entry fails instead of passing silently;
-    * the claim on that surface is a `skill` whose canonical id is the identifier, so a shared
-      label, another entry's alias and a case variant all fail.
-
-    The seed document is read once per rule instance and the version comparison uses the version the
-    claims read reports, so the rule never re-reads `current_version()` and cannot disagree with the
-    attempt's own pin.
-
-    Attributes:
-        _catalog: Read-only recorded catalog the claims are proved against.
-        _seed: Reviewed seed document of the pinned vocabulary, read on first use.
+    The gateway runs the rule after the strict proposal model validated, so a refusal is still a
+    `business_rule` failure with the attempt's single bounded repair and then a recorded
+    `INVALID_MODEL_OUTPUT`. A minted identifier is derived from the run's own proposal: it is not a
+    catalog entry and carries no authority outside that analysis.
     """
 
-    def __init__(self, catalog: KnowledgeCatalog) -> None:
-        """Bind the rule to the catalog an analysis request already holds.
-
-        Args:
-            catalog: Read-only reviewed catalog; the same instance the service maps through.
-        """
-        self._catalog = catalog
-        self._seed: SeedCatalog | None = None
-
     def __call__(self, proposal: StrictModel) -> None:
-        """Refuse a validated proposal that names a skill the pinned catalog does not claim.
+        """Refuse a validated proposal whose skill value is not a `skill:<slug>` identifier.
 
         Args:
             proposal: Analyst proposal that already satisfied its strict output model.
 
         Raises:
-            ValueError: If an identifier is not an entry of the pinned vocabulary, if the stored
-                catalog's claims were read at another version, or if the entry's label is not
-                claimed as a `skill` with that identifier. The gateway reduces the failure to the
-                closed `business_rule` kind, so no message and no model text reaches a log or an
-                error.
+            ValueError: If a proposed value is not a canonical skill identifier. The message never
+                quotes the value, and the gateway reduces the failure to the closed
+                `business_rule` kind, so no model text reaches a log or an error.
         """
-        seed = self._seed_document()
-        labels: dict[str, str] = {}
         for skill in dict.fromkeys(_proposed_skills(proposal)):
-            entry = seed.by_id.get(skill)
-            if entry is None:
-                # The message stays free of the proposed value: a rule never carries model output
-                # into an error or a log record, even when the value looks harmless.
-                raise ValueError("the proposal names an identifier the pinned catalog lacks")
-            labels[skill] = normalise_alias_key(entry.label)
-        if not labels:
-            return
-        claims = self._catalog.claims_for_keys(tuple(labels.values()))
-        if claims.catalog_version != seed.version:
-            raise ValueError(
-                "the stored catalog moved away from the vocabulary the proposal was pinned to"
-            )
-        claimed = {claim.canonical_id: claim.kind for claim in claims.claims}
-        for skill in labels:
-            if claimed.get(skill) != SKILL_KIND:
+            if re.fullmatch(SKILL_SLUG_PATTERN, skill) is None:
                 raise ValueError(
-                    "the stored catalog does not claim a proposed identifier as a reviewed skill"
+                    "a proposed skill value is not a skill:<slug> identifier; the vocabulary also "
+                    "admits a minted slug, but never another kind of entry."
                 )
-
-    def _seed_document(self) -> SeedCatalog:
-        """Return the pinned reviewed seed document, reading it once per rule instance.
-
-        Returns:
-            The validated seed document whose version the attempt's catalog reported.
-
-        Raises:
-            KnowledgeSeedError: If the committed document is missing, unreadable or invalid. That is
-                a broken asset rather than model output, so it is not reported as a refusal.
-        """
-        if self._seed is None:
-            self._seed = load_committed_seed()
-        return self._seed
 
 
 def _proposed_skills(proposal: StrictModel) -> tuple[str, ...]:
@@ -3498,28 +3504,23 @@ def _proposed_skills(proposal: StrictModel) -> tuple[str, ...]:
     )
 
 
-def analyst_business_rules(
-    catalog: KnowledgeCatalog,
-) -> Mapping[str, Callable[[StrictModel], None]]:
+def analyst_business_rules() -> Mapping[str, Callable[[StrictModel], None]]:
     """Return the semantic rule each analyst task runs after schema validation.
 
     The gateway's business-rule hook is the only place a semantic refusal still has the attempt's
     single bounded repair behind it, so the rule runs there rather than after the response was
-    accepted: a bad skill identifier or a classification the pinned records contradict is repaired
-    once and only then ends the attempt.
-
-    Args:
-        catalog: Read-only reviewed catalog the request already holds.
+    accepted: a skill value of the wrong kind, or a classification the pinned records contradict, is
+    repaired once and only then ends the attempt.
 
     Returns:
-        The catalog-membership rule keyed by both extraction task slugs, and the gap composer's own
-        rule keyed by the Gap Analyst task. Reading the seed document is deferred to the first call
-        that needs it, so a request that never analyses (a status read, a gap read) reads no file.
+        The skill-shape rule keyed by both extraction task slugs, and the gap composer's own rule
+        keyed by the Gap Analyst task. No rule reads the catalog or the seed document any more, so a
+        request that never analyses (a status read, a gap read) reads neither.
     """
-    membership = AnalystSkillMembership(catalog)
+    shape = AnalystSkillShape()
     return {
-        job_analysis.TASK: membership,
-        candidate_analysis.CANDIDATE_TASK: membership,
+        job_analysis.TASK: shape,
+        candidate_analysis.CANDIDATE_TASK: shape,
         gap_analysis.GAP_ANALYST_TASK.name: gap_analysis.gap_proposal_rule,
     }
 
@@ -3734,6 +3735,74 @@ def _proposal_document(proposal: KnowledgeProposal) -> KnowledgeProposalDocument
             excerpt=proposal.span.excerpt,
         ),
     )
+
+
+def _dynamic_surface_document(
+    label: str, *, key: str, expected: str | None, catalog_version: int
+) -> EntityResolutionDocument:
+    """Render the decision for a surface the reviewed catalog does not claim at all.
+
+    The analyst may name a skill no reviewed entry covers, so its minted identifier reaches the gap
+    stage as a surface the catalog answers with `NEW`. Refusing there costs the whole run for a
+    finding the analyst was asked to produce, so the decision is derived from the run's own
+    proposal: the identifier the record pins, or the one derived from the label. It is recorded as
+    a `skill` reuse at the catalog's own accepted status and carries the one candidate that states
+    what the decision rests on — the run's own proposal, in the `unreviewed` domain, because the
+    catalog published no row for it. It carries no authority outside the analysis that proposed it.
+
+    Args:
+        label: Label the pinned analysis published for the surface.
+        key: Normalised surface key the decision is recorded under.
+        expected: Canonical identifier the record pins, or `None` when the decision names it.
+        catalog_version: Reviewed catalog version the attempt is pinned to.
+
+    Returns:
+        The decision document to pin, which the gap payload supplies like any other decision.
+    """
+    canonical_id = expected or _skill_id_from_label(label)
+    return EntityResolutionDocument(
+        surface_key=key,
+        outcome=ResolutionOutcome.REUSE,
+        canonical_id=canonical_id,
+        kind="skill",
+        status=KnowledgeStatus.ACCEPTED,
+        # A reuse decision must state the claim it rests on, and here that claim is the analysis
+        # itself: no catalog row was reviewed, so the candidate names the derived label in an
+        # `unreviewed` domain rather than borrowing a reviewed one.
+        shortlist=(
+            ResolutionCandidateDocument(
+                canonical_id=canonical_id,
+                kind="skill",
+                label=skill_label(canonical_id),
+                domain="unreviewed",
+                status=KnowledgeStatus.ACCEPTED,
+                claim=AliasClaimKind.LABEL,
+                text=label,
+                context=None,
+                sense=None,
+                context_supported=False,
+            ),
+        ),
+        rationale=(
+            "No reviewed catalog entry claims this surface, so the decision reuses the identifier "
+            "the pinned analysis proposed for it."
+        ),
+        catalog_version=catalog_version,
+    )
+
+
+def _skill_id_from_label(label: str) -> str:
+    """Return the canonical identifier a derived label stands for.
+
+    Args:
+        label: Derived label of a minted skill, such as `Kubernetes cluster operations`.
+
+    Returns:
+        `skill:` plus the label lowercased with single spaces read as hyphens, which is the inverse
+        of the one label derivation (`skill_label`). It is used only when a decision names no
+        identifier, so a catalog-declared id is never re-derived from its label.
+    """
+    return "skill:" + "-".join(label.lower().split())
 
 
 def _resolution_document(resolution: EntityResolution) -> EntityResolutionDocument:
@@ -4457,9 +4526,10 @@ def _requirement_findings(
     The record is the authority: its identifier, its version and its catalog-validated
     `mapped_skill_ids` are read from the store, and one finding is pinned per mapped skill so a
     record that involves several reviewed skills is analysed once for each rather than guessed at.
-    The reviewed decision is the resolver's answer for that skill's own published label, which is
-    the surface the catalog claims; a record that maps no skill, a skill the pinned catalog does
-    not publish, or a label the catalog does not answer with exactly that entry is refused.
+    The reviewed decision is the resolver's answer for that skill's own label, which is the
+    surface the catalog claims; a record that maps no skill is refused, and a mapped identifier the
+    pinned catalog does not publish keeps a label derived from the identifier itself rather than
+    refusing the run, because the analyst may now mint one.
 
     Args:
         records: Current requirement records the scope holds, in the store's order.
@@ -4471,8 +4541,8 @@ def _requirement_findings(
         One finding per requirement record and mapped skill, in record and skill order.
 
     Raises:
-        ValidationFailure: `INVALID_DOCUMENT` when a record of this snapshot maps no skill, names a
-            skill the pinned version does not publish, or is not answered by one reuse of it.
+        ValidationFailure: `INVALID_DOCUMENT` when a record of this snapshot maps no skill, or when a
+            mapped surface is not answered by one reuse of it.
     """
     findings: list[RequirementFindingInput] = []
     for record in records:
@@ -4484,13 +4554,10 @@ def _requirement_findings(
                 ErrorCode.INVALID_DOCUMENT, GAP_RECORD_MESSAGE, details={"field": "job_run_id"}
             )
         for skill_id in requirement.mapped_skill_ids:
-            label = labels.get(skill_id)
-            if label is None:
-                raise ValidationFailure(
-                    ErrorCode.INVALID_DOCUMENT,
-                    GAP_MAPPING_MESSAGE,
-                    details={"field": "job_run_id"},
-                )
+            # A reviewed entry publishes its own label; a slug the analyst minted from the
+            # obligation's own words has none to look up, so its label is derived from the
+            # identifier. The decision then records that surface as the run's own proposal.
+            label = labels.get(skill_id) or skill_label(skill_id)
             findings.append(
                 RequirementFindingInput(
                     requirement_id=record.record_id,
@@ -4527,8 +4594,8 @@ def _pinned_claims(
 
     Raises:
         ValidationFailure: `INVALID_DOCUMENT` when a finding's passage is not of the pinned
-            snapshot, when its reviewed mapping is not one reuse, when its experience link names no
-            finding of the same analysis, or when no single stored record holds its logical
+            snapshot, when its mapping is an ambiguity the catalog refuses, when its experience link
+            names no finding of the same analysis, or when no single stored record holds its logical
             identity — none, or more than one.
     """
     experiences = {item.logical_key: item for item in document.experiences}
@@ -4552,13 +4619,9 @@ def _pinned_claims(
                 details={"field": "candidate_run_id"},
             )
         decision = surfaces.decide(finding.skill, expected=None, field="candidate_run_id")
-        skill_id = decision.canonical_id
-        if skill_id is None:
-            raise ValidationFailure(
-                ErrorCode.INVALID_DOCUMENT,
-                GAP_MAPPING_MESSAGE,
-                details={"field": "candidate_run_id"},
-            )
+        # A decision names its identifier; the derived one stands in only when it names none, so a
+        # label the catalog does not publish still pairs the finding with the record it minted.
+        skill_id = decision.canonical_id or _skill_id_from_label(finding.skill)
         scope = _claim_pairing_scope(finding, experiences, span=span)
         key = (skill_id, finding.basis, scope, finding.asserted_level or UNSTATED_ASSERTED_LEVEL)
         minted = index.get(key)

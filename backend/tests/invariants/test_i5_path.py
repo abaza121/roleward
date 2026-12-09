@@ -6,13 +6,17 @@ pins say which versions the document is keyed by, and the two refusals say what 
 not do to a damaged graph or to knowledge the reviewed catalogue does not hold.
 
 * **Selection.** Every gap item that is not `evidenced` becomes at least one step and no evidenced
-  item becomes any: `missing` and `unknown` get `learn`, `practise` and `assess`; `self_reported`
-  gets a single `validate`, because ADR-014 §5 asks for a validation rather than a silent skip and a
-  failed validation's `learn` insert belongs to I5.06 rather than to this derivation.
+  item becomes any: `missing` gets `learn`, `practise` and `assess`; `unknown` gets a leading
+  `validate` and then the same three, because its coverage is not established by anything yet, so
+  the cheap confirmation comes first and the study chain follows in the same derived path;
+  `self_reported` gets a single `validate`, because ADR-014 §5 asks for a validation rather than a
+  silent skip and a failed validation's `learn` insert belongs to I5.06 rather than to this
+  derivation.
 * **Order.** The path is a topological order over `HAS_PREREQUISITE`. Inside one skill the steps
-  chain `learn → practise → assess`; across skills the first step of a dependant names the last step
-  of each prerequisite it depends on — including the foundations it only reaches transitively, so a
-  skill below an already-evidenced middle skill is still worked first.
+  chain `validate → learn → practise → assess` for `unknown` and `learn → practise → assess` for
+  `missing`; across skills the first step of a dependant names the last step of each prerequisite it
+  depends on — including the foundations it only reaches transitively, so a skill below an
+  already-evidenced middle skill is still worked first.
 * **The tie-break is the goal's own vocabulary**, and its three levels are asserted one at a time:
   essential before desirable before uncertain, then the goal's target order, then `skill_id`.
 * **The path is keyed, not scheduled.** Goal version, graph version, profile version and the path
@@ -176,7 +180,12 @@ STATED_DEPTH: Final[str] = "apply"
 #: The step kinds each uncovered state contributes, which is the selection table under test.
 KINDS_FOR: Final[dict[GoalGapState, tuple[StepKind, ...]]] = {
     GoalGapState.MISSING: (StepKind.LEARN, StepKind.PRACTISE, StepKind.ASSESS),
-    GoalGapState.UNKNOWN: (StepKind.LEARN, StepKind.PRACTISE, StepKind.ASSESS),
+    GoalGapState.UNKNOWN: (
+        StepKind.VALIDATE,
+        StepKind.LEARN,
+        StepKind.PRACTISE,
+        StepKind.ASSESS,
+    ),
     GoalGapState.SELF_REPORTED: (StepKind.VALIDATE,),
 }
 
@@ -760,10 +769,10 @@ def _cyclic_catalog() -> GoalCatalog:
 # --- Selection: state to kinds -----------------------------------------------------------------
 
 
-def test_every_uncovered_gap_item_becomes_a_step_and_no_evidenced_one_does(
+def test_an_unknown_target_is_validated_then_studied_and_a_covered_one_is_skipped(
     engine: Engine,
 ) -> None:
-    """A covered skill contributes no step; both uncovered states contribute their work."""
+    """An unknown skill is confirmed once, then studied; an evidenced one contributes no step."""
     _seed_profile(engine)
     evidenced, unknown = INDEPENDENT[0], INDEPENDENT[1]
     _seed_goal(engine, _goal(_learner_target(evidenced), _learner_target(unknown)))
@@ -785,11 +794,24 @@ def test_every_uncovered_gap_item_becomes_a_step_and_no_evidenced_one_does(
 
     grouped = _kinds_by_skill(path.steps)
     assert evidenced not in grouped
+    # Exactly the unknown skill's four steps in the documented order, and no step to fill the
+    # covered one: a leading `validate` is the cheap first request an unknown state earns.
+    assert grouped[unknown] == [
+        StepKind.VALIDATE,
+        StepKind.LEARN,
+        StepKind.PRACTISE,
+        StepKind.ASSESS,
+    ]
     assert grouped[unknown] == list(KINDS_FOR[GoalGapState.UNKNOWN])
-    # Exactly the uncovered skill's three steps, and no invented fourth to fill the covered one.
     assert [step.step_key for step in path.steps] == [
         step_key_for(unknown, kind) for kind in KINDS_FOR[GoalGapState.UNKNOWN]
     ]
+    # The validate step opens the chain rather than replacing it, and the derivation predicts no
+    # outcome: the study steps stay listed until a pass re-derives the gap.
+    assert path.steps[0].prerequisite_step_keys == ()
+    assert path.steps[1].prerequisite_step_keys == (step_key_for(unknown, StepKind.VALIDATE),)
+    assert path.steps[2].prerequisite_step_keys == (step_key_for(unknown, StepKind.LEARN),)
+    assert path.steps[3].prerequisite_step_keys == (step_key_for(unknown, StepKind.PRACTISE),)
 
 
 def test_a_self_reported_skill_gets_a_validate_step_instead_of_learn(engine: Engine) -> None:
@@ -891,7 +913,7 @@ def test_a_skill_that_is_both_target_and_prerequisite_has_one_step_set(engine: E
     grouped = _kinds_by_skill(path.steps)
     assert grouped[middle] == list(KINDS_FOR[GoalGapState.UNKNOWN])
     keys = [step.step_key for step in path.steps]
-    assert len(keys) == len(set(keys)) == 3 * len(CHAIN)
+    assert len(keys) == len(set(keys)) == len(KINDS_FOR[GoalGapState.UNKNOWN]) * len(CHAIN)
     # Being the goal's own target gave the middle skill no second set of steps: its work still waits
     # for its foundation and still precedes the skill that depends on it.
     assert _index_of(path.steps, step_key_for(middle, StepKind.LEARN)) > _index_of(
@@ -990,7 +1012,7 @@ def test_the_path_pins_goal_graph_profile_and_policy(engine: Engine) -> None:
     assert path.graph_version == catalog.graph_version()
     assert path.profile_version == 1
     assert path.policy_version == PATH_POLICY_VERSION
-    assert path.policy_version == "path-policy/v1"
+    assert path.policy_version == "path-policy/v2"
     # Pinning the first goal version keeps reading what that version said rather than following the
     # goal forward, and the profile version pinned is the one the gap's self-reports came from.
     pinned = service.derive(_scope(), _path_payload(goal_version=1, profile_version=1))

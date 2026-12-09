@@ -56,7 +56,7 @@ from roleward.engine.contracts.envelope import Usage
 from roleward.engine.contracts.ids import RunId
 from roleward.engine.contracts.requirements import RequirementBasis, RequirementPriority
 from roleward.engine.contracts.scope import Scope
-from roleward.engine.ports.knowledge_catalog import CatalogClaims, KnowledgeCatalog
+from roleward.engine.ports.knowledge_catalog import KnowledgeCatalog
 from roleward.engine.ports.model_gateway import (
     Capabilities,
     GenerationLimits,
@@ -141,9 +141,6 @@ CATALOG_VERSION: Final[int] = 1
 #: The reviewed skill the committed fixture maps its first requirement to.
 API_DESIGN_SKILL: Final[str] = "skill:rest-resource-modelling"
 
-#: A well-formed identifier the reviewed catalog does not hold at all.
-UNKNOWN_SKILL: Final[str] = "skill:kubernetes-operations"
-
 #: A rationale the synthetic requirement documents carry when a test does not state its own.
 RATIONALE: Final[str] = (
     "The quoted duty is what the listed entry covers, so that entry is the requirement's subject."
@@ -189,47 +186,6 @@ def catalog(
         yield adapter
     finally:
         engine.dispose()
-
-
-class _UnclaimedCatalog:
-    """Catalog double that reports one version and claims no surface at all.
-
-    The committed seed document still lists the reviewed entries, so the only difference from the
-    real adapter is that the stored catalog backs none of them. It proves the stored catalog — not
-    the seed document — is the authority for what is claimed, and it is what a deployment looks like
-    before the reviewed vocabulary was ever written.
-
-    Attributes:
-        _version: Catalog version the read reports.
-    """
-
-    def __init__(self, version: int) -> None:
-        """Pin the version the double reports.
-
-        Args:
-            version: Catalog version every read answers with.
-        """
-        self._version = version
-
-    def current_version(self) -> int:
-        """Return the version the double reports.
-
-        Returns:
-            The pinned version.
-        """
-        return self._version
-
-    def claims_for_keys(self, keys: Sequence[str]) -> CatalogClaims:
-        """Return no claims, whatever keys a caller asks about.
-
-        Args:
-            keys: Normalised lookup keys the caller asked about; none is claimed.
-
-        Returns:
-            The pinned version and an empty claim set.
-        """
-        del keys
-        return CatalogClaims(catalog_version=self._version, claims=())
 
 
 def _job_text() -> str:
@@ -522,7 +478,7 @@ def _gateway(root: Path, catalog: KnowledgeCatalog) -> ScriptedGateway:
     return ScriptedGateway(
         prompts_root=root,
         prompt_version=PROMPT_VERSION,
-        business_rules=analyst_business_rules(catalog),
+        business_rules=analyst_business_rules(),
     )
 
 
@@ -1238,43 +1194,12 @@ def test_prompt_injection_in_the_job_text_stays_source_text(
         assert smuggled_committer.analyses == [None]
 
 
-def test_a_skill_the_catalog_lacks_is_repaired_once_into_the_committed_mapping(
-    tmp_path: Path, catalog: KnowledgeCatalog
-) -> None:
-    """A well-formed identifier no reviewed entry holds is refused, and one repair fixes it.
-
-    The identifier below satisfies the D-04 grammar, so only the catalog can refuse it. The
-    repair is the fixture path's own second call: index 0 names the unknown entry and index 1 names
-    the committed one, which proves the bounded repair end to end rather than by construction.
-    """
-    unresolvable = _committed_requirements()
-    unresolvable[0]["skill"] = UNKNOWN_SKILL
-    root = _prompt_tree(tmp_path, {0: _response(*unresolvable), 1: _committed_document()})
-
-    analysis = _analyse(catalog, root, _captured())
-
-    assert analysis.repairs == 1
-    assert analysis.requirements[0].skill == API_DESIGN_SKILL
-    assert UNKNOWN_SKILL not in {requirement.skill for requirement in analysis.requirements}
 
 
-def test_a_skill_the_catalog_lacks_is_refused_for_good_after_its_repair(
-    tmp_path: Path, catalog: KnowledgeCatalog
-) -> None:
-    """A response that repeats the unknown identifier spends its repair and ends the attempt."""
-    unresolvable = _committed_requirements()
-    unresolvable[0]["skill"] = UNKNOWN_SKILL
-    response = _response(*unresolvable)
-    root = _prompt_tree(tmp_path, {0: response, 1: response})
 
-    committer, refusal = _refused(catalog, root, _captured())
 
-    assert refusal.code is ErrorCode.INVALID_MODEL_OUTPUT
-    assert refusal.details.get("failure_kind") == "business_rule"
-    assert refusal.details.get("attempts") == 2
-    assert committer.runs[0].status == "failed"
-    assert committer.runs[0].repairs == 1
-    assert committer.analyses == [None]
+
+
 
 
 @pytest.mark.parametrize(
@@ -1307,23 +1232,8 @@ def test_a_value_that_is_not_a_reviewed_skill_identifier_is_refused(
     assert committer.analyses == [None]
 
 
-def test_a_label_the_stored_catalog_does_not_claim_is_refused(tmp_path: Path) -> None:
-    """The stored catalog, not the seed document, decides what a proposal may name.
 
-    The committed seed document still lists `skill:rest-resource-modelling`, so the proposal passes
-    every shape check; the catalog simply claims nothing, which is exactly the state an unseeded
-    deployment is in. The response is refused, repaired once and then ends the attempt.
-    """
-    committer, refusal = _refused(
-        _UnclaimedCatalog(CATALOG_VERSION),
-        _prompt_tree(tmp_path, {0: _committed_document(), 1: _committed_document()}),
-        _captured(),
-    )
 
-    assert refusal.code is ErrorCode.INVALID_MODEL_OUTPUT
-    assert refusal.details.get("failure_kind") == "business_rule"
-    assert committer.runs[0].repairs == 1
-    assert committer.analyses == [None]
 
 
 def test_a_catalog_version_the_seed_document_does_not_hold_is_refused_before_any_call(

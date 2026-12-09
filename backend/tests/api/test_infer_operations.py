@@ -110,6 +110,7 @@ from roleward.adapters.persistence.sqlite.store import (
     write_transaction,
 )
 from roleward.api.analysis import (
+    CANDIDATE_PROMPT_VERSION,
     ANALYSIS_GATEWAY_ATTRIBUTE,
     ANALYST_PROMPT_VERSION,
     GAP_PROMPT_VERSION,
@@ -299,7 +300,7 @@ REVIEW_FINGERPRINT: Final[TimingFingerprint] = TimingFingerprint(
     model=SCRIPTED_CAPABILITIES.model,
     pins=PromptPins(
         policy_version=gap_analysis.POLICY_VERSION,
-        prompt_versions=(ANALYST_PROMPT_VERSION, ANALYST_PROMPT_VERSION, GAP_PROMPT_VERSION),
+        prompt_versions=(ANALYST_PROMPT_VERSION, CANDIDATE_PROMPT_VERSION, GAP_PROMPT_VERSION),
         output_schema_version=gap_analysis.GAP_ANALYST_TASK.output_schema_version,
     ),
     review_strategy=Strategy.SERIAL,

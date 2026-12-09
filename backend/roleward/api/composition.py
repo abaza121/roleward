@@ -1035,6 +1035,7 @@ class I2I4Services:
             store=self._stores.records,
             committer=self._stores.plans,
             gateway=self._gateway,
+            lessons=self._stores.lessons,
             runner=runner,
             clock=self._clock,
             new_run_id=self._mint_run_id,

@@ -49,16 +49,20 @@ store**. It can propose. It cannot persist.
 
 ## Defining a gap
 
-![A matrix of four evidence bases against five gap classifications, with seven permitted intersections](docs/images/gap-matrix.png)
+![A matrix of four evidence bases against six gap classifications, with nine permitted intersections](docs/images/gap-matrix.png)
 
 The tempting shortcut is to read a CV, notice a skill missing, and call that a gap. A missing
 mention is not evidence of absence — it is evidence of nothing, and the difference matters to the
 person who has the skill but never wrote it down.
 
 Every gap record carries a **basis** (`documented`, `inferred transfer`, `self-reported`, `unknown`)
-and a **classification**, and the contract permits seven of the twenty combinations. A basis that
+and a **classification**, and the contract permits nine of the twenty-four combinations. A basis that
 cannot support a claim is not allowed to make it: a CV can establish *you have done this*, never
 *you have not*.
+
+A model is also allowed to suspect. `suspected` is reachable only from an inferred transfer or from
+silence, it asserts nothing about coverage, and it buys a validation step rather than a study cycle —
+a hunch becomes work to do, not a verdict about you.
 
 Self-report is allowed one unusual permission — it can create a *confirmed* gap, because you may
 tell Roleward you cannot do something and be believed enough to be scheduled for it. What it can

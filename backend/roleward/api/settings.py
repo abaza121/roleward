@@ -72,16 +72,17 @@ Card X5.07 adds two things beyond that surface.
 
 INF-A04 adds two settings that gate the queue executor and fence its claims:
 
-* **`ROLEWARD_ANALYSIS_WORKER_ENABLED`** is `False` by default, because the application still
-  analyses synchronously and the queued path is opt-in. With it off no thread is started, no
-  connection is opened for a worker and the existing routes keep their contracts.
+* **`ROLEWARD_ANALYSIS_WORKER_ENABLED`** is `True` by default, because a single-process deployment
+  is the only supported topology: the executor is one thread inside that process, and the lease
+  still fences a claimed work item, so starting it adds no second writer and no second connection.
+  With the flag off no thread is started and the existing routes keep their contracts.
 * **`ROLEWARD_ANALYSIS_WORKER_LEASE_SECONDS`** fences one claimed work item. It is separate from
   `ROLEWARD_OPERATION_LEASE_SECONDS` because the two fence different rows.
 
 Both names are published through `SETTING_NAMES` and `.env.example`, immediately after the
 operation-lease pair: the worker's lease fences a claimed work item the way the run's lease fences a
-claimed run, so an operator reads the two together, and the queue stays opt-in because the enabled
-flag defaults to `False`.
+claimed run, so an operator reads the two together, and the executor is on by default because one
+process is the only supported topology and its one thread is what a queued review needs to run.
 
 INF-A06 adds the one strategy setting, beside the two it relies on:
 
@@ -507,8 +508,8 @@ class Settings(BaseSettings):
         operation_max_attempts: Attempts one operation run may make, including the first, before it
             is reported failed.
         analysis_worker_enabled: Whether this process runs the one queued-analysis executor
-            (INF-A04). `False` is the documented default: no thread starts, and the synchronous
-            analysis routes keep their current path and status codes exactly.
+            (INF-A04). `True` is the documented default, because a single-process deployment is the
+            only supported topology: one thread starts in it and the lease fences a claimed item.
         analysis_worker_lease_seconds: How long one claimed work item is fenced, in whole seconds. A
             claim that lapses can no longer publish its phase or its result.
         analysis_review_two_way_enabled: Whether a claimed review asks its executor for the
@@ -598,7 +599,7 @@ class Settings(BaseSettings):
     operation_max_attempts: int = Field(
         default=DEFAULT_OPERATION_MAX_ATTEMPTS, ge=1, le=MAX_OPERATION_MAX_ATTEMPTS
     )
-    analysis_worker_enabled: bool = False
+    analysis_worker_enabled: bool = True
     analysis_worker_lease_seconds: int = Field(
         default=DEFAULT_ANALYSIS_WORKER_LEASE_SECONDS, ge=1, le=MAX_OPERATION_LEASE_SECONDS
     )
